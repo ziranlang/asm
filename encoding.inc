@@ -662,6 +662,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 }
 
 #include "vector.inc"
+#include "xop.inc"
 #include "x87.inc"
 #include "evex.inc"
 
@@ -702,8 +703,11 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
     o.bytes[o.n++] = 0x67;
   }
   int ok;
+  const X86Xop *xop = x86_xop_form(op, third);
   if (evex) {
     ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
+  } else if (xop) {
+    ok = x86_xop(&o, xop, dst, src, third, fourth);
   } else if (*op == 'f' && dst.kind != NONE && third.kind == NONE &&
              fourth.kind == NONE) {
     ok = x86_x87(&o, op, dst, src);
