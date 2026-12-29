@@ -5,7 +5,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/ziran-asm.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cc=${CC:-cc}
 set -- -std=c99 -Wall -Wextra -Werror -pedantic
-for name in encoding expand x87; do
+for name in encoding expand x87 evex; do
   "$cc" "$@" "tests/$name.c" -o "$tmp/$name"
   "$tmp/$name"
 done

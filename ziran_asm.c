@@ -394,8 +394,9 @@ static int as_register(const char *s, Operand *v) {
     return 1;
   }
   int mm = !strncmp(s, "mm", 2);
+  int zmm = !strncmp(s, "zmm", 3);
   int ymm = !strncmp(s, "ymm", 3);
-  int xmm = !strncmp(s, "xmm", 3) || ymm || mm;
+  int xmm = !strncmp(s, "xmm", 3) || ymm || zmm || mm;
   if (!xmm && *s != 'r') {
     return 0;
   }
@@ -407,10 +408,10 @@ static int as_register(const char *s, Operand *v) {
   if (isdigit((unsigned char)*s)) {
     id = 10 * id + *s++ - '0';
   }
-  if (id >= 16 || (xmm && *s) || (!xmm && id < 8)) {
+  if (id >= (mm ? 8 : xmm ? 32 : 16) || (xmm && *s) || (!xmm && id < 8)) {
     return 0;
   }
-  int width = ymm ? 256 : xmm && !mm ? 128 : 64;
+  int width = zmm ? 512 : ymm ? 256 : xmm && !mm ? 128 : 64;
   if (*s) {
     if (s[1]) {
       return 0;
@@ -426,6 +427,21 @@ static int as_register(const char *s, Operand *v) {
   return 1;
 }
 
+/* In Intel syntax an out-of-range register must not turn into an external
+ * symbol. Leave ordinary names like xmm_table and k8data available. */
+static int as_numbered_vector(const char *s) {
+  if (*s == 'k') {
+    ++s;
+  } else if (!strncmp(s, "mm", 2)) {
+    s += 2;
+  } else if (!strncmp(s, "xmm", 3) || !strncmp(s, "ymm", 3) || !strncmp(s, "zmm", 3)) {
+    s += 3;
+  } else {
+    return 0;
+  }
+  return *s && !s[strspn(s, "0123456789")];
+}
+
 /* A register fixes the address width, independently of the data width.
  * Distinguish a non-register term (-1) from an invalid register (-2). */
 static int as_address_reg(const char *s, Operand *mem) {
@@ -435,7 +451,7 @@ static int as_address_reg(const char *s, Operand *mem) {
     v.reg = 16;
     v.width = *s == 'r' ? 64 : 32;
   } else if (!as_register(s, &v)) {
-    return -1;
+    return as_numbered_vector(s) ? -2 : -1;
   }
   if (v.kind != REG || v.width < 16 || (mem->address && mem->address != v.width)) {
     return -2;
@@ -616,6 +632,9 @@ static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
     if (as_register(s, v)) {
       return 1;
     }
+    if (!branch && as_numbered_vector(s)) {
+      return 0;
+    }
     v->kind = IMM;
     if (!as_value(a, s, v, branch)) {
       return 0;
@@ -743,11 +762,79 @@ static int as_mnemonic(char *op, Operand *v) {
   return 1;
 }
 
+/* A writemask belongs to the destination. A broadcast belongs to a
+ * memory source and carries the number of elements, not the byte width. */
+static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
+  char *tag = strchr(s, '{');
+  if (tag) {
+    *tag++ = 0;
+  }
+  if (!as_operand(a, as_strip(s), v, 0)) {
+    return 0;
+  }
+  while (tag) {
+    char *end = strchr(tag, '}');
+    if (!end) {
+      return 0;
+    }
+    *end = 0;
+    tag = as_strip(tag);
+    if (!strcmp(tag, "z")) {
+      if (!dest || v->kind != XMM || !v->mask || v->zero) {
+        return 0;
+      }
+      v->zero = 1;
+    } else if (!strncmp(tag, "1to", 3)) {
+      if (dest || v->kind != MEM || v->broadcast) {
+        return 0;
+      }
+      static const char *const lengths[] = {"2", "4", "8", "16", "32", "64"};
+      for (size_t i = 0; i < sizeof lengths / sizeof *lengths; ++i) {
+        if (!strcmp(tag + 3, lengths[i])) {
+          v->broadcast = 2 << i;
+        }
+      }
+      if (!v->broadcast) {
+        return 0;
+      }
+    } else {
+      if (!a->intel && *tag == '%') {
+        ++tag;
+      }
+      if (!dest || v->mask || (v->kind != XMM && v->kind != MEM && v->kind != KREG) ||
+          tag[0] != 'k' || tag[1] < '1' || tag[1] > '7' || tag[2]) {
+        return 0;
+      }
+      v->mask = tag[1] - '0';
+    }
+    tag = as_strip(end + 1);
+    if (!*tag) {
+      break;
+    }
+    if (*tag++ != '{') {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int as_instruction(Assembler *a, char *op, char *args) {
   char *parts[4];
   Operand v[4];
   for (int i = 0; i < 4; ++i) {
     v[i] = as_empty();
+  }
+  if (!strcmp(op, "{evex}")) {
+    op = args;
+    while (*args && !isspace((unsigned char)*args)) {
+      ++args;
+    }
+    if (!*args || *op != 'v') {
+      return as_fail(a, "invalid EVEX instruction");
+    }
+    *args++ = 0;
+    args = as_strip(args);
+    v[0].evex = 1;
   }
   char stringop[32];
   if (!strcmp(op, "rep") || !strcmp(op, "repe") || !strcmp(op, "repne")) {
@@ -765,7 +852,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     return as_fail(a, "invalid operand list");
   }
   for (int i = 0; i < n; ++i) {
-    if (!as_operand(a, parts[i], &v[a->intel ? i : n - 1 - i], branch)) {
+    int index = a->intel ? i : n - 1 - i;
+    if (!(*op == 'v' ? as_vector_operand(a, parts[i], &v[index], index == 0)
+                     : as_operand(a, parts[i], &v[index], branch))) {
       return as_fail(a, "invalid operand");
     }
   }

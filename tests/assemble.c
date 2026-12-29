@@ -38,6 +38,17 @@ int main(int argc, char **argv) {
                        ".intel_syntax noprefix\nfld byte ptr [rcx]",
                        "vshufpd $1,%ymm3,%ymm2,%xmm1",
                        "vaddps %ymm32,%ymm4,%ymm2",
+                       "vaddps %zmm3,%zmm6,%zmm2{%k0}",
+                       "vaddps %zmm3,%zmm6,%zmm2{z}",
+                       "vaddps %zmm3,%zmm6,%zmm2{%k2}{%k1}",
+                       "vaddps %zmm3,%zmm6{%k3},%zmm2",
+                       "vaddps %zmm3{1to16},%zmm6,%zmm2",
+                       "vaddps (%rdi){1to8},%zmm6,%zmm2",
+                       "vmovdqu32 %zmm19,128(%r8){%k4}{z}",
+                       "vaddps %zmm3,%zmm6",
+                       ".code32\nvaddps %zmm9,%zmm6,%zmm2",
+                       ".intel_syntax noprefix\nvaddps zmm1,zmm2,zmm32",
+                       ".intel_syntax noprefix\nvaddps zmm1,zmm2,[rax+zmm32]",
                        ".code16 32",
                        ".code32\nmovq %rdi,%rax",
                        ".code16\nmovw %r8w,%ax",
@@ -94,6 +105,25 @@ int main(int argc, char **argv) {
   assert(length >= 64 + 2 * sizeof fp_bytes &&
          !memcmp(mixed + 64, fp_bytes, sizeof fp_bytes) &&
          !memcmp(mixed + 64 + sizeof fp_bytes, fp_bytes, sizeof fp_bytes));
+  free(mixed);
+  /* Compare both dialects, including high registers, a compressed SIB
+   * displacement, memory and mask destinations and forced EVEX encoding. */
+  const char wide[] =
+      "vaddps 508(%r13,%r11,4){1to16},%zmm26,%zmm31{%k1}{z}\n"
+      "vmovdqu32 %zmm19,128(%r8){%k4}\nvpcmpgtb %zmm3,%zmm6,%k2{%k3}\n"
+      "{evex} vaddps %ymm3,%ymm6,%ymm2\n.intel_syntax noprefix\n"
+      "vaddps zmm31{k1}{z},zmm26,dword ptr [r13+r11*4+508]{1to16}\n"
+      "vmovdqu32 zmmword ptr [r8+128]{k4},zmm19\nvpcmpgtb k2{k3},zmm6,zmm3\n"
+      "{evex} vaddps ymm2,ymm6,ymm3\n";
+  const unsigned char wide_bytes[] = {0x62, 0x01, 0x2c, 0xd1, 0x58, 0x7c, 0x9d,
+                                      0x7f, 0x62, 0xc1, 0x7e, 0x4c, 0x7f, 0x58,
+                                      0x02, 0x62, 0xf1, 0x4d, 0x4b, 0x64, 0xd3,
+                                      0x62, 0xf1, 0x4c, 0x28, 0x58, 0xd3};
+  assert(ziran_asm_x86_64(wide, sizeof wide - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + 2 * sizeof wide_bytes &&
+         !memcmp(mixed + 64, wide_bytes, sizeof wide_bytes) &&
+         !memcmp(mixed + 64 + sizeof wide_bytes, wide_bytes, sizeof wide_bytes));
   free(mixed);
   const char src[] =
       ".section .rodata\n.Lbase: .long 39\n.org .Lbase+8\n.double 0.5\n"

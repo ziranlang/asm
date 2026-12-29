@@ -61,8 +61,8 @@ static int x86_valid(Operand a, int mode) {
   case MM:
     return a.reg >= 0 && a.reg < 8 && a.width == 64;
   case XMM:
-    return a.reg >= 0 && a.reg < (mode == 64 ? 16 : 8) &&
-           (a.width == 128 || a.width == 256);
+    return a.reg >= 0 && a.reg < (mode == 64 ? 32 : 8) &&
+           (a.width == 128 || a.width == 256 || a.width == 512);
   case MEM: {
     int address = a.address ? a.address : mode;
     if ((mode != 64 && (address == 64 || a.base >= 8 || a.index >= 8)) ||
@@ -663,6 +663,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 
 #include "vector.inc"
 #include "x87.inc"
+#include "evex.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -676,10 +677,18 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   }
   Operand operands[] = {dst, src, third, fourth};
   int address = 0;
+  int evex = dst.evex || (*op == 'v' && x86_evex_only(op)) ||
+             ((!strcmp(op, "vpermq") || !strcmp(op, "vpermpd")) && third.kind != IMM) ||
+             (!strncmp(op, "vpbroadcast", 11) && src.kind == REG);
   for (int i = 0; i < 4; ++i) {
     Operand v = operands[i];
     if (!x86_valid(v, mode)) {
       return 0;
+    }
+    if (v.mask || v.zero || v.broadcast ||
+        (v.kind == XMM && (v.width == 512 || v.reg >= 16)) ||
+        (v.kind == KREG && *op == 'v')) {
+      evex = 1;
     }
     if (v.kind == MEM && v.address) {
       if (address && address != v.address) {
@@ -693,7 +702,10 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
     o.bytes[o.n++] = 0x67;
   }
   int ok;
-  if (*op == 'f' && dst.kind != NONE && third.kind == NONE && fourth.kind == NONE) {
+  if (evex) {
+    ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
+  } else if (*op == 'f' && dst.kind != NONE && third.kind == NONE &&
+             fourth.kind == NONE) {
     ok = x86_x87(&o, op, dst, src);
   } else if (*op == 'k' && fourth.kind == NONE) {
     ok = x86_mask(&o, op, dst, src, third);

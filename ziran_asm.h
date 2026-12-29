@@ -7,7 +7,8 @@
 #define ZIRAN_ASM_API
 #endif
 
-/* Assemble preprocessed GNU x86-64 source. Returns 1 and an owned ELF64
+/* Assemble preprocessed GNU x86-64 source. The .code16 and .code32 directives
+ * change instruction defaults within the object. Returns 1 and an owned ELF64
  * relocatable object (release with free), or 0 with cleared outputs and a
  * diagnostic in error, if supplied. No source or object file I/O. */
 ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,

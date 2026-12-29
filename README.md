@@ -17,8 +17,12 @@ generator can pass text directly. The assembler performs no file or process I/O.
 The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
 order and bracketed addresses. `.att_syntax` switches back. Supported operations
 include integer arithmetic, shifts, bit manipulation, control flow, string
-instructions and subsets of x87, MMX, SSE, AVX, AVX2, FMA3 and AVX-512
-mask-register operations.
+instructions and subsets of x87, MMX, SSE, AVX, AVX2, FMA3 and AVX-512.
+EVEX instructions support high vector registers, masks, zeroing and memory
+broadcasts. For example, `vaddps (%rdi){1to16},%zmm26,%zmm31{%k1}{z}` broadcasts
+one float to 16 lanes and clears masked-off lanes. Use the `{evex}` prefix to
+select an EVEX encoding explicitly. Embedded rounding and suppress-all-exceptions
+decorators are unsupported.
 
 `.code16`, `.code32` and `.code64` select instruction defaults within the same
 ELF64 object. Code starts in 64-bit mode. The assembler derives address-size

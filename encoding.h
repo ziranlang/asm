@@ -8,7 +8,7 @@ typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG } Kind;
 typedef struct {
   Kind kind;
   int width, reg, base, index, scale, address;
-  int mask, zero, broadcast;
+  int mask, zero, broadcast, evex;
   int64_t value;
   const char *symbol;
 } Operand;
