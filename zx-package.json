@@ -4,7 +4,7 @@
   "license": "BSD-3-Clause",
   "description": "Assemble GNU x86-64 instructions, directives and macros into relocatable ELF64 or AMD64 COFF objects.",
   "dependencies": {
-    "ziran/bytes": "c4f58ca2c8ae17dc8f2f0b802d8868a25685c79c",
+    "ziran/bytes": "6ebcb932c40e84bbbb3b9e5648373d6ceb7420e8",
     "ziran/elf": "7015fb3f28cd174e68f7a4d45976a3304c1c05bb"
   },
   "entries": {
