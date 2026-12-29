@@ -9,8 +9,10 @@ for name in encoding expand x87 evex; do
   "$cc" "$@" "tests/$name.c" -o "$tmp/$name"
   "$tmp/$name"
 done
-"$cc" "$@" tests/xop.c ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/xop"
-"$tmp/xop"
+for name in xop mvex; do
+  "$cc" "$@" "tests/$name.c" ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/$name"
+  "$tmp/$name"
+done
 "$cc" "$@" tests/assemble.c ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/assemble"
 "$tmp/assemble" "$tmp/example.o"
 readelf -wf "$tmp/example.o" | grep -q 'DW_CFA_offset: r3 (rbx) at cfa-16'

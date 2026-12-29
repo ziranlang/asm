@@ -665,6 +665,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "xop.inc"
 #include "x87.inc"
 #include "evex.inc"
+#include "mvex.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -678,11 +679,16 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   }
   Operand operands[] = {dst, src, third, fourth};
   int address = 0;
+  const MvexForm *mvex = mvex_find(op, dst);
+  if (dst.evex == 2 && !mvex) return 0;
   int evex = dst.evex || (*op == 'v' && x86_evex_only(op)) ||
              ((!strcmp(op, "vpermq") || !strcmp(op, "vpermpd")) && third.kind != IMM) ||
              (!strncmp(op, "vpbroadcast", 11) && src.kind == REG);
   for (int i = 0; i < 4; ++i) {
     Operand v = operands[i];
+    /* Validate VSIB address fields using a legal index placeholder. */
+    if (mvex && (mvex->flags & M_VSIB) && v.kind == MEM && v.index >= 32 && v.index < 64)
+      v.index = 0;
     if (!x86_valid(v, mode)) {
       return 0;
     }
@@ -704,7 +710,9 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
-  if (evex) {
+  if (mvex) {
+    ok = x86_mvex(&o, mvex, dst, src, third, fourth);
+  } else if (evex) {
     ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
   } else if (xop) {
     ok = x86_xop(&o, xop, dst, src, third, fourth);
