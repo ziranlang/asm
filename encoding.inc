@@ -57,6 +57,12 @@ static int x86_valid(Operand a, int mode) {
            (a.width == 8 || a.width == 16 || a.width == 32 || a.width == 64);
   case ST:
     return a.reg >= 0 && a.reg < 8 && a.width == 80;
+  case SEG:
+    return a.reg >= 0 && a.reg < 6 && a.width == 16;
+  case CTRLREG:
+  case DBGREG:
+  case TESTREG:
+    return a.reg >= 0 && a.reg <= 8 && a.width == (mode == 64 ? 64 : 32);
   case TMM:
     return mode == 64 && a.reg >= 0 && a.reg < 8 && a.width == 8192;
   case BNDREG:
@@ -697,6 +703,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "system.inc"
 #include "amx.inc"
 #include "mpx.inc"
+#include "special.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -749,7 +756,10 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
-  if (fifth.kind != NONE) {
+  if (x86_special_kind(dst.kind) || x86_special_kind(src.kind)) {
+    ok = !evex && !vsib && third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
+         x86_special(&o, op, dst, src);
+  } else if (fifth.kind != NONE) {
     ok = !evex && !vsib && x86_vpermil2(&o, op, dst, src, third, fourth, fifth);
   } else if (mvex) {
     ok = x86_mvex(&o, mvex, dst, src, third, fourth);

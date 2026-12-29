@@ -3,7 +3,11 @@
 
 #include <stdint.h>
 
-typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG, TMM, BNDREG } Kind;
+typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG, TMM, BNDREG, SEG, CTRLREG, DBGREG, TESTREG } Kind;
+
+static inline int x86_special_kind(Kind kind) {
+  return kind == SEG || kind == CTRLREG || kind == DBGREG || kind == TESTREG;
+}
 
 typedef struct {
   Kind kind;

@@ -392,6 +392,21 @@ static int as_register(const char *s, Operand *v) {
       return 1;
     }
   }
+  static const char *const segments[] = {"es", "cs", "ss", "ds", "fs", "gs"};
+  for (int i = 0; i < 6; ++i) {
+    if (!strcmp(s, segments[i])) {
+      v->kind = SEG;
+      v->width = 16;
+      v->reg = i;
+      return 1;
+    }
+  }
+  if ((*s == 'c' || *s == 'd' || *s == 't') && s[1] == 'r' &&
+      s[2] >= '0' && s[2] <= '8' && !s[3]) {
+    v->kind = *s == 'c' ? CTRLREG : *s == 'd' ? DBGREG : TESTREG;
+    v->reg = s[2] - '0';
+    return 1;
+  }
   if ((!strncmp(s, "tmm", 3) || !strncmp(s, "bnd", 3)) &&
       s[3] >= '0' && s[3] <= (*s == 't' ? '7' : '3') && !s[4]) {
     v->kind = *s == 't' ? TMM : BNDREG;
@@ -451,7 +466,8 @@ static int as_register(const char *s, Operand *v) {
 static int as_numbered_vector(const char *s) {
   if (*s == 'k') {
     ++s;
-  } else if (!strncmp(s, "mm", 2)) {
+  } else if (!strncmp(s, "mm", 2) || !strncmp(s, "cr", 2) || !strncmp(s, "dr", 2) ||
+             !strncmp(s, "tr", 2)) {
     s += 2;
   } else if (!strncmp(s, "xmm", 3) || !strncmp(s, "ymm", 3) || !strncmp(s, "zmm", 3) ||
              !strncmp(s, "tmm", 3) || !strncmp(s, "bnd", 3)) {
@@ -923,7 +939,18 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       return as_fail(a, "invalid operand");
     }
   }
-  if (!a->intel && !as_mnemonic(op, v)) {
+  for (int i = 0; i < n; ++i) {
+    if (x86_special_kind(v[i].kind) && v[i].kind != SEG) {
+      v[i].width = a->mode == 64 ? 64 : 32;
+    }
+  }
+  if (data && v[0].kind == SEG && n == 1 && (!strcmp(op, "push") || !strcmp(op, "pop"))) {
+    snprintf(stringop, sizeof stringop, "%.4s%c", op, data == 16 ? 'w' : 'l');
+    op = stringop;
+    data = 0;
+  }
+  if (!a->intel && !x86_special_kind(v[0].kind) && !x86_special_kind(v[1].kind) &&
+      !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
   if (branch && n == 1 && v[0].kind == IMM) {
