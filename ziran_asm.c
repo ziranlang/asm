@@ -677,7 +677,8 @@ static int as_mnemonic(char *op, Operand *v) {
       "cmpxchg", "rcl",  "rcr",    "shld",   "shrd",   "lzcnt",  "tzcnt", "popcnt",
       "adcx",    "adox", "nop",    "movnti", "rdrand", "rdseed", "leave", "andn",
       "bextr",   "blsi", "blsmsk", "blsr",   "bzhi",   "mulx",   "pdep",  "pext",
-      "rorx",    "sarx", "shlx",   "shrx"};
+      "rorx",    "sarx", "shlx",   "shrx",   "blcfill", "blsfill", "blcs",  "tzmsk",
+      "blcic",   "blsic", "t1mskc", "blcmsk", "blci"};
   size_t n = strlen(op);
   if (!n) {
     return 0;

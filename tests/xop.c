@@ -301,7 +301,13 @@ int main(void) {
     check(1, cases[i].intel, cases[i].bytes, cases[i].size);
     check(0, cases[i].att, cases[i].bytes, cases[i].size);
   }
+  check(0, "blcfilll (%rax),%esi", "\x8f\xe9\x48\x01\x08", 5);
+  check(0, "blcfillq (%rax),%rsi", "\x8f\xe9\xc8\x01\x08", 5);
   static const char *const bad[][2] = {
+      {"blcfilll esi,[rax]", "blcfilll (%rax),%rsi"},
+      {"blcfillq rsi,[rax]", "blcfillq (%rax),%esi"},
+      {"blcfill si,[rax]", "blcfillw (%rax),%si"},
+      {"blcfill sil,[rax]", "blcfillb (%rax),%sil"},
       {"vpcmov xmm1,xmm2,[rax],[rbx]", "vpcmov (%rbx),(%rax),%xmm2,%xmm1"},
       {"vpperm ymm1,ymm2,ymm3,ymm4", "vpperm %ymm4,%ymm3,%ymm2,%ymm1"},
       {"vpmacsww xmm1,xmm2,xmm3,[rax]", "vpmacsww (%rax),%xmm3,%xmm2,%xmm1"},
