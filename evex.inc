@@ -136,6 +136,10 @@ static int evex_shared(X86VectorForm *f) {
     }
     return 1;
   }
+  if (code == 0x2e || code == 0x2f || code == 0x3a21) {
+    f->flags |= E_NO_MASK | (f->bits == 64 ? V_W : 0);
+    return 1;
+  }
   if (code == 0xe6) {
     f->flags |= E_BCAST | (f->prefix == 0xf3 ? 0 : V_W);
     return 1;
@@ -147,6 +151,10 @@ static int evex_shared(X86VectorForm *f) {
     return 1;
   }
   if (code == 0x12 || code == 0x16) {
+    if (f->flags & V_REG) {
+      f->flags |= E_NO_MASK;
+      return 1;
+    }
     return f->prefix == 0xf3;
   }
   for (size_t i = 0; i < sizeof ranges / sizeof *ranges; i++) {
@@ -209,7 +217,40 @@ enum {
   {#name, pp, code, E_HALF | E_BCAST | V_WIDEN, bits}
 #define H_WORD(name, pp, code) {#name, pp, code, E_HALF | E_BCAST, 0}
 
+#define E_SCALAR(name, code, flags)                                                    \
+  {#name "ss", 0x66, code, V_128 | V_SRC | (flags), 32},                               \
+      {#name "sd", 0x66, code, V_128 | V_SRC | V_W | (flags), 64}
+#define E_GROUP(name, code, length) {#name, 0xf2, code, V_SRC | V_MEM | length, 128}
+
 static const X86VectorForm evex_forms[] = {
+    E_SCALAR(scalef, 0x382d, 0),
+    E_SCALAR(getexp, 0x3843, 0),
+    E_SCALAR(rcp14, 0x384d, 0),
+    E_SCALAR(rsqrt14, 0x384f, 0),
+    E_SCALAR(rcp28, 0x38cb, 0),
+    E_SCALAR(rsqrt28, 0x38cd, 0),
+    E_SCALAR(getmant, 0x3a27, V_IMM),
+    E_SCALAR(range, 0x3a51, V_IMM),
+    E_SCALAR(fixupimm, 0x3a55, V_IMM),
+    E_SCALAR(reduce, 0x3a57, V_IMM),
+    {"rndscaless", 0x66, 0x3a0a, V_128 | V_SRC | V_IMM, 32},
+    {"rndscalesd", 0x66, 0x3a0b, V_128 | V_SRC | V_IMM | V_W, 64},
+    {"fpclassss", 0x66, 0x3a67, V_128 | E_MASK_RESULT | V_IMM, 32},
+    {"fpclasssd", 0x66, 0x3a67, V_128 | E_MASK_RESULT | V_IMM | V_W, 64},
+    E_PAIR(exp2ps, exp2pd, 0x38c8, E_512),
+    E_PAIR(rcp28ps, rcp28pd, 0x38ca, E_512),
+    E_PAIR(rsqrt28ps, rsqrt28pd, 0x38cc, E_512),
+    E_GROUP(p4dpwssd, 0x3852, E_512),
+    E_GROUP(p4dpwssds, 0x3853, E_512),
+    E_GROUP(4fmaddps, 0x389a, E_512),
+    E_GROUP(4fmaddss, 0x389b, V_128),
+    E_GROUP(4fnmaddps, 0x38aa, E_512),
+    E_GROUP(4fnmaddss, 0x38ab, V_128),
+    {"p2intersectd", 0xf2, 0x3868, V_SRC | E_MASK_RESULT | E_NO_MASK | E_BCAST, 0},
+    {"p2intersectq", 0xf2, 0x3868, V_SRC | E_MASK_RESULT | E_NO_MASK | E_BCAST | V_W,
+     0},
+    {"dpbf16ps", 0xf3, 0x3852, V_SRC | E_BCAST, 0},
+    {"cvtne2ps2bf16", 0xf2, 0x3872, V_SRC | E_BCAST, 0},
     H_ARITH(add, 0x558, V_SRC),
     H_ARITH(sub, 0x55c, V_SRC),
     H_ARITH(mul, 0x559, V_SRC),
@@ -380,6 +421,8 @@ static const X86VectorForm evex_forms[] = {
     {"pmovm2q", 0xf3, 0x3838, E_KSRC | E_NO_MASK | V_W, 0},
     {"pbroadcastmb2q", 0xf3, 0x382a, E_KSRC | E_NO_MASK | V_W, 0},
     {"pbroadcastmw2d", 0xf3, 0x383a, E_KSRC | E_NO_MASK, 0}};
+#undef E_SCALAR
+#undef E_GROUP
 #undef H_PAIR
 #undef H_ARITH
 #undef H_COMPLEX
@@ -582,21 +625,68 @@ static const X86VectorForm *evex_find(const char *name) {
   return NULL;
 }
 
-/* Scalar integer conversions use W for the integer, independently of
- * the two-byte half memory tuple on conversions to a GPR. */
-static int evex_half_integer(const char *op) {
-  static const struct {
-    const char *name;
-    int code;
-  } forms[] = {{"cvtsi2sh", 0x52a},  {"cvtusi2sh", 0x57b}, {"cvtsh2si", 0x52d},
-               {"cvtsh2usi", 0x579}, {"cvttsh2si", 0x52c}, {"cvttsh2usi", 0x578}};
+/* W selects integer size. A floating memory source uses its own tuple. */
+typedef struct {
+  const char *name;
+  int code, bits, to_float, evex_only;
+} EvexConversion;
 
+#define E_CONVERT(type, map, bits, only)                                               \
+  {"cvtsi2" #type, map + 0x2a, bits, 1, only},                                         \
+      {"cvtusi2" #type, map + 0x7b, bits, 1, 1},                                       \
+      {"cvt" #type "2si", map + 0x2d, bits, 0, only},                                  \
+      {"cvtt" #type "2si", map + 0x2c, bits, 0, only},                                 \
+      {"cvt" #type "2usi", map + 0x79, bits, 0, 1},                                    \
+      {"cvtt" #type "2usi", map + 0x78, bits, 0, 1}
+
+static const EvexConversion *evex_conversion(const char *op) {
+  static const EvexConversion forms[] = {
+      E_CONVERT(sh, 0x500, 16, 1), E_CONVERT(ss, 0, 32, 0), E_CONVERT(sd, 0, 64, 0)};
   for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) {
     if (!strcmp(op, forms[i].name)) {
-      return forms[i].code;
+      return forms + i;
     }
   }
-  return 0;
+  return NULL;
+}
+
+#undef E_CONVERT
+
+static int evex_integer_lane(X86Output *o, const char *op, Operand d, Operand s,
+                             Operand t, Operand u) {
+  int insert = !strncmp(op, "pinsr", 5), extractps = !strcmp(op, "extractps");
+  if (d.mask || !x86_vec(s, 128) || (!extractps && strlen(op) != 6)) {
+    return 0;
+  }
+  char lane = extractps ? 'd' : op[5];
+  int bits = lane == 'b'   ? 8
+             : lane == 'w' ? 16
+             : lane == 'd' ? 32
+             : lane == 'q' ? 64
+                           : 0;
+  Operand rm = insert ? t : d;
+  int wide =
+      bits == 64 || ((bits < 32 || extractps) && rm.kind == REG && rm.width == 64);
+  if (!bits || rm.broadcast || (wide && o->mode != 64) ||
+      !(x86_mem(rm, bits) || (rm.kind == REG && rm.width == (wide ? 64 : 32)))) {
+    return 0;
+  }
+  if (insert) {
+    int code = bits == 16 ? 0xc4 : bits == 8 ? 0x3a20 : 0x3a22;
+    return x86_vec(d, 128) && u.kind == IMM &&
+           evex_emit(o, 0x66, code, wide, 128, s.reg, d, rm, d, bits / 8) &&
+           x86_immediate(o, u, 1, 8);
+  }
+  int short_form = bits == 16 && rm.kind == REG;
+  int code = short_form   ? 0xc5
+             : extractps  ? 0x3a17
+             : bits == 8  ? 0x3a14
+             : bits == 16 ? 0x3a15
+                          : 0x3a16;
+  return u.kind == NONE && t.kind == IMM &&
+         evex_emit(o, 0x66, code, wide, 128, 0, short_form ? d : s, short_form ? s : d,
+                   d, bits / 8) &&
+         x86_immediate(o, t, 1, 8);
 }
 
 static int x86_evex_only(const char *op) {
@@ -617,7 +707,8 @@ static int x86_evex_only(const char *op) {
     return 0;
   }
   X86VectorForm f;
-  if (!strcmp(op, "movsh") || !strcmp(op, "movw") || evex_half_integer(op) ||
+  const EvexConversion *cv = evex_conversion(op);
+  if (!strcmp(op, "movsh") || !strcmp(op, "movw") || (cv && cv->evex_only) ||
       (*op == 'f' && evex_fma_form(op, &f) && (f.flags & E_HALF))) {
     return 1;
   }
@@ -645,6 +736,28 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
       return 0;
     }
   }
+  if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
+      !strcmp(op, "extractps")) {
+    return evex_integer_lane(o, op, d, s, t, u);
+  }
+  /* Low unmasked operands can use VEX, so these forms must stay out
+   * of the EVEX-only selection table. */
+  static const X86VectorForm shared[] = {
+      {"gf2p8mulb", 0x66, 0x38cf, V_SRC, 0},
+      {"gf2p8affineqb", 0x66, 0x3ace, V_SRC | V_IMM | V_W | E_BCAST, 0},
+      {"gf2p8affineinvqb", 0x66, 0x3acf, V_SRC | V_IMM | V_W | E_BCAST, 0},
+      {"aesenc", 0x66, 0x38dc, V_SRC | E_NO_MASK, 0},
+      {"aesenclast", 0x66, 0x38dd, V_SRC | E_NO_MASK, 0},
+      {"aesdec", 0x66, 0x38de, V_SRC | E_NO_MASK, 0},
+      {"aesdeclast", 0x66, 0x38df, V_SRC | E_NO_MASK, 0},
+      {"pclmulqdq", 0x66, 0x3a44, V_SRC | V_IMM | E_NO_MASK, 0},
+      {"cvtneps2bf16", 0xf3, 0x3872, V_NARROW | E_BCAST, 0},
+  };
+  for (size_t i = 0; i < sizeof shared / sizeof *shared; i++) {
+    if (!strcmp(op, shared[i].name)) {
+      return evex_form(o, shared[i], d, s, t, u);
+    }
+  }
   const X86VectorForm *extra = evex_find(op);
   if (extra) {
     return evex_form(o, *extra, d, s, t, u);
@@ -670,20 +783,43 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
     }
   }
   if (u.kind == NONE) {
-    int code = evex_half_integer(op);
-    if (code) {
-      int to_half = code == 0x52a || code == 0x57b;
-      int bits = to_half ? t.width : d.width;
+    const EvexConversion *cv = evex_conversion(op);
+    if (cv) {
+      int bits = cv->to_float ? t.width : d.width;
+      int pp = cv->bits == 64 ? 0xf2 : 0xf3;
       if (d.mask || (bits != 32 && !(bits == 64 && o->mode == 64))) {
         return 0;
       }
-      if (to_half) {
+      if (cv->to_float) {
         return x86_vec(d, 128) && x86_vec(s, 128) && x86_rm(t, bits) && !t.broadcast &&
-               evex_emit(o, 0xf3, code, bits == 64, 128, s.reg, d, t, d, bits / 8);
+               evex_emit(o, pp, cv->code, bits == 64, 128, s.reg, d, t, d, bits / 8);
       }
       return d.kind == REG && t.kind == NONE && !s.broadcast &&
-             (x86_vec(s, 128) || x86_mem(s, 16)) &&
-             evex_emit(o, 0xf3, code, bits == 64, 128, 0, d, s, d, 2);
+             (x86_vec(s, 128) || x86_mem(s, cv->bits)) &&
+             evex_emit(o, pp, cv->code, bits == 64, 128, 0, d, s, d, cv->bits / 8);
+    }
+    if (!strcmp(op, "movhps") || !strcmp(op, "movhpd") || !strcmp(op, "movlps") ||
+        !strcmp(op, "movlpd")) {
+      int store = d.kind == MEM, w = op[5] == 'd';
+      Operand rm = store ? d : t;
+      return !d.mask && !rm.broadcast && x86_mem(rm, 64) && x86_vec(s, 128) &&
+             (store ? t.kind == NONE : x86_vec(d, 128)) &&
+             evex_emit(o, w ? 0x66 : 0, (op[3] == 'h' ? 0x16 : 0x12) + store, w, 128,
+                       store ? 0 : s.reg, store ? s : d, rm, d, 8);
+    }
+    if (t.kind == NONE && (!strcmp(op, "movq") || !strcmp(op, "movd"))) {
+      int q = op[3] == 'q', store = d.kind != XMM;
+      Operand reg = store ? s : d, rm = store ? d : s;
+      if (d.mask || rm.broadcast || !x86_vec(reg, 128)) {
+        return 0;
+      }
+      if (q && rm.kind != REG) {
+        return (x86_mem(rm, 64) || x86_vec(rm, 128)) &&
+               evex_emit(o, store ? 0x66 : 0xf3, store ? 0xd6 : 0x7e, 1, 128, 0, reg,
+                         rm, d, 8);
+      }
+      return x86_rm(rm, q ? 64 : 32) &&
+             evex_emit(o, 0x66, store ? 0x7e : 0x6e, q, 128, 0, reg, rm, d, q ? 8 : 4);
     }
     if (!strcmp(op, "movw") && t.kind == NONE) {
       int store = s.kind == XMM;
