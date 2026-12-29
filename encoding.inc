@@ -722,6 +722,7 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   } else if (*op == 'k' && fourth.kind == NONE) {
     ok = x86_mask(&o, op, dst, src, third);
   } else if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||
+             !strcmp(op, "vldmxcsr") || !strcmp(op, "vstmxcsr") ||
              !strncmp(op + (*op == 'v'), "cvt", 3)) {
     ok = x86_vector(&o, op, dst, src, third, fourth);
   } else if (fourth.kind != NONE) {

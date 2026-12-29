@@ -401,6 +401,131 @@ static int x86_fma(X86Output *o, const char *op, Operand d, Operand s, Operand t
   return 0;
 }
 
+/* Keep VEX-only forms outside the table inherited by the EVEX encoder. */
+static const X86VectorForm vex_extra[] = {
+    {"maskmovdqu", 0x66, 0xf7, V_128 | V_REG, 0},
+    {"gf2p8mulb", 0x66, 0x38cf, V_SRC, 0},
+    {"gf2p8affineqb", 0x66, 0x3ace, V_SRC | V_IMM | V_W, 0},
+    {"gf2p8affineinvqb", 0x66, 0x3acf, V_SRC | V_IMM | V_W, 0},
+    {"aesimc", 0x66, 0x38db, V_128, 0},
+    {"aesenc", 0x66, 0x38dc, V_SRC, 0},
+    {"aesenclast", 0x66, 0x38dd, V_SRC, 0},
+    {"aesdec", 0x66, 0x38de, V_SRC, 0},
+    {"aesdeclast", 0x66, 0x38df, V_SRC, 0},
+    {"aeskeygenassist", 0x66, 0x3adf, V_128 | V_IMM, 0},
+    {"pclmulqdq", 0x66, 0x3a44, V_SRC | V_IMM, 0},
+    {"pcmpestrm", 0x66, 0x3a60, V_128 | V_IMM, 0},
+    {"pcmpestri", 0x66, 0x3a61, V_128 | V_IMM, 0},
+    {"pcmpestrm64", 0x66, 0x3a60, V_128 | V_IMM | V_W, 0},
+    {"pcmpestri64", 0x66, 0x3a61, V_128 | V_IMM | V_W, 0},
+    {"pcmpistrm", 0x66, 0x3a62, V_128 | V_IMM, 0},
+    {"pcmpistri", 0x66, 0x3a63, V_128 | V_IMM, 0},
+    {"cvtneps2bf16", 0xf3, 0x3872, V_NARROW, 0},
+    {"cvtneoph2ps", 0, 0x38b0, V_MEM, 0},
+    {"cvtneeph2ps", 0x66, 0x38b0, V_MEM, 0},
+    {"cvtneebf162ps", 0xf3, 0x38b0, V_MEM, 0},
+    {"cvtneobf162ps", 0xf2, 0x38b0, V_MEM, 0},
+    {"bcstnesh2ps", 0x66, 0x38b1, V_MEM, 16},
+    {"bcstnebf162ps", 0xf3, 0x38b1, V_MEM, 16},
+    {"pmadd52luq", 0x66, 0x38b4, V_SRC | V_W, 0},
+    {"pmadd52huq", 0x66, 0x38b5, V_SRC | V_W, 0},
+    {"sha512rnds2", 0xf2, 0x38cb, V_SRC | V_256 | V_XMM_SRC | V_REG, 0},
+    {"sha512msg1", 0xf2, 0x38cc, V_256 | V_XMM_SRC | V_REG, 0},
+    {"sha512msg2", 0xf2, 0x38cd, V_256 | V_REG, 0},
+    {"sm3msg1", 0, 0x38da, V_128 | V_SRC, 0},
+    {"sm3msg2", 0x66, 0x38da, V_128 | V_SRC, 0},
+    {"sm3rnds2", 0x66, 0x3ade, V_128 | V_SRC | V_IMM, 0},
+    {"sm4key4", 0xf3, 0x38da, V_SRC, 0},
+    {"sm4rnds4", 0xf2, 0x38da, V_SRC, 0},
+    {"pdpbuud", 0, 0x3850, V_SRC, 0},
+    {"pdpbuuds", 0, 0x3851, V_SRC, 0},
+    {"pdpwuud", 0, 0x38d2, V_SRC, 0},
+    {"pdpwuuds", 0, 0x38d3, V_SRC, 0},
+    {"pdpbusd", 0x66, 0x3850, V_SRC, 0},
+    {"pdpbusds", 0x66, 0x3851, V_SRC, 0},
+    {"pdpwusd", 0x66, 0x38d2, V_SRC, 0},
+    {"pdpwusds", 0x66, 0x38d3, V_SRC, 0},
+    {"pdpbsud", 0xf3, 0x3850, V_SRC, 0},
+    {"pdpbsuds", 0xf3, 0x3851, V_SRC, 0},
+    {"pdpwsud", 0xf3, 0x38d2, V_SRC, 0},
+    {"pdpwsuds", 0xf3, 0x38d3, V_SRC, 0},
+    {"pdpbssd", 0xf2, 0x3850, V_SRC, 0},
+    {"pdpbssds", 0xf2, 0x3851, V_SRC, 0},
+    {"pdpwssd", 0x66, 0x3852, V_SRC, 0},
+    {"pdpwssds", 0x66, 0x3853, V_SRC, 0},
+};
+
+/* FMA4 uses W to choose which source is encoded in the high nibble of
+ * the trailing byte. Variable blends always use the last operand there. */
+static int vex_four(X86Output *o, const char *op, Operand d, Operand s, Operand t,
+                    Operand u) {
+  static const struct {
+    const char *name;
+    int code, bits;
+  } forms[] = {
+      {"blendvps", 0x4a, 0},   {"blendvpd", 0x4b, 0},   {"pblendvb", 0x4c, 0},
+      {"fmaddsubps", 0x5c, 0}, {"fmaddsubpd", 0x5d, 0}, {"fmsubaddps", 0x5e, 0},
+      {"fmsubaddpd", 0x5f, 0},
+
+#define FMA4(name, code)                                                               \
+  {#name "ps", code, 0}, {#name "pd", code + 1, 0}, {#name "ss", code + 2, 32},        \
+      {#name "sd", code + 3, 64}
+      FMA4(fmadd, 0x68),       FMA4(fmsub, 0x6c),       FMA4(fnmadd, 0x78),
+      FMA4(fnmsub, 0x7c)
+#undef FMA4
+  };
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) {
+    if (strcmp(op, forms[i].name)) {
+      continue;
+    }
+    int code = forms[i].code, bits = forms[i].bits, width = d.width;
+    int w = code >= 0x5c && t.kind != MEM;
+    Operand rm = w ? u : t, last = w ? t : u;
+    if (d.kind != XMM || (bits && width != 128) || !x86_vec(s, width) ||
+        !x86_vec(last, width) ||
+        !(x86_vec(rm, width) || x86_mem(rm, bits ? bits : width)) ||
+        !x86_simd(o, 1, 0x66, 0x3a00 | code, w, width, s.reg, d, rm)) {
+      return 0;
+    }
+    o->bytes[o->n++] = last.reg << 4;
+    return 1;
+  }
+  return 0;
+}
+
+static int vex_lane(X86Output *o, const char *op, Operand d, Operand s, Operand t,
+                    Operand u) {
+  int insert = !strncmp(op, "pinsr", 5), extractps = !strcmp(op, "extractps");
+  char lane = extractps ? 'd' : op[5];
+  int bits = lane == 'b'   ? 8
+             : lane == 'w' ? 16
+             : lane == 'd' ? 32
+             : lane == 'q' ? 64
+                           : 0;
+  Operand rm = insert ? t : d;
+  int wide =
+      bits == 64 || ((bits < 32 || extractps) && rm.kind == REG && rm.width == 64);
+  if (!bits || (!extractps && op[6]) || !x86_vec(s, 128) || (wide && o->mode != 64) ||
+      !(x86_mem(rm, bits) || (rm.kind == REG && rm.width == (wide ? 64 : 32)))) {
+    return 0;
+  }
+  if (insert) {
+    int code = bits == 16 ? 0xc4 : bits == 8 ? 0x3a20 : 0x3a22;
+    return x86_vec(d, 128) && x86_simd(o, 1, 0x66, code, wide, 128, s.reg, d, rm) &&
+           x86_immediate(o, u, 1, 8);
+  }
+  int short_form = bits == 16 && rm.kind == REG;
+  int code = short_form   ? 0xc5
+             : extractps  ? 0x3a17
+             : bits == 8  ? 0x3a14
+             : bits == 16 ? 0x3a15
+                          : 0x3a16;
+  return u.kind == NONE &&
+         x86_simd(o, 1, 0x66, code, wide, 128, 0, short_form ? d : s,
+                  short_form ? s : d) &&
+         x86_immediate(o, t, 1, 8);
+}
+
 static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operand t,
                       Operand u) {
   int vex = *op == 'v';
@@ -411,6 +536,45 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   for (int i = 0; i < 4; ++i) {
     if ((vex && operands[i].kind == MM) || (!vex && operands[i].width == 256)) {
       return 0;
+    }
+  }
+  if (vex) {
+    if (!strcmp(op, "ldmxcsr") || !strcmp(op, "stmxcsr")) {
+      Operand group = {.reg = op[0] == 'l' ? 2 : 3};
+      return x86_mem(d, 32) && s.kind == NONE && t.kind == NONE && u.kind == NONE &&
+             x86_simd(o, 1, 0, 0xae, 0, 128, 0, group, d);
+    }
+    if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
+        !strcmp(op, "extractps")) {
+      return vex_lane(o, op, d, s, t, u);
+    }
+    if (u.kind == XMM || u.kind == MEM) {
+      return vex_four(o, op, d, s, t, u);
+    }
+    if (!o->intel) {
+      if (!strcmp(op, "pcmpestrmq")) {
+        op = "pcmpestrm64";
+      }
+      if (!strcmp(op, "pcmpestriq")) {
+        op = "pcmpestri64";
+      }
+      if (!strcmp(op, "cvtneps2bf16x") || !strcmp(op, "cvtneps2bf16y")) {
+        int width = op[strlen(op) - 1] == 'x' ? 128 : 256;
+        if (!x86_mem(s, width)) {
+          return 0;
+        }
+        s.width = width;
+        op = "cvtneps2bf16";
+      }
+    }
+    for (size_t i = 0; i < sizeof vex_extra / sizeof *vex_extra; i++) {
+      const X86VectorForm *f = vex_extra + i;
+      if (!strcmp(op, f->name)) {
+        if (o->mode != 64 && (f->flags & V_W) && !strncmp(op, "pcmpestr", 8)) {
+          return 0;
+        }
+        return x86_form(o, 1, f, d, s, t, u);
+      }
     }
   }
   /* 3DNow! uses one shared opcode. The final selector follows the entire
@@ -453,7 +617,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
     const X86VectorForm *f = x86_forms + i;
     if (!strcmp(op, f->name)) {
       if (vex && (f->code == 0x380c || f->code == 0x380d) && t.kind == IMM) {
-        X86VectorForm alternate = {op, 0x66, 0x3a00 | (f->code & 255), V_IMM, 0};
+        X86VectorForm alternate = {op, 0x66, 0x3a04 | (f->code & 1), V_IMM, 0};
         return x86_form(o, vex, &alternate, d, s, t, u);
       }
       return x86_form(o, vex, f, d, s, t, u);
@@ -530,7 +694,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
     return t.kind == NONE && d.kind == REG && d.width >= 32 &&
            (s.kind == XMM || (packed && s.kind == MM)) &&
            x86_simd(o, vex, (packed ? s.kind == XMM : op[7] == 'd') ? 0x66 : 0,
-                    packed ? 0xd7 : 0x50, 0, s.width, 0, d, s);
+                    packed ? 0xd7 : 0x50, vex && d.width == 64, s.width, 0, d, s);
   }
   if (!strcmp(op, "cvtss2si") || !strcmp(op, "cvtsd2si") || !strcmp(op, "cvttss2si") ||
       !strcmp(op, "cvttsd2si")) {

@@ -114,5 +114,46 @@ int main(void) {
   CHECK("pshufd", xmm(0), rip, none, "", -1, -1);
   CHECK("movq", reg(0, 32), xmm(0), none, "", -1, -1);
   CHECK("ret", number(1), none, none, "\xc2\x01\0", -1, 1);
+  /* GNU as and Iced byte vectors. FMA4 can place memory in either slot. */
+  Operand base = mem(0, -1, 1, 0), indexed = mem(13, 14, 4, 24), forced = xmm(2);
+  forced.evex = 1;
+  CHECK4("vfmaddps", ymm(9), ymm(10), indexed, ymm(12),
+         "\xc4\x03\x2d\x68\x4c\xb5\x18\xc0", 6, -1);
+  CHECK4("vfmaddps", ymm(9), ymm(10), ymm(12), indexed,
+         "\xc4\x03\xad\x68\x4c\xb5\x18\xc0", 6, -1);
+  CHECK4("vfnmsubsd", xmm(1), xmm(2), xmm(3), xmm(4), "\xc4\xe3\xe9\x7f\xcc\x30", -1,
+         -1);
+  CHECK4("vpblendvb", ymm(2), ymm(6), base, ymm(4), "\xc4\xe3\x4d\x4c\x10\x40", -1, -1);
+  CHECK("vpermilpd", ymm(1), ymm(4), number(3), "\xc4\xe3\x7d\x05\xcc\x03", -1, 5);
+  CHECK4("vpinsrq", xmm(9), xmm(6), reg(10, 64), number(2), "\xc4\x43\xc9\x22\xca\x02",
+         -1, 5);
+  CHECK("vpextrw", reg(2, 32), xmm(3), number(1), "\xc5\xf9\xc5\xd3\x01", -1, 4);
+  CHECK("vpextrb", mem(11, -1, 1, 8), xmm(12), number(3),
+        "\xc4\x43\x79\x14\x63\x08\x03", 5, 6);
+  CHECK("vextractps", reg(0, 32), xmm(1), number(2), "\xc4\xe3\x79\x17\xc8\x02", -1, 5);
+  CHECK("vpdpbusd", xmm(2), xmm(6), base, "\xc4\xe2\x49\x50\x10", -1, -1);
+  CHECK("vpdpbusd", forced, xmm(6), base, "\x62\xf2\x4d\x08\x50\x10", -1, -1);
+  CHECK("vpmadd52luq", ymm(1), ymm(2), ymm(3), "\xc4\xe2\xed\xb4\xcb", -1, -1);
+  CHECK("vaesenc", ymm(2), ymm(6), base, "\xc4\xe2\x4d\xdc\x10", -1, -1);
+  CHECK4("vgf2p8affineqb", xmm(2), xmm(6), base, number(5), "\xc4\xe3\xc9\xce\x10\x05",
+         -1, 5);
+  CHECK("vpcmpestriq", xmm(2), base, number(5), "\xc4\xe3\xf9\x61\x10\x05", -1, 5);
+  CHECK("vldmxcsr", base, none, none, "\xc5\xf8\xae\x10", -1, -1);
+  CHECK("vstmxcsr", base, none, none, "\xc5\xf8\xae\x18", -1, -1);
+  CHECK("vsha512rnds2", ymm(2), ymm(6), xmm(3), "\xc4\xe2\x4f\xcb\xd3", -1, -1);
+  CHECK4("vsm3rnds2", xmm(2), xmm(6), base, number(5), "\xc4\xe3\x49\xde\x10\x05", -1,
+         5);
+  CHECK("vcvtneps2bf16y", xmm(2), base, none, "\xc4\xe2\x7e\x72\x10", -1, -1);
+  CHECK4("vfnmsubsd", ymm(1), ymm(2), ymm(3), ymm(4), "", -1, -1);
+  CHECK4("vfmaddps", xmm(1), xmm(2), base, base, "", -1, -1);
+  CHECK4("vblendvps", xmm(1), xmm(2), xmm(3), base, "", -1, -1);
+  CHECK4("vpinsrq", xmm(1), xmm(2), reg(3, 32), number(1), "", -1, -1);
+  CHECK("vpextrb", narrow, xmm(1), number(1), "", -1, -1);
+  CHECK("vextractps", reg(0, 32), ymm(1), number(2), "", -1, -1);
+  CHECK("vldmxcsr", xmm(1), none, none, "", -1, -1);
+  CHECK("vsha512rnds2", ymm(2), ymm(6), base, "", -1, -1);
+  CHECK("vcvtneeph2ps", xmm(1), xmm(2), none, "", -1, -1);
+  CHECK("vaesimc", ymm(1), ymm(2), none, "", -1, -1);
+  CHECK("vpcmpistri", xmm(1), base, number(256), "", -1, -1);
   return 0;
 }

@@ -511,6 +511,10 @@ static int x86_evex_only(const char *op) {
     }
     return 0;
   }
+  /* Low, unmasked operands also have VEX encodings for these forms. */
+  if (!strncmp(op, "pdp", 3) || !strncmp(op, "pmadd52", 7)) {
+    return 0;
+  }
   return evex_find(op) != NULL || !strcmp(op, "psraq") || !strcmp(op, "prord") ||
          !strcmp(op, "prorq") || !strcmp(op, "prold") || !strcmp(op, "prolq");
 }
