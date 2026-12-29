@@ -392,6 +392,13 @@ static int as_register(const char *s, Operand *v) {
       return 1;
     }
   }
+  if ((!strncmp(s, "tmm", 3) || !strncmp(s, "bnd", 3)) &&
+      s[3] >= '0' && s[3] <= (*s == 't' ? '7' : '3') && !s[4]) {
+    v->kind = *s == 't' ? TMM : BNDREG;
+    v->reg = s[3] - '0';
+    v->width = *s == 't' ? 8192 : 128;
+    return 1;
+  }
   if (*s == 'k' && s[1] >= '0' && s[1] <= '7' && !s[2]) {
     v->kind = KREG;
     v->reg = s[1] - '0';
@@ -446,7 +453,8 @@ static int as_numbered_vector(const char *s) {
     ++s;
   } else if (!strncmp(s, "mm", 2)) {
     s += 2;
-  } else if (!strncmp(s, "xmm", 3) || !strncmp(s, "ymm", 3) || !strncmp(s, "zmm", 3)) {
+  } else if (!strncmp(s, "xmm", 3) || !strncmp(s, "ymm", 3) || !strncmp(s, "zmm", 3) ||
+             !strncmp(s, "tmm", 3) || !strncmp(s, "bnd", 3)) {
     s += 3;
   } else {
     return 0;
@@ -714,7 +722,11 @@ static int as_mnemonic(char *op, Operand *v) {
         !strcmp(op, "vcvttpd2dq") || !strcmp(op, "vcvtdq2ph") ||
         !strcmp(op, "vcvtudq2ph") || !strcmp(op, "vcvtpd2ph") ||
         !strcmp(op, "vcvtqq2ph") || !strcmp(op, "vcvtuqq2ph") ||
-        !strcmp(op, "vcvtps2phx") || !strcmp(op, "vfpclassph")) {
+        !strcmp(op, "vcvtps2phx") || !strcmp(op, "vfpclassph") ||
+        !strcmp(op, "vcvtqq2ps") || !strcmp(op, "vcvtuqq2ps") ||
+        !strcmp(op, "vcvtpd2udq") || !strcmp(op, "vcvttpd2udq") ||
+        !strcmp(op, "vfpclassps") || !strcmp(op, "vfpclasspd") ||
+        !strcmp(op, "vcvtneps2bf16")) {
       int bits = size == 'x' ? 128 : size == 'y' ? 256 : 512;
       if (v[1].kind == MEM) {
         v[1].width = bits;
@@ -727,7 +739,8 @@ static int as_mnemonic(char *op, Operand *v) {
   if ((w == 32 || w == 64) &&
       (((!strncmp(cv, "cvtsi2sd", 8) || !strncmp(cv, "cvtsi2ss", 8) ||
          !strncmp(cv, "cvtsi2sh", 8)) && strlen(cv) == 9) ||
-       (!strncmp(cv, "cvtusi2sh", 9) && strlen(cv) == 10))) {
+       ((!strncmp(cv, "cvtusi2sh", 9) || !strncmp(cv, "cvtusi2ss", 9) ||
+         !strncmp(cv, "cvtusi2sd", 9)) && strlen(cv) == 10))) {
     Operand *src = &v[1 + (*op == 'v')];
     if (src->kind == MEM) {
       src->width = w;

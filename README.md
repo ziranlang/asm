@@ -30,6 +30,12 @@ include integer arithmetic, shifts, bit manipulation, control flow, string
 instructions and subsets of x87, MMX, 3DNow!, SSE, AVX, AVX2, FMA3 and AVX-512.
 The encoder handles IN/OUT and string I/O, system and descriptor instructions,
 CMPccXADD, five-operand VPERMIL2 and AVX-512 FP16 arithmetic and conversions.
+AMX tile operations use `tmm0` through `tmm7` in 64-bit mode. MPX bounds
+instructions use `bnd0` through `bnd3`. Use `pmulhrwc` for the Cyrix form of
+`pmulhrw`. Select duplicate x87 register opcodes with a dotted suffix such as
+`fxch.ddc8` or `fstp.dfd8`. Environment and state saves accept `s` and `l`
+suffixes for the 14/28-byte and 94/108-byte layouts respectively.
+
 In AT&T syntax a narrowing conversion can use `x`, `y` or `z` to select
 128-, 256- or 512-bit source memory. For example, `vcvtpd2phy (%rax),%xmm2`
 converts four packed doubles to half precision. EVEX instructions support

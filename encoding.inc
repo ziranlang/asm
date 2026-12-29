@@ -57,6 +57,10 @@ static int x86_valid(Operand a, int mode) {
            (a.width == 8 || a.width == 16 || a.width == 32 || a.width == 64);
   case ST:
     return a.reg >= 0 && a.reg < 8 && a.width == 80;
+  case TMM:
+    return mode == 64 && a.reg >= 0 && a.reg < 8 && a.width == 8192;
+  case BNDREG:
+    return a.reg >= 0 && a.reg < 4 && a.width == 128;
   case KREG:
   case MM:
     return a.reg >= 0 && a.reg < 8 && a.width == 64;
@@ -691,6 +695,8 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "mvex.inc"
 #include "vsib.inc"
 #include "system.inc"
+#include "amx.inc"
+#include "mpx.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -751,14 +757,19 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
     ok = x86_vsib(&o, op, dst, src, third, fourth);
   } else if (evex) {
     ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
+  } else if (dst.kind == TMM || src.kind == TMM || third.kind == TMM ||
+             !strcmp(op, "tilerelease") || !strcmp(op, "ldtilecfg") || !strcmp(op, "sttilecfg")) {
+    ok = fourth.kind == NONE && x86_amx(&o, op, dst, src, third);
+  } else if (dst.kind == BNDREG || src.kind == BNDREG) {
+    ok = third.kind == NONE && fourth.kind == NONE && x86_mpx(&o, op, dst, src);
   } else if (xop) {
     ok = x86_xop(&o, xop, dst, src, third, fourth);
-  } else if (*op == 'f' && dst.kind != NONE && third.kind == NONE &&
-             fourth.kind == NONE) {
+  } else if (*op == 'f' && third.kind == NONE && fourth.kind == NONE) {
     ok = x86_x87(&o, op, dst, src);
   } else if (*op == 'k' && fourth.kind == NONE) {
     ok = x86_mask(&o, op, dst, src, third);
   } else if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||
+             !strncmp(op, "aesencwide", 10) || !strncmp(op, "aesdecwide", 10) ||
              !strcmp(op, "vldmxcsr") || !strcmp(op, "vstmxcsr") ||
              !strncmp(op + (*op == 'v'), "cvt", 3)) {
     ok = x86_vector(&o, op, dst, src, third, fourth);

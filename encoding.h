@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG } Kind;
+typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG, TMM, BNDREG } Kind;
 
 typedef struct {
   Kind kind;

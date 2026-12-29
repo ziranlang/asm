@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Encode AMX tiles, MPX bounds, Key Locker, additional EVEX conversions and alternate x87 register forms.
 - Select Knights Corner instructions with `{mvex}` and use vector indices for AVX2 and AVX-512 gathers, scatters and prefetches.
 - Assemble GNU AT&T and Intel x86-64 source into relocatable ELF or Windows AMD64 COFF objects with unwind records from C99 and ZX.
 - Encode port I/O, system instructions, CMPccXADD, five-operand VPERMIL2 and AVX-512 FP16 operations.

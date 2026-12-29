@@ -37,6 +37,10 @@ int main(int argc, char **argv) {
                        "lea (%rax,%rsp,4), %rax",
                        ".intel_syntax noprefix\nmov rax,[rbx+rcx*3]",
                        ".double 1.0bad",
+                       "tilezero %tmm8",
+                       ".code32\ntilezero %tmm1",
+                       ".intel_syntax noprefix\nbndmov bnd0,bnd4",
+                       "bndcl (%rax),%bnd1,%bnd2",
                        "fld %st(8)",
                        "fadd %st(2),%st(3)",
                        "kmovq %eax,%k1",
@@ -133,6 +137,15 @@ int main(int argc, char **argv) {
                           sizeof diagnostic));
   assert(length >= 64 + sizeof expected &&
          !memcmp(mixed + 64, expected, sizeof expected));
+  free(mixed);
+  const char extensions[] = "tilezero %tmm1\nbndcl (%rax),%bnd1\nfxch.ddc8 %st(3)\n"
+                            ".intel_syntax noprefix\ntilezero tmm1\nbndcl bnd1,[rax]\n"
+                            "fxch.ddc8 st,st(3)\n";
+  const unsigned char ext[] = {0xc4, 0xe2, 0x7b, 0x49, 0xc8, 0xf3, 0xf, 0x1a, 8, 0xdd, 0xcb};
+  assert(ziran_asm_x86_64(extensions, sizeof extensions - 1, &mixed, &length,
+                          diagnostic, sizeof diagnostic));
+  assert(length >= 64 + 2 * sizeof ext && !memcmp(mixed + 64, ext, sizeof ext) &&
+         !memcmp(mixed + 64 + sizeof ext, ext, sizeof ext));
   free(mixed);
   /* Mask and floating-point encodings are checked without executing them. */
   const char fp[] = "fldl (%rdi)\nfadd %st(3),%st\nfstpt (%rsi)\n"
