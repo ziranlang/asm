@@ -707,12 +707,15 @@ static int as_mnemonic(char *op, Operand *v) {
     return 0;
   }
   int w = as_suffix(op[n - 1]);
-  if ((op[n - 1] == 'x' || op[n - 1] == 'y') && *op == 'v') {
+  if (strchr("xyz", op[n - 1]) && *op == 'v') {
     char size = op[n - 1];
     op[n - 1] = 0;
     if (!strcmp(op, "vcvtpd2ps") || !strcmp(op, "vcvtpd2dq") ||
-        !strcmp(op, "vcvttpd2dq")) {
-      int bits = size == 'x' ? 128 : 256;
+        !strcmp(op, "vcvttpd2dq") || !strcmp(op, "vcvtdq2ph") ||
+        !strcmp(op, "vcvtudq2ph") || !strcmp(op, "vcvtpd2ph") ||
+        !strcmp(op, "vcvtqq2ph") || !strcmp(op, "vcvtuqq2ph") ||
+        !strcmp(op, "vcvtps2phx") || !strcmp(op, "vfpclassph")) {
+      int bits = size == 'x' ? 128 : size == 'y' ? 256 : 512;
       if (v[1].kind == MEM) {
         v[1].width = bits;
       }
@@ -722,7 +725,9 @@ static int as_mnemonic(char *op, Operand *v) {
   }
   const char *cv = op + (*op == 'v');
   if ((w == 32 || w == 64) &&
-      (!strncmp(cv, "cvtsi2sd", 8) || !strncmp(cv, "cvtsi2ss", 8)) && strlen(cv) == 9) {
+      (((!strncmp(cv, "cvtsi2sd", 8) || !strncmp(cv, "cvtsi2ss", 8) ||
+         !strncmp(cv, "cvtsi2sh", 8)) && strlen(cv) == 9) ||
+       (!strncmp(cv, "cvtusi2sh", 9) && strlen(cv) == 10))) {
     Operand *src = &v[1 + (*op == 'v')];
     if (src->kind == MEM) {
       src->width = w;
@@ -857,9 +862,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     *args++ = 0;
     args = as_strip(args);
   }
-  char *parts[4];
-  Operand v[4];
-  for (int i = 0; i < 4; ++i) {
+  char *parts[5];
+  Operand v[5];
+  for (int i = 0; i < 5; ++i) {
     v[i] = as_empty();
   }
   if (!strcmp(op, "{evex}") || !strcmp(op, "{mvex}")) {
@@ -887,7 +892,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     op = stringop;
     *args = 0;
   }
-  int n = as_fields(args, parts, 4);
+  int n = as_fields(args, parts, 5);
   int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq") ||
                !strcmp(op, "callw") || !strcmp(op, "calll") ||
                !strncmp(op, "loop", 4) || !strcmp(op, "xbegin");
@@ -916,8 +921,8 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   }
   unsigned char bytes[16];
   int disp = -1, imm = -1;
-  int len =
-      encode_x86(a->mode, a->intel, op, v[0], v[1], v[2], v[3], bytes, &disp, &imm);
+  int len = encode_x86_operands(a->mode, a->intel, op, v[0], v[1], v[2], v[3],
+                                v[4], bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
   }

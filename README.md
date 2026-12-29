@@ -28,7 +28,12 @@ The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
 order and bracketed addresses. `.att_syntax` switches back. Supported operations
 include integer arithmetic, shifts, bit manipulation, control flow, string
 instructions and subsets of x87, MMX, 3DNow!, SSE, AVX, AVX2, FMA3 and AVX-512.
-EVEX instructions support high vector registers, masks, zeroing and memory
+The encoder handles IN/OUT and string I/O, system and descriptor instructions,
+CMPccXADD, five-operand VPERMIL2 and AVX-512 FP16 arithmetic and conversions.
+In AT&T syntax a narrowing conversion can use `x`, `y` or `z` to select
+128-, 256- or 512-bit source memory. For example, `vcvtpd2phy (%rax),%xmm2`
+converts four packed doubles to half precision. EVEX instructions support
+high vector registers, masks, zeroing and memory
 broadcasts. For example, `vaddps (%rdi){1to16},%zmm26,%zmm31{%k1}{z}` broadcasts
 one float to 16 lanes and clears masked-off lanes. Use the `{evex}` prefix to
 select an EVEX encoding explicitly. Embedded rounding and suppress-all-exceptions

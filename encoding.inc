@@ -619,6 +619,29 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
     repeat = 0xf2;
     op += 6;
   }
+  /* IN/OUT use the accumulator and an immediate port or DX. The string
+   * forms have fixed index registers even with explicit memory operands. */
+  if (!strncmp(op, "in", 2) || !strncmp(op, "out", 3)) {
+    int out = *op == 'o';
+    const char *suffix = op + 2 + out;
+    int string = *suffix == 's';
+    suffix += string;
+    Operand port = out ? d : s, value = out ? s : d;
+    int bits = !*suffix ? value.width : *suffix == 'b' ? 8 : *suffix == 'w' ? 16 :
+               *suffix == 'l' || *suffix == 'd' ? 32 : 0;
+    if ((*suffix && suffix[1]) || (bits != 8 && bits != 16 && bits != 32)) return 0;
+    int dx = port.kind == REG && port.reg == 2 && port.width == 16;
+    int wide = bits != 8;
+    if (string) {
+      if (repeat == 0xf2 || !((d.kind == NONE && s.kind == NONE) ||
+          (dx && x86_string_mem(value, out ? 6 : 7, bits)))) return 0;
+      return x86_opcode(o, repeat, bits, 0x6c + out * 2 + wide, (Operand){0}, (Operand){0});
+    }
+    if (repeat || value.kind != REG || value.reg || value.width != bits ||
+        (!dx && (port.kind != IMM || port.symbol || port.value < 0 || port.value > 255))) return 0;
+    return x86_opcode(o, 0, bits, (dx ? 0xec : 0xe4) + out * 2 + wide,
+                      (Operand){0}, (Operand){0}) && (dx || x86_immediate(o, port, 1, 8));
+  }
   if (strlen(op) != 5) {
     return 0;
   }
@@ -667,25 +690,26 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "evex.inc"
 #include "mvex.inc"
 #include "vsib.inc"
+#include "system.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
-static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand src,
-                      Operand third, Operand fourth, unsigned char bytes[16], int *disp,
-                      int *imm) {
+static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
+                               Operand src, Operand third, Operand fourth, Operand fifth,
+                               unsigned char bytes[16], int *disp, int *imm) {
   X86Output o = {bytes, 0, -1, -1, mode, mode, intel};
   *disp = *imm = -1;
   if (!op || (mode != 16 && mode != 32 && mode != 64)) {
     return 0;
   }
-  Operand operands[] = {dst, src, third, fourth};
+  Operand operands[] = {dst, src, third, fourth, fifth};
   int address = 0, vsib = 0;
   const MvexForm *mvex = mvex_find(op, dst);
   if (dst.evex == 2 && !mvex) return 0;
   int evex = dst.evex || (*op == 'v' && x86_evex_only(op)) ||
              ((!strcmp(op, "vpermq") || !strcmp(op, "vpermpd")) && third.kind != IMM) ||
              (!strncmp(op, "vpbroadcast", 11) && src.kind == REG);
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     Operand v = operands[i];
     /* Validate vector indices separately. Unlike a general SIB index,
      * register 4 is legal and the width is independent of address size. */
@@ -719,7 +743,9 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
-  if (mvex) {
+  if (fifth.kind != NONE) {
+    ok = !evex && !vsib && x86_vpermil2(&o, op, dst, src, third, fourth, fifth);
+  } else if (mvex) {
     ok = x86_mvex(&o, mvex, dst, src, third, fourth);
   } else if (vsib) {
     ok = x86_vsib(&o, op, dst, src, third, fourth);
@@ -738,7 +764,8 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
     ok = x86_vector(&o, op, dst, src, third, fourth);
   } else if (fourth.kind != NONE) {
     return 0;
-  } else if (third.kind == NONE && x86_string(&o, op, dst, src)) {
+  } else if (third.kind == NONE && (x86_system(&o, op, dst, src) ||
+                                    x86_string(&o, op, dst, src))) {
     ok = 1;
   } else if (src.kind == NONE) {
     if (third.kind != NONE) {
@@ -754,4 +781,11 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   *disp = o.disp;
   *imm = o.imm;
   return o.n;
+}
+
+static inline int encode_x86(int mode, int intel, const char *op, Operand dst, Operand src,
+                             Operand third, Operand fourth, unsigned char bytes[16],
+                             int *disp, int *imm) {
+  return encode_x86_operands(mode, intel, op, dst, src, third, fourth, (Operand){0},
+                             bytes, disp, imm);
 }

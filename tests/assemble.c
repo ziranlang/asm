@@ -14,7 +14,15 @@ static void reject(const char *source, size_t size) {
 
 int main(int argc, char **argv) {
   assert(argc == 2);
-  const char *bad[] = {".Lone: ret\n.Lone: ret",
+  const char *bad[] = {"inw %dx,%eax",
+                       "inb $256,%al",
+                       "outl %eax,%cx",
+                       "insb %dx,(%rsi)",
+                       "outsl (%rdi),%dx",
+                       "vpermil2pd $16,%xmm4,(%rax),%xmm6,%xmm2",
+                       "vpermil2ps $1,%xmm4,(%rax),%xmm6,%xmm2{%k1}",
+                       "vcvtusi2shq %eax,%xmm6,%xmm2",
+                       ".Lone: ret\n.Lone: ret",
                        "jmp 3f",
                        "call .Lgone",
                        ".byte 1,",
@@ -108,6 +116,19 @@ int main(int argc, char **argv) {
   unsigned char *mixed = NULL;
   size_t length = 0;
   char diagnostic[256];
+  const char extra[] = "inb $90,%al\noutw %ax,%dx\ninsb %dx,(%rdi)\nrep outsl\n"
+                       "vpermil2ps $1,%xmm4,(%rax),%xmm6,%xmm2\n"
+                       "{evex} vcvtpd2phy 0x20(%rax),%xmm2\n"
+                       "{evex} vcvtusi2shq 8(%rax),%xmm6,%xmm2\n"
+                       "{evex} vfpclassphz $0xA5,0x40(%rax),%k2{%k3}\n"
+                       ".intel_syntax noprefix\nvpermil2ps xmm2,xmm6,[rax],xmm4,1\n";
+  const char enc[] = "\xe4\x5a\x66\xef\x6c\xf3\x6f\xc4\xe3\x49\x48\x10\x41"
+                     "\x62\xf5\xfd\x28\x5a\x50\x01\x62\xf5\xce\x08\x7b\x50\x01"
+                     "\x62\xf3\x7c\x4b\x66\x50\x01\xa5\xc4\xe3\x49\x48\x10\x41";
+  assert(ziran_asm_x86_64(extra, sizeof extra - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + sizeof enc - 1 && !memcmp(mixed + 64, enc, sizeof enc - 1));
+  free(mixed);
   assert(ziran_asm_x86_64(modes, sizeof modes - 1, &mixed, &length, diagnostic,
                           sizeof diagnostic));
   assert(length >= 64 + sizeof expected &&
