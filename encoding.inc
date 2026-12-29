@@ -820,6 +820,7 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
       address = v.address;
     }
   }
+  if (dst.rounding && (vsib || mvex || !evex)) return 0;
   if (address && address != mode) {
     o.address = address;
     o.bytes[o.n++] = 0x67;

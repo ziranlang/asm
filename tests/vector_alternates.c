@@ -26,7 +26,54 @@ static void check(const char *source, const char *bytes, size_t n) {
 #define INTEL(src, bytes) MATCH(".intel_syntax noprefix\n" src, bytes)
 #define BAD(src) check(".intel_syntax noprefix\n" src, NULL, 0)
 
+static void rounding(void) {
+  /* GNU as 2.44. Check L'L, EVEX.b, masking, high registers and imm8 order. */
+  MATCH("vaddps {rn-sae},%zmm3,%zmm2,%zmm1{%k4}{z}", "\x62\xf1\x6c\x9c\x58\xcb");
+  MATCH("vcmpps $3,{sae},%zmm3,%zmm2,%k1{%k4}", "\x62\xf1\x6c\x1c\xc2\xcb\x03");
+  MATCH("vcvtsi2sdq %rax,{rd-sae},%xmm2,%xmm1", "\x62\xf1\xef\x38\x2a\xc8");
+  MATCH("vcvttsd2siq {sae},%xmm2,%rax", "\x62\xf1\xff\x18\x2c\xc2");
+  MATCH("vcvtss2sil {rz-sae},%xmm2,%eax", "\x62\xf1\x7e\x78\x2d\xc2");
+  INTEL("vcvtsi2sd xmm1,xmm2,rax,{rd-sae}", "\x62\xf1\xef\x38\x2a\xc8");
+  INTEL("vcvtsi2sd xmm1,xmm2,{rd-sae},rax", "\x62\xf1\xef\x38\x2a\xc8");
+  INTEL("vminpd zmm1,zmm2,zmm3,{sae}", "\x62\xf1\xed\x18\x5d\xcb");
+  INTEL("vsubss xmm1,xmm2,xmm3,{rd-sae}", "\x62\xf1\x6e\x38\x5c\xcb");
+  INTEL("vfmadd231ph zmm17{k2},zmm18,zmm19,{ru-sae}", "\x62\xa6\x6d\x52\xb8\xcb");
+  INTEL("{evex} vsqrtsd xmm1,xmm2,xmm3,{rz-sae}", "\x62\xf1\xef\x78\x51\xcb");
+  INTEL("vgetmantps zmm1,zmm2,{sae},3", "\x62\xf3\x7d\x18\x26\xca\x03");
+  INTEL("vcvtps2ph ymm1,zmm2,{sae},3", "\x62\xf3\x7d\x18\x1d\xd1\x03");
+  INTEL("vcvtpd2ps ymm1,zmm2,{ru-sae}", "\x62\xf1\xfd\x58\x5a\xca");
+  INTEL("vcvtph2ps zmm1,ymm2,{sae}", "\x62\xf2\x7d\x18\x13\xca");
+  INTEL("vcvttsd2si rax,xmm2,{sae}", "\x62\xf1\xff\x18\x2c\xc2");
+  INTEL("vaddps zmm1{k4}{z},zmm2,[rax]{1to16}", "\x62\xf1\x6c\xdc\x58\x08");
+  INTEL("vcomish xmm1,xmm2,{sae}", "\x62\xf5\x7c\x18\x2f\xca");
+
+  check("vcvtsi2sdq {rd-sae},%rax,%xmm2,%xmm1", NULL, 0);
+  check("vcvttsd2siq {sae},%xmm2,%eax", NULL, 0);
+  check("vaddps %zmm3,{rn-sae},%zmm2,%zmm1", NULL, 0);
+  check("vcmpps {sae},$3,%zmm3,%zmm2,%k1", NULL, 0);
+  check("vminps {sae},(%rax),%zmm2,%zmm1", NULL, 0);
+  BAD("vaddps ymm1,ymm2,ymm3,{rn-sae}");
+  BAD("vminpd xmm1,xmm2,xmm3,{sae}");
+  BAD("vcvtpd2ps xmm1,ymm2,{rd-sae}");
+  BAD("vcvtps2ph [rax],zmm2,{sae},3");
+  BAD("vcvtsi2sd xmm1,xmm2,eax,{rn-sae}");
+  BAD("vcvttsd2si rax,xmm2,{rz-sae}");
+  BAD("vcvtdq2pd zmm1,ymm2,{rn-sae}");
+  BAD("vaddps zmm1,zmm2,zmm3,{sae}");
+  BAD("vminps zmm1,zmm2,zmm3,{rd-sae}");
+  BAD("vpaddd zmm1,zmm2,zmm3,{rn-sae}");
+  BAD("vmovaps zmm1,zmm2,{sae}");
+  BAD("vrcp14ps zmm1,zmm2,{sae}");
+  BAD("vaddps zmm1,zmm2,[rax]{1to16},{rn-sae}");
+  BAD("vgetmantps zmm1,zmm2,3,{sae}");
+  BAD("vaddps zmm1,zmm2,zmm3,{rn-sae},{ru-sae}");
+  BAD("vaddps zmm1,zmm2,zmm3,{rn}");
+  BAD("vaddps zmm1,zmm2,zmm3{rn-sae}");
+  BAD("{mvex} vaddps zmm1,zmm2,zmm3,{rn-sae}");
+}
+
 int main(void) {
+  rounding();
   INTEL("vmovss.store xmm5,xmm6,xmm1", "\xc5\xca\x11\xcd");
   INTEL("{evex} vmovss.store xmm3,xmm6,xmm2", "\x62\xf1\x4e\x08\x11\xd3");
   INTEL("vmovsd.store xmm5,xmm6,xmm1", "\xc5\xcb\x11\xcd");

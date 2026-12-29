@@ -55,8 +55,13 @@ converts four packed doubles to half precision. EVEX instructions support
 high vector registers, masks, zeroing and memory
 broadcasts. For example, `vaddps (%rdi){1to16},%zmm26,%zmm31{%k1}{z}` broadcasts
 one float to 16 lanes and clears masked-off lanes. Use the `{evex}` prefix to
-select an EVEX encoding explicitly. Embedded rounding and suppress-all-exceptions
-decorators are unsupported.
+select an EVEX encoding explicitly. Eligible scalar and 512-bit register forms
+accept either embedded rounding (`{rn-sae}`, `{rd-sae}`, `{ru-sae}`, `{rz-sae}`)
+or exception suppression alone (`{sae}`), according to the opcode. Use
+`vaddps {rn-sae},%zmm3,%zmm2,%zmm1` in AT&T or `vaddps zmm1,zmm2,zmm3,{rn-sae}`
+in Intel syntax. With an immediate, write `vcmpps $3,{sae},%zmm3,%zmm2,%k1`
+or `vcmpps k1,zmm2,zmm3,{sae},3`. An AT&T integer source comes first, as in
+`vcvtsi2sdq %rax,{rd-sae},%xmm2,%xmm1`. Memory operands cannot use these controls.
 
 AVX2 gathers use an explicit vector mask, as in
 `vgatherdps %ymm6,1(%rcx,%ymm4,4),%ymm2`. AVX-512 gathers, scatters and

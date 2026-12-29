@@ -34,6 +34,9 @@ static int evex_emit(X86Output *o, unsigned prefix, unsigned code, int w, int wi
   int map = code < 256 ? 1 : code >> 8 == 0x38 ? 2 : code >> 8 == 0x3a ? 3 : code >> 8;
   int pp = prefix == 0x66 ? 1 : prefix == 0xf3 ? 2 : prefix == 0xf2 ? 3 : 0;
   int ll = width == 512 ? 2 : width == 256 ? 1 : 0;
+  /* For a register source EVEX.b repurposes L'L as the rounding mode.
+   * SAE-only forms use the canonical zero L'L encoding. */
+  if (dst.rounding) ll = dst.rounding == RC_SAE ? 0 : dst.rounding - RC_RN;
   int b = rm.kind == MEM ? rm.base >= 8 && rm.base < 16 : !!(rm.reg & 8);
   int x = rm.kind == MEM ? rm.index >= 8 : !!(rm.reg & 16);
   int extensions = ((reg.reg & 8) << 4) | (x << 6) | (b << 5) | (reg.reg & 16);
@@ -41,7 +44,8 @@ static int evex_emit(X86Output *o, unsigned prefix, unsigned code, int w, int wi
   o->bytes[o->n++] = (0xf0 ^ extensions) | map;
   o->bytes[o->n++] = (w << 7) | ((15 - (v & 15)) << 3) | 4 | pp;
   o->bytes[o->n++] =
-      (dst.zero << 7) | (ll << 5) | (!!rm.broadcast << 4) | ((v < 16) << 3) | dst.mask;
+      (dst.zero << 7) | (ll << 5) | ((rm.broadcast || dst.rounding) << 4) |
+      ((v < 16) << 3) | dst.mask;
   o->bytes[o->n++] = (unsigned char)code;
   return evex_address(o, reg, rm, tuple);
 }
@@ -50,7 +54,9 @@ enum {
   E_BCAST = 1 << 12, /* Memory is a full vector or a W-selected element. */
   E_MASK_RESULT = 1 << 13,
   E_NO_MASK = 1 << 14,
-  E_512 = 1 << 15
+  E_512 = 1 << 15,
+  E_ER = 1 << 22,
+  E_SAE = 1 << 23
 };
 
 /* Only the shared forms with an EVEX encoding are eligible. In particular,
@@ -123,6 +129,23 @@ static int evex_shared(X86VectorForm *f) {
                 {0x3a0f, 0x3a0f, 0}};
 
   unsigned code = f->code;
+  switch (code) {
+  case 0x51: case 0x58: case 0x59: case 0x5c: case 0x5e:
+    f->flags |= E_ER;
+    break;
+  case 0x2e: case 0x2f: case 0x5d: case 0x5f: case 0xc2: case 0x3813:
+    f->flags |= E_SAE;
+    break;
+  case 0x5a: /* Widening float conversions only suppress exceptions. */
+    f->flags |= f->prefix == 0 || f->prefix == 0xf3 ? E_SAE : E_ER;
+    break;
+  case 0x5b:
+    f->flags |= f->prefix == 0xf3 ? E_SAE : E_ER;
+    break;
+  case 0xe6: /* Signed dword to double is exact. */
+    if (f->prefix != 0xf3) f->flags |= f->prefix == 0x66 ? E_SAE : E_ER;
+    break;
+  }
   if (code == 0x14 || code == 0x15 || code == 0x51 || (code >= 0x54 && code <= 0x5a) ||
       (code >= 0x5c && code <= 0x5f) || code == 0xc2 || code == 0xc6) {
     if (f->prefix == 0x66 || f->prefix == 0xf2) {
@@ -211,11 +234,11 @@ enum {
   {#name "ph", 0, code, E_HALF | E_BCAST | (flags), 0},                                \
       {#name "sh", 0xf3, code, V_SRC | V_128 | (flags), 16}
 #define H_COMPLEX(name, pp, code)                                                      \
-  {#name "ph", pp, code, E_COMPLEX | V_SRC | E_BCAST, 0},                              \
-      {#name "sh", pp, code + 1, E_COMPLEX | V_SRC | V_128, 32}
-#define H_WIDEN(name, pp, code, bits)                                                  \
-  {#name, pp, code, E_HALF | E_BCAST | V_WIDEN, bits}
-#define H_WORD(name, pp, code) {#name, pp, code, E_HALF | E_BCAST, 0}
+  {#name "ph", pp, code, E_COMPLEX | E_ER | V_SRC | E_BCAST, 0},                              \
+      {#name "sh", pp, code + 1, E_COMPLEX | E_ER | V_SRC | V_128, 32}
+#define H_WIDEN(name, pp, code, bits, rc)                                                  \
+  {#name, pp, code, E_HALF | E_BCAST | V_WIDEN | rc, bits}
+#define H_WORD(name, pp, code, rc) {#name, pp, code, E_HALF | E_BCAST | rc, 0}
 
 #define E_SCALAR(name, code, flags)                                                    \
   {#name "ss", 0x66, code, V_128 | V_SRC | (flags), 32},                               \
@@ -223,23 +246,23 @@ enum {
 #define E_GROUP(name, code, length) {#name, 0xf2, code, V_SRC | V_MEM | length, 128}
 
 static const X86VectorForm evex_forms[] = {
-    E_SCALAR(scalef, 0x382d, 0),
-    E_SCALAR(getexp, 0x3843, 0),
+    E_SCALAR(scalef, 0x382d, E_ER),
+    E_SCALAR(getexp, 0x3843, E_SAE),
     E_SCALAR(rcp14, 0x384d, 0),
     E_SCALAR(rsqrt14, 0x384f, 0),
-    E_SCALAR(rcp28, 0x38cb, 0),
-    E_SCALAR(rsqrt28, 0x38cd, 0),
-    E_SCALAR(getmant, 0x3a27, V_IMM),
-    E_SCALAR(range, 0x3a51, V_IMM),
-    E_SCALAR(fixupimm, 0x3a55, V_IMM),
-    E_SCALAR(reduce, 0x3a57, V_IMM),
-    {"rndscaless", 0x66, 0x3a0a, V_128 | V_SRC | V_IMM, 32},
-    {"rndscalesd", 0x66, 0x3a0b, V_128 | V_SRC | V_IMM | V_W, 64},
+    E_SCALAR(rcp28, 0x38cb, E_SAE),
+    E_SCALAR(rsqrt28, 0x38cd, E_SAE),
+    E_SCALAR(getmant, 0x3a27, V_IMM | E_SAE),
+    E_SCALAR(range, 0x3a51, V_IMM | E_SAE),
+    E_SCALAR(fixupimm, 0x3a55, V_IMM | E_SAE),
+    E_SCALAR(reduce, 0x3a57, V_IMM | E_SAE),
+    {"rndscaless", 0x66, 0x3a0a, V_128 | V_SRC | V_IMM | E_SAE, 32},
+    {"rndscalesd", 0x66, 0x3a0b, V_128 | V_SRC | V_IMM | V_W | E_SAE, 64},
     {"fpclassss", 0x66, 0x3a67, V_128 | E_MASK_RESULT | V_IMM, 32},
     {"fpclasssd", 0x66, 0x3a67, V_128 | E_MASK_RESULT | V_IMM | V_W, 64},
-    E_PAIR(exp2ps, exp2pd, 0x38c8, E_512),
-    E_PAIR(rcp28ps, rcp28pd, 0x38ca, E_512),
-    E_PAIR(rsqrt28ps, rsqrt28pd, 0x38cc, E_512),
+    E_PAIR(exp2ps, exp2pd, 0x38c8, E_512 | E_SAE),
+    E_PAIR(rcp28ps, rcp28pd, 0x38ca, E_512 | E_SAE),
+    E_PAIR(rsqrt28ps, rsqrt28pd, 0x38cc, E_512 | E_SAE),
     E_GROUP(p4dpwssd, 0x3852, E_512),
     E_GROUP(p4dpwssds, 0x3853, E_512),
     E_GROUP(4fmaddps, 0x389a, E_512),
@@ -251,73 +274,73 @@ static const X86VectorForm evex_forms[] = {
      0},
     {"dpbf16ps", 0xf3, 0x3852, V_SRC | E_BCAST, 0},
     {"cvtne2ps2bf16", 0xf2, 0x3872, V_SRC | E_BCAST, 0},
-    H_ARITH(add, 0x558, V_SRC),
-    H_ARITH(sub, 0x55c, V_SRC),
-    H_ARITH(mul, 0x559, V_SRC),
-    H_ARITH(div, 0x55e, V_SRC),
-    H_ARITH(min, 0x55d, V_SRC),
-    H_ARITH(max, 0x55f, V_SRC),
-    H_ARITH(sqrt, 0x551, 0),
-    H_ARITH(cmp, 0x3ac2, V_SRC | E_MASK_RESULT | V_IMM),
-    H_PAIR(getexp, 0x66, 0x642, 0x643, 0),
+    H_ARITH(add, 0x558, V_SRC | E_ER),
+    H_ARITH(sub, 0x55c, V_SRC | E_ER),
+    H_ARITH(mul, 0x559, V_SRC | E_ER),
+    H_ARITH(div, 0x55e, V_SRC | E_ER),
+    H_ARITH(min, 0x55d, V_SRC | E_SAE),
+    H_ARITH(max, 0x55f, V_SRC | E_SAE),
+    H_ARITH(sqrt, 0x551, E_ER),
+    H_ARITH(cmp, 0x3ac2, V_SRC | E_MASK_RESULT | V_IMM | E_SAE),
+    H_PAIR(getexp, 0x66, 0x642, 0x643, E_SAE),
     H_PAIR(rcp, 0x66, 0x64c, 0x64d, 0),
     H_PAIR(rsqrt, 0x66, 0x64e, 0x64f, 0),
-    H_PAIR(scalef, 0x66, 0x62c, 0x62d, V_SRC),
-    H_PAIR(getmant, 0, 0x3a26, 0x3a27, V_IMM),
-    H_PAIR(reduce, 0, 0x3a56, 0x3a57, V_IMM),
-    H_PAIR(rndscale, 0, 0x3a08, 0x3a0a, V_IMM),
+    H_PAIR(scalef, 0x66, 0x62c, 0x62d, V_SRC | E_ER),
+    H_PAIR(getmant, 0, 0x3a26, 0x3a27, V_IMM | E_SAE),
+    H_PAIR(reduce, 0, 0x3a56, 0x3a57, V_IMM | E_SAE),
+    H_PAIR(rndscale, 0, 0x3a08, 0x3a0a, V_IMM | E_SAE),
     H_COMPLEX(fmaddc, 0xf3, 0x656),
     H_COMPLEX(fcmaddc, 0xf2, 0x656),
     H_COMPLEX(fmulc, 0xf3, 0x6d6),
     H_COMPLEX(fcmulc, 0xf2, 0x6d6),
     {"fpclassph", 0, 0x3a66, E_HALF | E_BCAST | E_MASK_RESULT | V_IMM, 0},
     {"fpclasssh", 0, 0x3a67, V_128 | E_MASK_RESULT | V_IMM, 16},
-    {"comish", 0, 0x52f, V_128 | E_NO_MASK, 16},
-    {"ucomish", 0, 0x52e, V_128 | E_NO_MASK, 16},
-    {"cvtsd2sh", 0xf2, 0x55a, V_SRC | V_128 | V_W, 64},
-    {"cvtsh2sd", 0xf3, 0x55a, V_SRC | V_128, 16},
-    {"cvtss2sh", 0, 0x51d, V_SRC | V_128, 32},
-    {"cvtsh2ss", 0, 0x613, V_SRC | V_128, 16},
-    H_WIDEN(cvtph2psx, 0x66, 0x613, 64),
-    H_WIDEN(cvtph2pd, 0, 0x55a, 32),
-    H_WIDEN(cvtph2dq, 0x66, 0x55b, 64),
-    H_WIDEN(cvttph2dq, 0xf3, 0x55b, 64),
-    H_WIDEN(cvtph2udq, 0, 0x579, 64),
-    H_WIDEN(cvttph2udq, 0, 0x578, 64),
-    H_WIDEN(cvtph2qq, 0x66, 0x57b, 32),
-    H_WIDEN(cvttph2qq, 0x66, 0x57a, 32),
-    H_WIDEN(cvtph2uqq, 0x66, 0x579, 32),
-    H_WIDEN(cvttph2uqq, 0x66, 0x578, 32),
-    H_WORD(cvtph2w, 0x66, 0x57d),
-    H_WORD(cvtph2uw, 0, 0x57d),
-    H_WORD(cvttph2w, 0x66, 0x57c),
-    H_WORD(cvttph2uw, 0, 0x57c),
-    H_WORD(cvtw2ph, 0xf3, 0x57d),
-    H_WORD(cvtuw2ph, 0xf2, 0x57d),
-    {"cvtdq2ph", 0, 0x55b, E_BCAST | V_NARROW, 0},
-    {"cvtudq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW, 0},
-    {"cvtps2phx", 0x66, 0x51d, E_BCAST | V_NARROW, 0},
-    {"cvtpd2ph", 0x66, 0x55a, E_BCAST | V_NARROW | V_W | E_HALF, 0},
-    {"cvtqq2ph", 0, 0x55b, E_BCAST | V_NARROW | V_W | E_HALF, 0},
-    {"cvtuqq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW | V_W | E_HALF, 0},
-    {"cvtps2udq", 0, 0x79, E_BCAST, 0},
-    {"cvttps2udq", 0, 0x78, E_BCAST, 0},
-    {"cvtpd2udq", 0, 0x79, E_BCAST | V_W | V_NARROW, 0},
-    {"cvttpd2udq", 0, 0x78, E_BCAST | V_W | V_NARROW, 0},
-    {"cvtudq2ps", 0xf2, 0x7a, E_BCAST, 0},
+    {"comish", 0, 0x52f, V_128 | E_NO_MASK | E_SAE, 16},
+    {"ucomish", 0, 0x52e, V_128 | E_NO_MASK | E_SAE, 16},
+    {"cvtsd2sh", 0xf2, 0x55a, V_SRC | V_128 | V_W | E_ER, 64},
+    {"cvtsh2sd", 0xf3, 0x55a, V_SRC | V_128 | E_SAE, 16},
+    {"cvtss2sh", 0, 0x51d, V_SRC | V_128 | E_ER, 32},
+    {"cvtsh2ss", 0, 0x613, V_SRC | V_128 | E_SAE, 16},
+    H_WIDEN(cvtph2psx, 0x66, 0x613, 64, E_SAE),
+    H_WIDEN(cvtph2pd, 0, 0x55a, 32, E_SAE),
+    H_WIDEN(cvtph2dq, 0x66, 0x55b, 64, E_ER),
+    H_WIDEN(cvttph2dq, 0xf3, 0x55b, 64, E_SAE),
+    H_WIDEN(cvtph2udq, 0, 0x579, 64, E_ER),
+    H_WIDEN(cvttph2udq, 0, 0x578, 64, E_SAE),
+    H_WIDEN(cvtph2qq, 0x66, 0x57b, 32, E_ER),
+    H_WIDEN(cvttph2qq, 0x66, 0x57a, 32, E_SAE),
+    H_WIDEN(cvtph2uqq, 0x66, 0x579, 32, E_ER),
+    H_WIDEN(cvttph2uqq, 0x66, 0x578, 32, E_SAE),
+    H_WORD(cvtph2w, 0x66, 0x57d, E_ER),
+    H_WORD(cvtph2uw, 0, 0x57d, E_ER),
+    H_WORD(cvttph2w, 0x66, 0x57c, E_SAE),
+    H_WORD(cvttph2uw, 0, 0x57c, E_SAE),
+    H_WORD(cvtw2ph, 0xf3, 0x57d, E_ER),
+    H_WORD(cvtuw2ph, 0xf2, 0x57d, E_ER),
+    {"cvtdq2ph", 0, 0x55b, E_BCAST | V_NARROW | E_ER, 0},
+    {"cvtudq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW | E_ER, 0},
+    {"cvtps2phx", 0x66, 0x51d, E_BCAST | V_NARROW | E_ER, 0},
+    {"cvtpd2ph", 0x66, 0x55a, E_BCAST | V_NARROW | V_W | E_HALF | E_ER, 0},
+    {"cvtqq2ph", 0, 0x55b, E_BCAST | V_NARROW | V_W | E_HALF | E_ER, 0},
+    {"cvtuqq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW | V_W | E_HALF | E_ER, 0},
+    {"cvtps2udq", 0, 0x79, E_BCAST | E_ER, 0},
+    {"cvttps2udq", 0, 0x78, E_BCAST | E_SAE, 0},
+    {"cvtpd2udq", 0, 0x79, E_BCAST | V_W | V_NARROW | E_ER, 0},
+    {"cvttpd2udq", 0, 0x78, E_BCAST | V_W | V_NARROW | E_SAE, 0},
+    {"cvtudq2ps", 0xf2, 0x7a, E_BCAST | E_ER, 0},
     {"cvtudq2pd", 0xf3, 0x7a, E_BCAST | V_WIDEN, 64},
-    {"cvtqq2ps", 0, 0x5b, E_BCAST | V_W | V_NARROW, 0},
-    {"cvtqq2pd", 0xf3, 0xe6, E_BCAST | V_W, 0},
-    {"cvtuqq2ps", 0xf2, 0x7a, E_BCAST | V_W | V_NARROW, 0},
-    {"cvtuqq2pd", 0xf3, 0x7a, E_BCAST | V_W, 0},
-    {"cvtps2qq", 0x66, 0x7b, E_BCAST | V_WIDEN, 64},
-    {"cvttps2qq", 0x66, 0x7a, E_BCAST | V_WIDEN, 64},
-    {"cvtps2uqq", 0x66, 0x79, E_BCAST | V_WIDEN, 64},
-    {"cvttps2uqq", 0x66, 0x78, E_BCAST | V_WIDEN, 64},
-    E_FORM(cvtpd2qq, 0x7b, V_W | E_BCAST),
-    E_FORM(cvttpd2qq, 0x7a, V_W | E_BCAST),
-    E_FORM(cvtpd2uqq, 0x79, V_W | E_BCAST),
-    E_FORM(cvttpd2uqq, 0x78, V_W | E_BCAST),
+    {"cvtqq2ps", 0, 0x5b, E_BCAST | V_W | V_NARROW | E_ER, 0},
+    {"cvtqq2pd", 0xf3, 0xe6, E_BCAST | V_W | E_ER, 0},
+    {"cvtuqq2ps", 0xf2, 0x7a, E_BCAST | V_W | V_NARROW | E_ER, 0},
+    {"cvtuqq2pd", 0xf3, 0x7a, E_BCAST | V_W | E_ER, 0},
+    {"cvtps2qq", 0x66, 0x7b, E_BCAST | V_WIDEN | E_ER, 64},
+    {"cvttps2qq", 0x66, 0x7a, E_BCAST | V_WIDEN | E_SAE, 64},
+    {"cvtps2uqq", 0x66, 0x79, E_BCAST | V_WIDEN | E_ER, 64},
+    {"cvttps2uqq", 0x66, 0x78, E_BCAST | V_WIDEN | E_SAE, 64},
+    E_FORM(cvtpd2qq, 0x7b, V_W | E_BCAST | E_ER),
+    E_FORM(cvttpd2qq, 0x7a, V_W | E_BCAST | E_SAE),
+    E_FORM(cvtpd2uqq, 0x79, V_W | E_BCAST | E_ER),
+    E_FORM(cvttpd2uqq, 0x78, V_W | E_BCAST | E_SAE),
     E_PAIR(pandd, pandq, 0xdb, V_SRC),
     E_PAIR(pandnd, pandnq, 0xdf, V_SRC),
     E_PAIR(pord, porq, 0xeb, V_SRC),
@@ -368,16 +391,16 @@ static const X86VectorForm evex_forms[] = {
     E_FORM(pdpwssds, 0x3853, V_SRC | E_BCAST),
     E_FORM(pmadd52luq, 0x38b4, V_SRC | V_W | E_BCAST),
     E_FORM(pmadd52huq, 0x38b5, V_SRC | V_W | E_BCAST),
-    E_PAIR(scalefps, scalefpd, 0x382c, V_SRC),
-    E_PAIR(getexpps, getexppd, 0x3842, 0),
+    E_PAIR(scalefps, scalefpd, 0x382c, V_SRC | E_ER),
+    E_PAIR(getexpps, getexppd, 0x3842, E_SAE),
     E_PAIR(rcp14ps, rcp14pd, 0x384c, 0),
     E_PAIR(rsqrt14ps, rsqrt14pd, 0x384e, 0),
-    E_FORM(rndscaleps, 0x3a08, V_IMM | E_BCAST),
-    E_FORM(rndscalepd, 0x3a09, V_IMM | E_BCAST | V_W),
-    E_PAIR(getmantps, getmantpd, 0x3a26, V_IMM),
-    E_PAIR(rangeps, rangepd, 0x3a50, V_SRC | V_IMM),
-    E_PAIR(fixupimmps, fixupimmpd, 0x3a54, V_SRC | V_IMM),
-    E_PAIR(reduceps, reducepd, 0x3a56, V_IMM),
+    E_FORM(rndscaleps, 0x3a08, V_IMM | E_BCAST | E_SAE),
+    E_FORM(rndscalepd, 0x3a09, V_IMM | E_BCAST | V_W | E_SAE),
+    E_PAIR(getmantps, getmantpd, 0x3a26, V_IMM | E_SAE),
+    E_PAIR(rangeps, rangepd, 0x3a50, V_SRC | V_IMM | E_SAE),
+    E_PAIR(fixupimmps, fixupimmpd, 0x3a54, V_SRC | V_IMM | E_SAE),
+    E_PAIR(reduceps, reducepd, 0x3a56, V_IMM | E_SAE),
     E_PAIR(fpclassps, fpclasspd, 0x3a66, E_MASK_RESULT | V_IMM),
     E_CMP(pcmpub, pcmpuw, 0x3a3e, 0),
     E_CMP(pcmpb, pcmpw, 0x3a3f, 0),
@@ -476,6 +499,10 @@ static int evex_form(X86Output *o, X86VectorForm f, Operand d, Operand s, Operan
   if ((width != 128 && width != 256 && width != 512) ||
       ((flags & V_128) && width != 128) || ((flags & V_256) && width < 256) ||
       ((flags & E_512) && width != 512) || (merge && !x86_vec(s, width))) {
+    return 0;
+  }
+  if (d.rounding && (rm.kind != XMM || (!(flags & V_128) && width != 512) ||
+                     !(flags & (d.rounding == RC_SAE ? E_SAE : E_ER)))) {
     return 0;
   }
   int bits = f.bits ? (int)f.bits : width;
@@ -608,7 +635,7 @@ static int evex_fma_form(const char *op, X86VectorForm *form) {
     unsigned map = half ? 0x600 : 0x3800;
     unsigned bits = half ? 16 : w ? 64 : 32;
     *form = (X86VectorForm){op, 0x66, map + families[i].code + order + scalar,
-                            V_SRC | (w ? V_W : 0) | (half ? E_HALF : 0) |
+                            E_ER | V_SRC | (w ? V_W : 0) | (half ? E_HALF : 0) |
                                 (scalar ? V_128 : E_BCAST),
                             scalar ? bits : 0};
     return 1;
@@ -729,11 +756,11 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
   }
   ++op;
   int sel = x86_simd_selector(&op, o->mode);
-  if (sel < 0) return 0;
+  if (sel < 0 || (d.rounding && sel) || d.rounding > RC_SAE) return 0;
   Operand args[] = {d, s, t, u};
   for (int i = 0; i < 4; i++) {
     Operand a = args[i];
-    if (i && (a.mask || a.zero)) {
+    if (i && (a.mask || a.zero || a.rounding)) {
       return 0;
     }
     if (a.broadcast && (a.kind != MEM || a.broadcast < 2 || a.broadcast > 64)) {
@@ -745,7 +772,7 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
   }
   if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
       !strcmp(op, "extractps")) {
-    return evex_integer_lane(o, op, d, s, t, u, sel);
+    return !d.rounding && evex_integer_lane(o, op, d, s, t, u, sel);
   }
   /* Low unmasked operands can use VEX, so these forms must stay out
    * of the EVEX-only selection table. */
@@ -769,7 +796,7 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
   if (extra) {
     return evex_form(o, *extra, d, s, t, u);
   }
-  if (t.kind == NONE && u.kind == NONE) {
+  if (!d.rounding && t.kind == NONE && u.kind == NONE) {
     for (size_t i = 0; i < sizeof evex_moves / sizeof *evex_moves; i++) {
       if (!strcmp(op, evex_moves[i].name)) {
         return evex_move(o, evex_moves + i, d, s);
@@ -797,6 +824,12 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
       if (d.mask || (bits != 32 && !(bits == 64 && o->mode == 64))) {
         return 0;
       }
+      if (d.rounding) {
+        int truncate = !strncmp(op, "cvtt", 4);
+        if ((d.rounding == RC_SAE) != truncate ||
+            (cv->to_float ? t.kind != REG || (cv->bits == 64 && bits == 32)
+                          : s.kind != XMM)) return 0;
+      }
       if (cv->to_float) {
         return x86_vec(d, 128) && x86_vec(s, 128) && x86_rm(t, bits) && !t.broadcast &&
                evex_emit(o, pp, cv->code, bits == 64, 128, s.reg, d, t, d, bits / 8);
@@ -805,6 +838,12 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
              (x86_vec(s, 128) || x86_mem(s, cv->bits)) &&
              evex_emit(o, pp, cv->code, bits == 64, 128, 0, d, s, d, cv->bits / 8);
     }
+    if (!strcmp(op, "cvtps2ph")) {
+      X86VectorForm f = {op, 0x66, 0x3a1d, E_REVERSE | V_IMM | E_SAE, 2};
+      return evex_form(o, f, d, s, t, u);
+    }
+  }
+  if (!d.rounding && u.kind == NONE) {
     if (!strcmp(op, "movhps") || !strcmp(op, "movhpd") || !strcmp(op, "movlps") ||
         !strcmp(op, "movlpd")) {
       int store = d.kind == MEM, w = op[5] == 'd';
@@ -870,10 +909,6 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
       if (!strcmp(op, evex_shifts[i].name)) {
         return evex_shift(o, evex_shifts + i, d, s, t);
       }
-    }
-    if (!strcmp(op, "cvtps2ph")) {
-      X86VectorForm f = {op, 0x66, 0x3a1d, E_REVERSE | V_IMM, 2};
-      return evex_form(o, f, d, s, t, u);
     }
   }
   for (size_t i = 0; i < sizeof x86_forms / sizeof *x86_forms; i++) {

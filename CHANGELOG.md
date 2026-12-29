@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Assemble EVEX embedded rounding and exception suppression in AT&T and Intel syntax.
 - Assemble Knights Corner mask branches and prefetches, VIA and Cyrix opcodes, absolute moves, legacy integer and atomic update instructions.
 - Encode far transfers, ENTER and interrupt returns, and choose alternate NOP, fence, shift and SIMD encodings.
 - Move segment, control, debug and legacy test registers and push or pop segment selectors.

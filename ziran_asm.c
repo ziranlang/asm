@@ -753,6 +753,15 @@ static int as_mnemonic(char *op, Operand *v) {
     }
     op[n - 1] = size;
   }
+  if (*op == 'v' && (w == 32 || w == 64) && v[0].kind == REG) {
+    char suffix = op[n - 1];
+    op[n - 1] = 0;
+    const EvexConversion *form = evex_conversion(op + 1);
+    if (form && !form->to_float && form->bits != 16 && !strstr(op, "2usi")) {
+      return v[0].width == w;
+    }
+    op[n - 1] = suffix;
+  }
   const char *cv = op + (*op == 'v');
   if ((w == 32 || w == 64) &&
       (((!strncmp(cv, "cvtsi2sd", 8) || !strncmp(cv, "cvtsi2ss", 8) ||
@@ -966,11 +975,41 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   if (n < 0) {
     return as_fail(a, "invalid operand list");
   }
+  /* Count from the destination in both dialects. The rounding operand
+   * follows the register operands and precedes any immediate. */
+  int control = -1;
+  if (*op == 'v') {
+    static const char *const names[] = {NULL, "{rn-sae}", "{rd-sae}", "{ru-sae}",
+                                        "{rz-sae}", "{sae}"};
+    for (int i = 0; i < n; ++i) {
+      if (*parts[i] != '{') continue;
+      int rc = RC_RN;
+      while (rc <= RC_SAE && strcmp(parts[i], names[rc])) ++rc;
+      if (rc > RC_SAE || control >= 0 || v[0].evex == 2) {
+        return as_fail(a, "invalid EVEX rounding decorator");
+      }
+      control = a->intel ? i : n - 1 - i;
+      v[0].rounding = (X86Rounding)rc;
+      v[0].evex = 1;
+      --n;
+      memmove(parts + i, parts + i + 1, (n - i) * sizeof *parts);
+      --i;
+    }
+  }
   for (int i = 0; i < n; ++i) {
     int index = a->intel || !strncmp(op, "enter", 5) || !strncmp(op, "bound", 5) ? i : n - 1 - i;
     if (!(*op == 'v' ? as_vector_operand(a, parts[i], &v[index], index == 0)
                      : as_operand(a, parts[i], &v[index], (branch && (!mask_branch || index == 1)) || far_indirect))) {
       return as_fail(a, "invalid operand");
+    }
+  }
+  if (control >= 0) {
+    /* GNU AT&T places the control after an integer source. Intel also
+     * permits it after all registers. */
+    int integer = n == 3 && v[2].kind == REG;
+    if (n < 2 || (control != n - (integer || v[n - 1].kind == IMM) &&
+                  !(integer && a->intel && control == n))) {
+      return as_fail(a, "misplaced EVEX rounding decorator");
     }
   }
   for (int i = 0; i < n; ++i) {
