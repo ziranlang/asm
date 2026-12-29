@@ -19,7 +19,8 @@ static int x86_knc(X86Output *o, const char *op, Operand d, Operand s, Operand t
         "vprefetchnta",  "vprefetch0",  "vprefetch1",  "vprefetch2",
         "vprefetchenta", "vprefetche0", "vprefetche1", "vprefetche2"};
     for (int digit = 0; digit < 8; ++digit) {
-      if (!strcmp(op, prefetch[digit])) {
+      size_t len = strlen(prefetch[digit]);
+      if (!strncmp(op, prefetch[digit], len) && (!op[len] || !strcmp(op + len, ".knc"))) {
         return x86_simd(o, 1, 0, 0x18, 0, 128, 0, (Operand){.reg = digit}, d);
       }
     }

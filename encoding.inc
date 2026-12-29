@@ -272,9 +272,6 @@ static int x86_fixed(X86Output *o, const char *op) {
     }
     return x86_opcode(o, 0, w, sized[i].opcode, (Operand){0}, (Operand){0});
   }
-  if (o->mode != 64 && !strcmp(op, "endbr64")) {
-    return 0;
-  }
 
   /* Fixed encodings in instruction-stream order. */
   static const struct {
@@ -453,7 +450,7 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
                           : x86_group(o, width, pop ? 0x8f : 0xff, pop ? 0 : 6, a));
   }
   if (!strcmp(op, "bswap")) {
-    return a.kind == REG && (w == 32 || w == 64) && x86_plus_reg(o, w, 0x0fc8, a);
+    return a.kind == REG && w >= 16 && x86_plus_reg(o, w, 0x0fc8, a);
   }
   if (!x86_rm(a, w) || (w != 8 && w != 16 && w != 32 && w != 64)) {
     return 0;
@@ -467,6 +464,9 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
                                       "mul", "imul", "div", "idiv"};
   for (int i = 0; i < 8; i++) {
     if (!strcmp(op, names[i])) {
+      if (i < 2 && o->mode != 64 && a.kind == REG && w != 8) {
+        return x86_plus_reg(o, w, i ? 0x48 : 0x40, a);
+      }
       return x86_group(o, w, (i < 2 ? 0xfe : 0xf6) + (w != 8), i, a);
     }
   }
@@ -490,6 +490,11 @@ static int x86_alu(X86Output *o, int digit, Operand d, Operand s, int w) {
   if (s.kind == IMM) {
     if (mov) {
       return x86_mov_imm(o, d, s, w, 0);
+    }
+    /* A sign-extended byte is also often written in unsigned hex. */
+    if (!s.symbol && (w == 16 || w == 32)) {
+      int64_t modulus = INT64_C(1) << w;
+      if (s.value >= modulus - 128 && s.value < modulus) s.value -= modulus;
     }
     if (!test && wide && x86_small(s)) {
       return x86_group(o, w, 0x83, digit, d) && x86_immediate(o, s, 1, w);
@@ -562,6 +567,16 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (t.kind != NONE) {
     return 0;
   }
+  if (!strcmp(op, "movabs") || (!strcmp(op, "mov") && o->address != 64)) {
+    int load = s.kind == MEM;
+    Operand acc = load ? d : s, mem = load ? s : d;
+    if (acc.kind == REG && !acc.reg && x86_mem(mem, w) && mem.base < 0 && mem.index < 0) {
+      if (!x86_opcode(o, 0, w, 0xa0 + 2 * !load + (w != 8), (Operand){0}, (Operand){0})) return 0;
+      o->disp = o->n;
+      x86_little(o, mem.value, o->address / 8);
+      return 1;
+    }
+  }
   static const char *const alu[] = {"add", "or",  "adc", "sbb",  "and",
                                     "sub", "xor", "cmp", "test", "mov"};
   for (int i = 0; i < 10; i++) {
@@ -580,16 +595,21 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
     return s.kind == REG && s.width == w &&
            x86_modrm(o, 0, w, (op[0] == 'x' ? 0x0fc0 : 0x0fb0) + (w != 8), s, d);
   }
+  if (!strcmp(op, "aadd") || !strcmp(op, "aand") || !strcmp(op, "axor") || !strcmp(op, "aor")) {
+    int prefix = op[1] == 'x' ? 0xf3 : op[1] == 'o' ? 0xf2 : op[2] == 'n' ? 0x66 : 0;
+    return d.kind == MEM && s.kind == REG && s.width == w && w >= 32 &&
+           x86_modrm(o, prefix, w == 64 ? 64 : 0, 0x0f38fc, s, d);
+  }
   if (!strcmp(op, "movnti")) {
     return d.kind == MEM && s.kind == REG && s.width == w && w >= 32 &&
-           x86_modrm(o, 0, w, 0x0fc3, s, d);
+           x86_modrm(o, 0, w == 64 ? 64 : 0, 0x0fc3, s, d);
   }
   if (!strcmp(op, "xchg")) {
     if (!x86_rm(s, w) || (d.kind == MEM && s.kind == MEM)) {
       return 0;
     }
     if (w != 8 && d.kind == REG && s.kind == REG && (d.reg == 0 || s.reg == 0) &&
-        !(w == 32 && d.reg == s.reg)) {
+        !(o->mode == 64 && w == 32 && d.reg == s.reg)) {
       return x86_plus_reg(o, w, 0x90, d.reg == 0 ? s : d);
     }
     return s.kind == REG ? x86_modrm(o, 0, w, 0x86 + (w != 8), s, d)
@@ -618,10 +638,11 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
     return s.kind == MEM && x86_modrm(o, 0, w, 0x8d, d, s);
   }
   if (!strcmp(op, "movsxd")) {
-    return w == 64 && x86_rm(s, 32) && x86_modrm(o, 0, w, 0x63, d, s);
+    return o->mode == 64 && x86_rm(s, w == 16 ? 16 : 32) &&
+           x86_modrm(o, 0, w, 0x63, d, s);
   }
   if (!strcmp(op, "movzx") || !strcmp(op, "movsx")) {
-    return (s.width == 8 || s.width == 16) && w > s.width && x86_rm(s, s.width) &&
+    return (s.width == 8 || s.width == 16) && w >= s.width && x86_rm(s, s.width) &&
            x86_modrm(o, 0, w, (op[3] == 's' ? 0x0fbe : 0x0fb6) + (s.width == 16), d, s);
   }
   if (!x86_rm(s, w)) {
@@ -655,6 +676,10 @@ static int x86_string_mem(Operand a, int reg, int width) {
 }
 
 static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
+  if (!strcmp(op, "xlat") || !strcmp(op, "xlatb")) {
+    return s.kind == NONE && (d.kind == NONE || x86_string_mem(d, 3, 8)) &&
+           x86_opcode(o, 0, 0, 0xd7, (Operand){0}, (Operand){0});
+  }
   int repeat = 0;
   if (!strncmp(op, "rep ", 4)) {
     repeat = 0xf3;
@@ -742,6 +767,9 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "mpx.inc"
 #include "special.inc"
 #include "hints.inc"
+#include "legacy.inc"
+#include "implicit.inc"
+#include "knc.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -754,7 +782,8 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
     return 0;
   }
   Operand operands[] = {dst, src, third, fourth, fifth};
-  int address = 0, vsib = 0;
+  int address = dst.kind == NONE ? dst.address : 0, vsib = 0;
+  if (address && address != 32 && address != (mode == 64 ? 64 : 16)) return 0;
   const MvexForm *mvex = mvex_find(op, dst);
   if (dst.evex == 2 && !mvex) return 0;
   int evex = dst.evex || (*op == 'v' && x86_evex_only(op)) ||
@@ -773,6 +802,9 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
       vsib = 1;
       v.index = 0;
     }
+    /* A0..A3 are the only memory forms that can carry a 64-bit address. */
+    if (!strcmp(op, "movabs") && mode == 64 && v.kind == MEM &&
+        !v.address && v.base == -1 && v.index == -1) v.value = 0;
     if (!x86_valid(v, mode)) {
       return 0;
     }
@@ -794,7 +826,14 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
-  if (x86_special_kind(dst.kind) || x86_special_kind(src.kind)) {
+  if (dst.kind == NONE && address) {
+    /* Only instructions with implicit addresses consume addr16/addr32 here. */
+    int system = !strcmp(op, "monitor") || !strcmp(op, "monitorx") || !strcmp(op, "vmrun") ||
+                 !strcmp(op, "vmload") || !strcmp(op, "vmsave") || !strcmp(op, "invlpga") ||
+                 !strcmp(op, "invlpgb") || !strcmp(op, "clzero") || !strcmp(op, "pvalidate");
+    ok = src.kind == NONE && third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
+         ((system && x86_system(&o, op, dst, src)) || x86_implicit(&o, op));
+  } else if (x86_special_kind(dst.kind) || x86_special_kind(src.kind)) {
     ok = !evex && !vsib && third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
          x86_special(&o, op, dst, src);
   } else if (fifth.kind != NONE) {
@@ -805,6 +844,8 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
     ok = x86_vsib(&o, op, dst, src, third, fourth);
   } else if (evex) {
     ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
+  } else if (fourth.kind == NONE && x86_knc(&o, op, dst, src, third)) {
+    ok = 1;
   } else if (dst.kind == TMM || src.kind == TMM || third.kind == TMM ||
              !strcmp(op, "tilerelease") || !strcmp(op, "ldtilecfg") || !strcmp(op, "sttilecfg")) {
     ok = fourth.kind == NONE && x86_amx(&o, op, dst, src, third);
@@ -827,7 +868,10 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
              !strncmp(op, "ljmp", 4) || !strncmp(op, "lret", 4) ||
              !strncmp(op, "retf", 4) || !strncmp(op, "iret", 4)) {
     ok = third.kind == NONE && x86_frame_control(&o, op, dst, src);
-  } else if (third.kind == NONE && (x86_hint(&o, op, dst, src) ||
+  } else if (dst.kind == NONE && src.kind == NONE && third.kind == NONE && x86_implicit(&o, op)) {
+    ok = 1;
+  } else if (third.kind == NONE && (x86_legacy(&o, op, dst, src) ||
+                                    x86_hint(&o, op, dst, src) ||
                                     x86_system(&o, op, dst, src) ||
                                     x86_string(&o, op, dst, src))) {
     ok = 1;

@@ -30,6 +30,10 @@ static int x86_special(X86Output *o, const char *op, Operand d, Operand s) {
   }
   int load = d.kind != REG && d.kind != MEM;
   Operand special = load ? d : s, rm = load ? s : d;
+  if (special.kind == SEG && o->mode != 64 && x86_mem(rm, 80) &&
+      !strcmp(op, load ? "rsdc" : "svdc")) {
+    return x86_modrm(o, 0, 0, load ? 0x0f79 : 0x0f78, special, rm);
+  }
   int bits = rm.kind == MEM ? 16 : rm.width;
   /* 8C/8E always transfer a word in memory. The operand-size prefix
    * still distinguishes the instruction forms even for a memory operand. */

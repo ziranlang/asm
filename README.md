@@ -71,7 +71,12 @@ index vector with scale 4. Intel syntax accepts the same operation as
 `{mvex} vgatherdps zmm2{k3},[rcx+zmm4*4+4]`. ZMM address indices are checked
 against the instruction's vector addressing mode. Unnamed KNC operations use
 `vundoc_` plus the lowercase suffix after `_512_` in the iced-x86 Code name.
-MVEX swizzles and conversion decorators are unsupported.
+Use `.knc` on VEX prefetches, evictions and bit counts that share a mnemonic
+with another encoding. For example, `vprefetch0.knc (%rax)` and
+`{mvex} vprefetch0 (%rax)` select different instruction prefixes. KNC `jkzd`
+and `jknzd` take a mask register and branch target in Intel order. A numeric
+target uses the short form when it fits. The `short` keyword can force that
+form for a label. MVEX swizzles and conversion decorators are unsupported.
 
 `.code16`, `.code32` and `.code64` select instruction defaults within the same
 ELF64 object. Code starts in 64-bit mode. The assembler derives address-size

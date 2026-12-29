@@ -725,7 +725,9 @@ static int as_mnemonic(char *op, Operand *v) {
       "adcx",    "adox", "nop",    "movnti", "rdrand", "rdseed", "leave", "andn",
       "bextr",   "blsi", "blsmsk", "blsr",   "bzhi",   "mulx",   "pdep",  "pext",
       "rorx",    "sarx", "shlx",   "shrx",   "blcfill", "blsfill", "blcs",  "tzmsk",
-      "blcic",   "blsic", "t1mskc", "blcmsk", "blci", "sal.alt", "test.alt"};
+      "blcic",   "blsic", "t1mskc", "blcmsk", "blci", "sal.alt", "test.alt",
+      "umov", "ibts", "xbts", "cmpxchg486", "jmpe", "add.82", "or.82", "adc.82",
+      "sbb.82", "and.82", "sub.82", "xor.82", "cmp.82"};
   size_t n = strlen(op);
   if (!n) {
     return 0;
@@ -767,6 +769,11 @@ static int as_mnemonic(char *op, Operand *v) {
   if (!w || v[0].kind == XMM || v[1].kind == XMM || v[0].kind == MM ||
       v[1].kind == MM) {
     return 1;
+  }
+  if ((!strcmp(op, "movzxw") || !strcmp(op, "movsxw")) && v[0].width == 16) {
+    if (v[1].kind == MEM) v[1].width = 16;
+    op[5] = 0;
+    return v[1].width == 16;
   }
   if (n == 6 && (!strncmp(op, "movz", 4) || !strncmp(op, "movs", 4))) {
     int src = as_suffix(op[4]);
@@ -944,9 +951,14 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   if (data == 64) return as_fail(a, "invalid 64-bit prefix");
   int n = as_fields(args, parts, 5);
   int far_indirect = n == 1 && (!strncmp(op, "lcall", 5) || !strncmp(op, "ljmp", 4));
+  int mask_branch = !strcmp(op, "jkzd") || !strcmp(op, "jknzd");
   int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq") ||
                !strcmp(op, "callw") || !strcmp(op, "calll") ||
                !strncmp(op, "loop", 4) || !strcmp(op, "xbegin");
+  if (a->intel && mask_branch && n == 2 && !strncmp(parts[1], "short ", 6)) {
+    force_short = 1;
+    parts[1] = as_strip(parts[1] + 6);
+  }
   if (a->intel && branch && n == 1 && !strncmp(parts[0], "short ", 6)) {
     force_short = 1;
     parts[0] = as_strip(parts[0] + 6);
@@ -955,9 +967,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     return as_fail(a, "invalid operand list");
   }
   for (int i = 0; i < n; ++i) {
-    int index = a->intel || !strncmp(op, "enter", 5) ? i : n - 1 - i;
+    int index = a->intel || !strncmp(op, "enter", 5) || !strncmp(op, "bound", 5) ? i : n - 1 - i;
     if (!(*op == 'v' ? as_vector_operand(a, parts[i], &v[index], index == 0)
-                     : as_operand(a, parts[i], &v[index], branch || far_indirect))) {
+                     : as_operand(a, parts[i], &v[index], (branch && (!mask_branch || index == 1)) || far_indirect))) {
       return as_fail(a, "invalid operand");
     }
   }
@@ -971,8 +983,27 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
+  if (mask_branch) {
+    return n == 2 && !data && !address_prefix &&
+           as_mask_branch(a, op[2] == 'n', v[0], v[1], force_short);
+  }
+  if (!strcmp(op, "jmpe")) {
+    if (data && v[0].width && v[0].width != data) return as_fail(a, "conflicting JMPE width");
+    if (data) v[0].width = data;
+    branch = data = 0;
+  }
   if (branch && n == 1 && v[0].kind == IMM) {
     return as_relative(a, op, v[0], data, address_prefix, force_short);
+  }
+  if (address_prefix && !n) {
+    v[0].address = address_prefix;
+    address_prefix = 0;
+  } else if (address_prefix && n == 2 && (!strcmp(op, "mov") || !strcmp(op, "movabs"))) {
+    Operand *mem = v[0].kind == MEM ? &v[0] : &v[1];
+    if (mem->kind == MEM && mem->base < 0 && mem->index < 0) {
+      mem->address = address_prefix;
+      address_prefix = 0;
+    }
   }
   if (data || address_prefix || force_short) {
     return as_fail(a, "expected direct branch after prefix");
@@ -992,6 +1023,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     int offset = mem ? disp : imm;
     int address = v[i].address ? v[i].address : a->mode;
     int width = mem ? (address == 16 ? 2 : 4) : len - offset;
+    if (mem && !strcmp(op, "movabs") && address == 64) width = 8;
     if (offset < 0 || (width != 2 && width != 4 && width != 8) ||
         offset > len - width) {
       return as_fail(a, "invalid symbolic operand");

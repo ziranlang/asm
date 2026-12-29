@@ -19,6 +19,9 @@ static int x86_hint(X86Output *o, const char *op, Operand d, Operand s) {
     if (*op != 'r' || s.kind != REG || s.width == 8 || !x86_rm(d, s.width)) {
       return 0;
     }
+    if (!strcmp(op, "reservednop_0f1c.f3")) {
+      return x86_modrm(o, 0xf3, s.width, 0x0f1c, s, d);
+    }
     for (size_t i = 0; i < sizeof reserved / sizeof *reserved; ++i) {
       if (!strcmp(op, reserved[i].name)) {
         return x86_modrm(o, 0, s.width, reserved[i].opcode, s, d);

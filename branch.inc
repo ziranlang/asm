@@ -93,3 +93,31 @@ static int as_relative(Assembler *a, const char *op, Operand target, int width,
   as_put(bytes + n, delta, size);
   return as_emit(a, bytes, (size_t)(n + size), 0);
 }
+
+/* KNC puts the mask in the complemented VEX.vvvv field. The short form
+ * uses map zero, so it needs the longer VEX prefix. */
+static int as_mask_branch(Assembler *a, int nonzero, Operand mask, Operand target,
+                          int force_short) {
+  if (a->mode != 64 || mask.kind != KREG || mask.reg < 0 || mask.reg > 7 ||
+      target.kind != IMM) return as_fail(a, "invalid Knights Corner branch");
+  size_t start = as_here(a);
+  uint64_t delta = 0;
+  int short_form = force_short || (!target.symbol &&
+                     branch_delta(target.value, start + 5, 64, 1, &delta));
+  int size = short_form ? 1 : 4;
+  unsigned char bytes[7];
+  int n = 0;
+  bytes[n++] = short_form ? 0xc4 : 0xc5;
+  if (short_form) bytes[n++] = 0xe0;
+  bytes[n++] = (short_form ? 0x78 : 0xf8) ^ (mask.reg << 3);
+  bytes[n++] = (short_form ? 0x74 : 0x84) + nonzero;
+  if (target.symbol) {
+    if (target.value < INT64_MIN + size ||
+        !as_fix(a, as_symbol(a, target.symbol), short_form ? RX_PC8 : RX_PC32,
+                start + n, target.value - size)) return 0;
+  } else if (!branch_delta(target.value, start + n + size, 64, size, &delta)) {
+    return as_fail(a, "mask branch target out of range");
+  }
+  as_put(bytes + n, delta, size);
+  return as_emit(a, bytes, (size_t)(n + size), 0);
+}
