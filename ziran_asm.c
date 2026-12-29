@@ -1,0 +1,1225 @@
+/* GNU x86-64 source -> shared ELF object model. The assembler does no I/O. */
+#include "ziran_asm.h"
+#include "../elf/ziran_elf.h"
+#include "encoding.h"
+#include "../bytes/ieee754.h"
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "expand.inc"
+#include "encoding.inc"
+
+/* Symbols and sections use one-based indices throughout. Never retain pointers
+ * into growable tables across calls that can intern a name. */
+enum { ASM_LIMIT = 64 * 1024 * 1024, ASM_SECTIONS = 128, ASM_NEST = 64 };
+
+enum { RX_64 = 1, RX_PC32 = 2, RX_PLT32 = 4, RX_32 = 10, RX_32S = 11 };
+
+typedef struct {
+  unsigned text, frame, depth;
+  size_t start, last, fde;
+  int64_t cfa, saved[ASM_NEST];
+} AsmCFI;
+
+typedef struct {
+  ziran_elf_section sections[ASM_SECTIONS];
+  size_t capacities[ASM_SECTIONS], total;
+  unsigned section, count, stack[ASM_NEST], depth;
+  ziran_elf_symbol *symbols;
+  ziran_elf_reloc *relocs;
+  size_t nsym, nrel, symcap, relcap;
+  unsigned numbers[10];
+  AsmCFI cfi;
+  int intel;
+  const char *reason;
+} Assembler;
+
+static int as_fail(Assembler *a, const char *why) {
+  a->reason = why;
+  return 0;
+}
+
+static char *as_strip(char *s) {
+  while (isspace((unsigned char)*s)) {
+    ++s;
+  }
+  size_t n = strlen(s);
+  while (n && isspace((unsigned char)s[n - 1])) {
+    s[--n] = 0;
+  }
+  return s;
+}
+
+/* Commas inside an address tuple, string or character are data. */
+static int as_fields(char *s, char **out, int limit) {
+  int count = 0, level = 0, quote = 0;
+  if (!*s) {
+    return 0;
+  }
+  char *begin = s;
+  for (;; ++s) {
+    if (!*s || (!quote && !level && *s == ',')) {
+      int end = !*s;
+      if (count == limit || quote || level) {
+        return -1;
+      }
+      *s = 0;
+      out[count++] = as_strip(begin);
+      if (end) {
+        return count;
+      }
+      begin = s + 1;
+    } else if (quote) {
+      if (*s == '\\' && s[1]) {
+        ++s;
+      } else if (*s == quote) {
+        quote = 0;
+      }
+    } else if (*s == '"' || *s == '\'') {
+      quote = *s;
+    } else if (*s == '(' || *s == '[') {
+      ++level;
+    } else if (*s == ')' || *s == ']') {
+      if (--level < 0) {
+        return -1;
+      }
+    }
+  }
+}
+
+static int as_ident(const char *s) {
+  if (!*s || isdigit((unsigned char)*s)) {
+    return 0;
+  }
+  for (; *s; ++s) {
+    if (!isalnum((unsigned char)*s) && *s != '_' && *s != '.' && *s != '$') {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static char *as_name(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *p = malloc(n);
+  if (p) {
+    memcpy(p, s, n);
+  }
+  return p;
+}
+
+static unsigned as_symbol(Assembler *a, const char *name) {
+  if (!as_ident(name)) {
+    return 0;
+  }
+  for (size_t i = 0; i < a->nsym; ++i) {
+    if (!strcmp(a->symbols[i].name, name)) {
+      return (unsigned)i + 1;
+    }
+  }
+  if (a->nsym == a->symcap) {
+    size_t cap = a->symcap ? 2 * a->symcap : 64;
+    if (cap > ASM_LIMIT / sizeof(*a->symbols)) {
+      return 0;
+    }
+    ziran_elf_symbol *table = realloc(a->symbols, cap * sizeof(*table));
+    if (!table) {
+      return 0;
+    }
+    a->symbols = table;
+    a->symcap = cap;
+  }
+  char *owned = as_name(name);
+  if (!owned) {
+    return 0;
+  }
+  ziran_elf_symbol *sym = &a->symbols[a->nsym++];
+  memset(sym, 0, sizeof(*sym));
+  sym->name = owned;
+  return (unsigned)a->nsym;
+}
+
+static unsigned as_section(Assembler *a, const char *name, unsigned flags,
+                           unsigned align) {
+  for (unsigned i = 0; i < a->count; ++i) {
+    if (!strcmp(a->sections[i].name, name)) {
+      return i + 1;
+    }
+  }
+  if (!*name || a->count == ASM_SECTIONS) {
+    return 0;
+  }
+  ziran_elf_section *sec = &a->sections[a->count];
+  sec->name = as_name(name);
+  if (!sec->name) {
+    return 0;
+  }
+  sec->flags = flags;
+  sec->align = align;
+  sec->type = !strcmp(name, ".bss") ? 8 : 1;
+  return ++a->count;
+}
+
+static size_t as_here(Assembler *a) {
+  return a->sections[a->section - 1].size;
+}
+
+static int as_emit(Assembler *a, const unsigned char *data, size_t n, int fill) {
+  ziran_elf_section *s = &a->sections[a->section - 1];
+  if (!n) {
+    return 1;
+  }
+  if (n > ASM_LIMIT - a->total) {
+    return as_fail(a, "object exceeds size limit");
+  }
+  if (s->type == 8) {
+    if (data || fill) {
+      return as_fail(a, "initialized data in NOBITS section");
+    }
+  } else {
+    size_t *capacity = &a->capacities[a->section - 1];
+    if (s->size + n > *capacity) {
+      size_t next = *capacity ? *capacity * 2 : 128;
+      if (next < s->size + n) {
+        next = s->size + n;
+      }
+      unsigned char *buf = realloc((void *)s->data, next);
+      if (!buf) {
+        return as_fail(a, "allocation failed");
+      }
+      s->data = buf;
+      *capacity = next;
+    }
+    unsigned char *start = (unsigned char *)s->data + s->size;
+    if (data) {
+      memcpy(start, data, n);
+    } else {
+      memset(start, fill, n);
+    }
+  }
+  s->size += n;
+  a->total += n;
+  return 1;
+}
+
+static void as_put(unsigned char *p, uint64_t value, int width) {
+  for (int i = 0; i < width; ++i) {
+    p[i] = (unsigned char)value;
+    value >>= 8;
+  }
+}
+
+static int as_int(Assembler *a, uint64_t value, int width) {
+  unsigned char data[8];
+  as_put(data, value, width);
+  return as_emit(a, data, (size_t)width, 0);
+}
+
+static int as_fix(Assembler *a, unsigned sym, unsigned type, size_t offset,
+                  int64_t addend) {
+  if (!sym) {
+    return 0;
+  }
+  if (a->nrel == a->relcap) {
+    size_t cap = a->relcap ? a->relcap * 2 : 64;
+    if (cap > ASM_LIMIT / sizeof(*a->relocs)) {
+      return 0;
+    }
+    ziran_elf_reloc *p = realloc(a->relocs, cap * sizeof(*p));
+    if (!p) {
+      return 0;
+    }
+    a->relocs = p;
+    a->relcap = cap;
+  }
+  ziran_elf_reloc *r = &a->relocs[a->nrel++];
+  r->section = a->section;
+  r->symbol = sym;
+  r->offset = offset;
+  r->type = type;
+  r->addend = addend;
+  return 1;
+}
+
+static unsigned as_label(Assembler *a, const char *name, int defining) {
+  char local[48];
+  if (isdigit((unsigned char)name[0]) &&
+      (defining ? !name[1] : ((name[1] == 'f' || name[1] == 'b') && !name[2]))) {
+    unsigned digit = (unsigned)(name[0] - '0');
+    if (defining) {
+      ++a->numbers[digit];
+    }
+    unsigned id = a->numbers[digit] + (name[1] == 'f');
+    if (!id) {
+      return 0;
+    }
+    snprintf(local, sizeof(local), ".L$number$%u$%u", digit, id);
+    name = local;
+  }
+  unsigned id = as_symbol(a, name);
+  if (id && defining) {
+    ziran_elf_symbol *sym = &a->symbols[id - 1];
+    if (sym->section) {
+      return as_fail(a, "duplicate label");
+    }
+    sym->section = a->section;
+    sym->value = as_here(a);
+  }
+  return id;
+}
+
+/* A symbolic value is one symbol plus a constant. Bind the name now so
+ * forward and backward numeric labels retain their statement-local meaning. */
+static int as_value(Assembler *a, char *s, Operand *v, int branch) {
+  if (asm_eval(s, &v->value)) {
+    return 1;
+  }
+  char *p = s;
+  while (isalnum((unsigned char)*p) || *p == '_' || *p == '.' || *p == '$') {
+    ++p;
+  }
+  if (p == s) {
+    return 0;
+  }
+  char *end = p;
+  if (branch && !strncmp(p, "@PLT", 4)) {
+    p += 4;
+  }
+  p = as_strip(p);
+  if (*p && ((*p != '+' && *p != '-') || !asm_eval(p, &v->value))) {
+    return 0;
+  }
+  *end = 0;
+  unsigned id = as_label(a, s, 0);
+  if (!id) {
+    return 0;
+  }
+  v->symbol = a->symbols[id - 1].name;
+  return 1;
+}
+
+static int as_finish(Assembler *a) {
+  if (a->cfi.text) {
+    return as_fail(a, "missing .cfi_endproc");
+  }
+  if (a->depth) {
+    return as_fail(a, "missing .popsection");
+  }
+  for (size_t i = 0; i < a->nsym; ++i) {
+    ziran_elf_symbol *s = &a->symbols[i];
+    if (!s->section) {
+      if (!strncmp(s->name, ".L", 2)) {
+        return as_fail(a, "undefined local label");
+      }
+      if (!s->bind) {
+        s->bind = 1;
+      }
+    }
+  }
+  size_t keep = 0;
+  for (size_t i = 0; i < a->nrel; ++i) {
+    ziran_elf_reloc r = a->relocs[i];
+    ziran_elf_symbol *s = &a->symbols[r.symbol - 1];
+    if (s->section == r.section && !s->bind &&
+        (r.type == RX_PC32 || r.type == RX_PLT32)) {
+      int64_t d = (int64_t)s->value - (int64_t)r.offset;
+      if (r.addend < INT32_MIN - d || r.addend > INT32_MAX - d) {
+        return as_fail(a, "relative offset out of range");
+      }
+      as_put((unsigned char *)a->sections[r.section - 1].data + r.offset,
+             (uint64_t)(d + r.addend), 4);
+    } else {
+      a->relocs[keep++] = r;
+    }
+  }
+  a->nrel = keep;
+  return 1;
+}
+
+static Operand as_empty(void) {
+  Operand x = {NONE, 0, -1, -1, -1, 1, 0, NULL};
+  return x;
+}
+
+static int as_register(const char *s, Operand *v) {
+  static const char *const names[][8] = {
+      {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"},
+      {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"},
+      {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"},
+      {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"}};
+  for (int w = 0; w < 4; ++w) {
+    for (int i = 0; i < 8; ++i) {
+      if (!strcmp(s, names[w][i])) {
+        v->kind = REG;
+        v->reg = i;
+        v->width = 8 << w;
+        return 1;
+      }
+    }
+  }
+  if (*s && s[1] == 'h' && !s[2]) {
+    const char *high = "acdb", *p = strchr(high, *s);
+    if (p) {
+      v->kind = REG;
+      v->reg = 16 + (int)(p - high);
+      v->width = 8;
+      return 1;
+    }
+  }
+  int xmm = !strncmp(s, "xmm", 3);
+  if (!xmm && *s != 'r') {
+    return 0;
+  }
+  s += xmm ? 3 : 1;
+  if (!isdigit((unsigned char)*s)) {
+    return 0;
+  }
+  int id = *s++ - '0';
+  if (isdigit((unsigned char)*s)) {
+    id = 10 * id + *s++ - '0';
+  }
+  if (id >= 16 || (xmm && *s) || (!xmm && id < 8)) {
+    return 0;
+  }
+  int width = xmm ? 128 : 64;
+  if (*s) {
+    if (s[1]) {
+      return 0;
+    }
+    width = *s == 'b' ? 8 : *s == 'w' ? 16 : *s == 'd' ? 32 : 0;
+    if (!width) {
+      return 0;
+    }
+  }
+  v->kind = xmm ? XMM : REG;
+  v->width = width;
+  v->reg = id;
+  return 1;
+}
+
+static int as_address_reg(const char *s) {
+  Operand v = as_empty();
+  if (!strcmp(s, "rip")) {
+    return 16;
+  }
+  return as_register(s, &v) && v.kind == REG && v.width == 64 ? v.reg : -1;
+}
+
+static int as_scale(const char *s, Operand *v) {
+  int64_t n;
+  if (!asm_eval(s, &n) || (n != 1 && n != 2 && n != 4 && n != 8)) {
+    return 0;
+  }
+  v->scale = (int)n;
+  return 1;
+}
+
+static int as_att_mem(Assembler *a, char *s, Operand *v) {
+  v->kind = MEM;
+  char *left = strrchr(s, '(');
+  if (!left || !strchr(left, '%')) {
+    return as_value(a, s, v, 0);
+  }
+  char *end = strchr(left, ')');
+  if (!end || end[1]) {
+    return 0;
+  }
+  *left++ = 0;
+  *end = 0;
+  char *parts[3];
+  int n = as_fields(left, parts, 3);
+  if (n < 1) {
+    return 0;
+  }
+  if (*parts[0] &&
+      (parts[0][0] != '%' || (v->base = as_address_reg(parts[0] + 1)) < 0)) {
+    return 0;
+  }
+  if (n > 1 && (parts[1][0] != '%' || (v->index = as_address_reg(parts[1] + 1)) < 0)) {
+    return 0;
+  }
+  if (n == 3 && !as_scale(parts[2], v)) {
+    return 0;
+  }
+  s = as_strip(s);
+  return !*s || as_value(a, s, v, 0);
+}
+
+static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
+  char *star = strchr(s, '*');
+  if (star) {
+    *star = 0;
+    char *left = as_strip(s), *right = as_strip(star + 1);
+    int index = as_address_reg(left);
+    if (index < 0) {
+      index = as_address_reg(right);
+      right = left;
+    }
+    if (index >= 0) {
+      if (sign < 0 || v->index >= 0 || !as_scale(right, v)) {
+        return 0;
+      }
+      v->index = index;
+      return 1;
+    }
+    *star = '*';
+  }
+  int reg = as_address_reg(s);
+  if (reg >= 0) {
+    if (sign < 0) {
+      return 0;
+    }
+    if (v->base < 0) {
+      v->base = reg;
+    } else if (v->index < 0) {
+      if (reg == 4) {
+        v->index = v->base;
+        v->base = reg;
+      } else {
+        v->index = reg;
+      }
+    } else {
+      return 0;
+    }
+    return 1;
+  }
+  Operand x = as_empty();
+  if (!as_value(a, s, &x, 0)) {
+    return 0;
+  }
+  if (x.symbol) {
+    if (sign < 0 || v->symbol) {
+      return 0;
+    }
+    v->symbol = x.symbol;
+  }
+  v->value = (int64_t)((uint64_t)v->value + (uint64_t)sign * (uint64_t)x.value);
+  return 1;
+}
+
+static int as_intel_mem(Assembler *a, char *s, Operand *v) {
+  static const char *const sizes[] = {"byte", "word", "dword", "qword", "xmmword"};
+  v->kind = MEM;
+  for (int i = 0; i < 5; ++i) {
+    size_t n = strlen(sizes[i]);
+    if (!strncmp(s, sizes[i], n) && isspace((unsigned char)s[n])) {
+      s = as_strip(s + n);
+      if (strncmp(s, "ptr", 3) || !isspace((unsigned char)s[3])) {
+        return 0;
+      }
+      s = as_strip(s + 3);
+      v->width = 8 << i;
+      break;
+    }
+  }
+  if (*s != '[' || s[strlen(s) - 1] != ']') {
+    return 0;
+  }
+  s[strlen(s) - 1] = 0;
+  s = as_strip(s + 1);
+  int sign = 1;
+  for (;;) {
+    s = as_strip(s);
+    while (*s == '-' || *s == '+') {
+      if (*s == '-') {
+        sign = -sign;
+      }
+      s = as_strip(s + 1);
+    }
+    char *end = s;
+    int depth = 0;
+    while (*end && (depth || (*end != '+' && *end != '-'))) {
+      if (*end == '(') {
+        ++depth;
+      }
+      if (*end == ')') {
+        --depth;
+      }
+      ++end;
+    }
+    char sep = *end;
+    *end = 0;
+    if (!as_intel_term(a, v, as_strip(s), sign)) {
+      return 0;
+    }
+    if (!sep) {
+      return 1;
+    }
+    sign = sep == '-' ? -1 : 1;
+    s = end + 1;
+  }
+}
+
+static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
+  if (!*s) {
+    return 0;
+  }
+  if (a->intel) {
+    if (strchr(s, '[') && *s != '\'') {
+      return as_intel_mem(a, s, v);
+    }
+    if (as_register(s, v)) {
+      return 1;
+    }
+    v->kind = IMM;
+    if (!as_value(a, s, v, branch)) {
+      return 0;
+    }
+    if (v->symbol && !branch) {
+      v->kind = MEM;
+    }
+    return 1;
+  }
+  if (branch && *s != '*') {
+    v->kind = IMM;
+    return as_value(a, s, v, 1) && v->symbol;
+  }
+  if (branch) {
+    s = as_strip(s + 1);
+  }
+  if (*s == '%' && !strchr(s, '(')) {
+    return as_register(s + 1, v);
+  }
+  if (*s == '$' && !branch) {
+    v->kind = IMM;
+    return as_value(a, as_strip(s + 1), v, 0);
+  }
+  return as_att_mem(a, s, v);
+}
+
+static int as_suffix(char c) {
+  return c == 'b' ? 8 : c == 'w' ? 16 : c == 'l' ? 32 : c == 'q' ? 64 : 0;
+}
+
+/* Strip a size suffix only from scalar instructions that accept one. This
+ * keeps e.g. cmovb, movq with XMM registers, and SSE lane suffixes intact. */
+static int as_mnemonic(char *op, Operand *v) {
+  static const char *const scalar[] = {
+      "adc", "add", "and", "bsf",  "bsr",  "bswap", "bt",   "btr", "bts", "call",
+      "cmp", "dec", "div", "idiv", "imul", "inc",   "jmp",  "lea", "mov", "movabs",
+      "mul", "neg", "not", "or",   "pop",  "push",  "ret",  "rol", "ror", "sal",
+      "sar", "sbb", "shl", "shr",  "sub",  "test",  "xchg", "xor"};
+  size_t n = strlen(op);
+  if (!n) {
+    return 0;
+  }
+  int w = as_suffix(op[n - 1]);
+  if (!w || v[0].kind == XMM || v[1].kind == XMM) {
+    return 1;
+  }
+  if (n == 6 && (!strncmp(op, "movz", 4) || !strncmp(op, "movs", 4))) {
+    int src = as_suffix(op[4]);
+    if (!src || v[0].kind != REG || v[0].width != w) {
+      return 0;
+    }
+    if (v[1].kind == MEM) {
+      v[1].width = src;
+    }
+    if (v[1].width != src) {
+      return 0;
+    }
+    if (!strcmp(op, "movslq")) {
+      strcpy(op, "movsxd");
+    } else if (op[3] == 'z') {
+      strcpy(op, "movzx");
+    } else {
+      return 0;
+    }
+    return 1;
+  }
+  for (size_t i = 0; i < sizeof scalar / sizeof *scalar; ++i) {
+    if (strlen(scalar[i]) != n - 1 || strncmp(op, scalar[i], n - 1)) {
+      continue;
+    }
+    op[n - 1] = 0;
+    if (v[0].kind == REG && v[0].width != w) {
+      return 0;
+    }
+    for (int j = 0; j < 3; ++j) {
+      if (v[j].kind == MEM) {
+        v[j].width = w;
+      }
+    }
+    break;
+  }
+  return 1;
+}
+
+static int as_instruction(Assembler *a, char *op, char *args) {
+  char *parts[3];
+  Operand v[3];
+  for (int i = 0; i < 3; ++i) {
+    v[i] = as_empty();
+  }
+  char stringop[32];
+  if (!strcmp(op, "rep") || !strcmp(op, "repe")) {
+    if (strlen(args) > 16) {
+      return 0;
+    }
+    snprintf(stringop, sizeof(stringop), "%s %s", op, args);
+    op = stringop;
+    *args = 0;
+  }
+  int n = as_fields(args, parts, 3);
+  int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq");
+  if (n < 0) {
+    return as_fail(a, "invalid operand list");
+  }
+  for (int i = 0; i < n; ++i) {
+    if (!as_operand(a, parts[i], &v[a->intel ? i : n - 1 - i], branch)) {
+      return as_fail(a, "invalid operand");
+    }
+  }
+  if (!a->intel && !as_mnemonic(op, v)) {
+    return as_fail(a, "invalid size suffix");
+  }
+  if (branch && v[0].kind == IMM && !v[0].symbol) {
+    return as_fail(a, "expected branch label");
+  }
+  unsigned char bytes[16];
+  int disp = -1, imm = -1;
+  int len = encode_x86(op, v[0], v[1], v[2], bytes, &disp, &imm);
+  if (len < 1 || len > 15) {
+    return as_fail(a, "unsupported instruction or operand combination");
+  }
+  for (int i = 0; i < n; ++i) {
+    if (!v[i].symbol) {
+      continue;
+    }
+    int mem = v[i].kind == MEM;
+    int offset = mem ? disp : imm;
+    if (offset < 0 || offset > len - 4) {
+      return as_fail(a, "invalid symbolic operand");
+    }
+    int relative = mem ? v[i].base == 16 : branch;
+    int width = mem ? 4 : len - offset;
+    if (width != 4 && width != 8) {
+      return 0;
+    }
+    unsigned type = relative                  ? (mem ? RX_PC32 : RX_PLT32)
+                    : width == 8              ? RX_64
+                    : mem || v[0].width == 64 ? RX_32S
+                                              : RX_32;
+    int64_t adjustment = relative ? len - offset : 0;
+    if (v[i].value < INT64_MIN + adjustment) {
+      return 0;
+    }
+    if (!as_fix(a, as_symbol(a, v[i].symbol), type, as_here(a) + offset,
+                v[i].value - adjustment)) {
+      return 0;
+    }
+    memset(bytes + offset, 0, (size_t)width);
+  }
+  return as_emit(a, bytes, (size_t)len, 0);
+}
+
+/* Emit DWARF call frame instructions in .eh_frame. Each FDE points back to
+ * the shared CIE and has one PC-relative relocation to the function start. */
+static int as_uleb(Assembler *a, uint64_t n) {
+  do {
+    if (!as_int(a, (n & 127) | (n >= 128 ? 128 : 0), 1)) {
+      return 0;
+    }
+    n >>= 7;
+  } while (n);
+  return 1;
+}
+
+static int as_cfi_start(Assembler *a) {
+  /* v1, zR, code alignment 1, data alignment -8, RIP in column 16,
+   * signed PC-relative 32-bit pointer. CFA = RSP+8, RIP at CFA-8. */
+  static const unsigned char cie[] = {20,   0,    0,   0, 0,    0,    0,  0,
+                                      1,    'z',  'R', 0, 1,    0x78, 16, 1,
+                                      0x1b, 0x0c, 7,   8, 0x90, 1,    0,  0};
+  AsmCFI *f = &a->cfi;
+  if (f->text || !(a->sections[a->section - 1].flags & 4)) {
+    return 0;
+  }
+  f->text = a->section;
+  f->start = f->last = as_here(a);
+  f->cfa = 8;
+  char label[48];
+  snprintf(label, sizeof(label), ".L$cfi$%u$%u", f->text, (unsigned)f->start);
+  unsigned symbol = as_label(a, label, 1);
+  f->frame = as_section(a, ".eh_frame", 2, 8);
+  if (!symbol || !f->frame) {
+    return 0;
+  }
+  a->section = f->frame;
+  if (!as_here(a) && !as_emit(a, cie, sizeof cie, 0)) {
+    return 0;
+  }
+  f->fde = as_here(a);
+  return as_int(a, 0, 4) && as_int(a, f->fde + 4, 4) &&
+         as_fix(a, symbol, RX_PC32, as_here(a), 0) && as_int(a, 0, 8) &&
+         as_int(a, 0, 1);
+}
+
+static int as_cfi(Assembler *a, const char *op, char *args) {
+  AsmCFI *f = &a->cfi;
+  if (!strcmp(op, ".cfi_startproc")) {
+    return !*args && as_cfi_start(a);
+  }
+  if (f->text != a->section) {
+    return 0;
+  }
+  size_t pc = as_here(a);
+  a->section = f->frame;
+  if (!strcmp(op, ".cfi_endproc")) {
+    if (*args || f->depth || !as_emit(a, NULL, (8 - as_here(a) % 8) % 8, 0)) {
+      return 0;
+    }
+    unsigned char *p = (unsigned char *)a->sections[f->frame - 1].data + f->fde;
+    as_put(p, as_here(a) - f->fde - 4, 4);
+    as_put(p + 12, pc - f->start, 4);
+    f->text = 0;
+    return 1;
+  }
+  size_t delta = pc - f->last;
+  f->last = pc;
+  if (delta && delta < 64) {
+    if (!as_int(a, 0x40 + delta, 1)) {
+      return 0;
+    }
+  } else if (delta) {
+    int w = delta < 256 ? 1 : delta < 65536 ? 2 : 4;
+    if (!as_int(a, w == 1 ? 2 : w == 2 ? 3 : 4, 1) || !as_int(a, delta, w)) {
+      return 0;
+    }
+  }
+  if (!strcmp(op, ".cfi_remember_state")) {
+    if (*args || f->depth == ASM_NEST) {
+      return 0;
+    }
+    f->saved[f->depth++] = f->cfa;
+    return as_int(a, 10, 1);
+  }
+  if (!strcmp(op, ".cfi_restore_state")) {
+    if (*args || !f->depth) {
+      return 0;
+    }
+    f->cfa = f->saved[--f->depth];
+    return as_int(a, 11, 1);
+  }
+  int64_t offset;
+  if (!strcmp(op, ".cfi_adjust_cfa_offset")) {
+    if (!asm_eval(args, &offset) || offset < -f->cfa || offset > INT32_MAX - f->cfa) {
+      return 0;
+    }
+    f->cfa += offset;
+    return as_int(a, 14, 1) && as_uleb(a, (uint64_t)f->cfa);
+  }
+  char *p[2];
+  int n = as_fields(args, p, 2);
+  if (n < 1) {
+    return 0;
+  }
+  int reg = as_address_reg(p[0] + (*p[0] == '%'));
+  if (reg < 0 || reg > 15) {
+    return 0;
+  }
+  static const unsigned dwarf[] = {0, 2, 1,  3,  7,  6,  4,  5,
+                                   8, 9, 10, 11, 12, 13, 14, 15};
+  if (!strcmp(op, ".cfi_restore")) {
+    return n == 1 && as_int(a, 0xc0 + dwarf[reg], 1);
+  }
+  if (strcmp(op, ".cfi_offset") || n != 2 || !asm_eval(p[1], &offset) || offset > 0 ||
+      offset % 8) {
+    return 0;
+  }
+  return as_int(a, 0x80 + dwarf[reg], 1) && as_uleb(a, (uint64_t)(offset / -8));
+}
+
+static int as_select(Assembler *a, char **p, int n) {
+  if (n < 1 || !*p[0]) {
+    return 0;
+  }
+  unsigned flags = !strcmp(p[0], ".text")                            ? 6
+                   : !strcmp(p[0], ".data") || !strcmp(p[0], ".bss") ? 3
+                   : !strcmp(p[0], ".rodata")                        ? 2
+                                                                     : 0;
+  unsigned group = 0;
+  if (n > 1) {
+    flags = 0;
+    const char *q = p[1];
+    if (*q++ != '"') {
+      return 0;
+    }
+    while (*q && *q != '"') {
+      if (*q == 'a') {
+        flags |= 2;
+      } else if (*q == 'x') {
+        flags |= 4;
+      } else if (*q == 'w') {
+        flags |= 1;
+      } else if (*q == 'G') {
+        if (n != 5 || strcmp(p[4], "comdat") || !(group = as_symbol(a, p[3]))) {
+          return 0;
+        }
+      } else {
+        return 0;
+      }
+      ++q;
+    }
+    if (*q != '"' || q[1] || (n > 3 && !group)) {
+      return 0;
+    }
+    if (n >= 3 && strcmp(p[2], "@progbits") && strcmp(p[2], "@nobits")) {
+      return 0;
+    }
+  }
+  unsigned idx = as_section(a, p[0], flags, 1);
+  if (!idx) {
+    return 0;
+  }
+  a->section = idx;
+  ziran_elf_section *s = &a->sections[idx - 1];
+  if (n > 1 && (s->flags != flags || (s->comdat && s->comdat != group))) {
+    return 0;
+  }
+  if (group) {
+    s->comdat = group;
+  }
+  if (n >= 3 && !strcmp(p[2], "@nobits")) {
+    if (s->data) {
+      return 0;
+    }
+    s->type = 8;
+  }
+  return 1;
+}
+
+static int as_symbol_directive(Assembler *a, const char *op, char **p, int n) {
+  if (n < 1) {
+    return 0;
+  }
+  unsigned id = as_symbol(a, p[0]);
+  if (!id) {
+    return 0;
+  }
+  ziran_elf_symbol *sym = &a->symbols[id - 1];
+  if (!strcmp(op, ".type")) {
+    if (n != 2) {
+      return 0;
+    }
+    if (!strcmp(p[1], "@function")) {
+      sym->type = 2;
+    } else if (!strcmp(p[1], "@object")) {
+      sym->type = 1;
+    } else {
+      return 0;
+    }
+    return 1;
+  }
+  if (!strcmp(op, ".size")) {
+    if (n != 2) {
+      return 0;
+    }
+    int64_t value;
+    if (asm_eval(p[1], &value) && value >= 0) {
+      sym->size = (uint64_t)value;
+    } else {
+      char *q = p[1];
+      if (*q != '.' || *(q = as_strip(q + 1)) != '-' ||
+          strcmp(as_strip(q + 1), sym->name) || sym->section != a->section) {
+        return 0;
+      }
+      sym->size = as_here(a) - sym->value;
+    }
+    return 1;
+  }
+  for (int i = 0; i < n; ++i) {
+    id = as_symbol(a, p[i]);
+    if (!id) {
+      return 0;
+    }
+    sym = &a->symbols[id - 1];
+    if (!strcmp(op, ".globl") || !strcmp(op, ".global") || !strcmp(op, ".extern")) {
+      sym->bind = 1;
+    } else if (!strcmp(op, ".weak")) {
+      sym->bind = 2;
+    } else if (!strcmp(op, ".hidden")) {
+      sym->visibility = 2;
+    } else {
+      return as_fail(a, "unsupported directive");
+    }
+  }
+  return 1;
+}
+
+static int as_data(Assembler *a, char **p, int n, int width) {
+  for (int i = 0; i < n; ++i) {
+    Operand x = as_empty();
+    if (!as_value(a, p[i], &x, 0)) {
+      return 0;
+    }
+    if (x.symbol) {
+      if (width < 4 || !as_fix(a, as_symbol(a, x.symbol), width == 8 ? RX_64 : RX_32,
+                               as_here(a), x.value)) {
+        return 0;
+      }
+      x.value = 0;
+    }
+    if (!as_int(a, (uint64_t)x.value, width)) {
+      return 0;
+    }
+  }
+  return n > 0;
+}
+
+static int as_directive(Assembler *a, char *op, char *args) {
+  if (!strcmp(op, ".intel_syntax")) {
+    a->intel = 1;
+    return !strcmp(args, "noprefix");
+  }
+  if (!strcmp(op, ".att_syntax")) {
+    a->intel = 0;
+    return !*args || !strcmp(args, "prefix");
+  }
+  if (!strncmp(op, ".cfi_", 5)) {
+    unsigned saved = a->section;
+    int ok = as_cfi(a, op, args);
+    a->section = saved;
+    return ok;
+  }
+  if (!strcmp(op, ".text") || !strcmp(op, ".data") || !strcmp(op, ".bss") ||
+      !strcmp(op, ".rodata")) {
+    return !*args && as_select(a, &op, 1);
+  }
+  if (!strcmp(op, ".popsection")) {
+    if (*args || !a->depth) {
+      return 0;
+    }
+    a->section = a->stack[--a->depth];
+    return 1;
+  }
+  char *p[1024];
+  int n = as_fields(args, p, 1024);
+  if (n < 1) {
+    return 0;
+  }
+  if (!strcmp(op, ".section") || !strcmp(op, ".pushsection")) {
+    if (op[1] == 'p') {
+      if (a->depth == ASM_NEST) {
+        return 0;
+      }
+      a->stack[a->depth++] = a->section;
+    }
+    return as_select(a, p, n);
+  }
+  if (!strcmp(op, ".ascii") || !strcmp(op, ".asciz") || !strcmp(op, ".string")) {
+    for (int i = 0; i < n; ++i) {
+      const char *q = p[i];
+      if (*q++ != '"') {
+        return 0;
+      }
+      while (*q && *q != '"') {
+        int byte = gas_byte(&q);
+        if (byte < 0 || !as_int(a, (unsigned)byte, 1)) {
+          return 0;
+        }
+      }
+      if (*q != '"' || q[1] || (strcmp(op, ".ascii") && !as_int(a, 0, 1))) {
+        return 0;
+      }
+    }
+    return 1;
+  }
+  if (!strcmp(op, ".double") || !strcmp(op, ".float")) {
+    int width = op[1] == 'd' ? 8 : 4;
+    for (int i = 0; i < n; ++i) {
+      char *end;
+      double value = strtod(p[i], &end);
+      if (end == p[i] || *end) {
+        return 0;
+      }
+      uint8_t data[8];
+      ziran_pack_float(data, value, width);
+      if (!as_emit(a, data, (size_t)width, 0)) {
+        return 0;
+      }
+    }
+    return 1;
+  }
+  if (!strcmp(op, ".byte")) {
+    return as_data(a, p, n, 1);
+  }
+  if (!strcmp(op, ".short") || !strcmp(op, ".word")) {
+    return as_data(a, p, n, 2);
+  }
+  if (!strcmp(op, ".long")) {
+    return as_data(a, p, n, 4);
+  }
+  if (!strcmp(op, ".quad")) {
+    return as_data(a, p, n, 8);
+  }
+  int64_t count, fill = 0;
+  if (!strcmp(op, ".org")) {
+    Operand v = as_empty();
+    if (n > 2 || !as_value(a, p[0], &v, 0) || (n == 2 && !asm_eval(p[1], &fill))) {
+      return 0;
+    }
+    if (v.symbol) {
+      unsigned id = as_symbol(a, v.symbol);
+      if (!id || a->symbols[id - 1].section != a->section) {
+        return 0;
+      }
+      v.value = (int64_t)((uint64_t)v.value + a->symbols[id - 1].value);
+    }
+    if (v.value < (int64_t)as_here(a) || v.value > ASM_LIMIT) {
+      return 0;
+    }
+    return as_emit(a, NULL, (size_t)v.value - as_here(a), (unsigned char)fill);
+  }
+  if (!strcmp(op, ".p2align") || !strcmp(op, ".balign") || !strcmp(op, ".align")) {
+    if (n > 3 || !asm_eval(p[0], &count) || count < 0) {
+      return 0;
+    }
+    if (op[1] == 'p') {
+      if (count > 26) {
+        return 0;
+      }
+      count = (int64_t)1 << count;
+    }
+    if (!count || count > ASM_LIMIT || (count & (count - 1))) {
+      return 0;
+    }
+    ziran_elf_section *sec = &a->sections[a->section - 1];
+    fill = (sec->flags & 4) ? 0x90 : 0;
+    int64_t max = ASM_LIMIT;
+    if ((n >= 2 && *p[1] && !asm_eval(p[1], &fill)) ||
+        (n == 3 && !asm_eval(p[2], &max)) || max < 0) {
+      return 0;
+    }
+    size_t pad = (size_t)(-as_here(a)) & ((size_t)count - 1);
+    if (pad > (size_t)max) {
+      return 1;
+    }
+    if (sec->align < (uint64_t)count) {
+      sec->align = (uint64_t)count;
+    }
+    return as_emit(a, NULL, pad, (unsigned char)fill);
+  }
+  if (!strcmp(op, ".zero") || !strcmp(op, ".space") || !strcmp(op, ".fill")) {
+    if (!asm_eval(p[0], &count) || count < 0 || count > ASM_LIMIT) {
+      return 0;
+    }
+    if (op[1] != 'f') {
+      if (n > 2 || (n == 2 && !asm_eval(p[1], &fill))) {
+        return 0;
+      }
+      return as_emit(a, NULL, (size_t)count, (unsigned char)fill);
+    }
+    int64_t width = 1;
+    if (n > 3 || (n >= 2 && !asm_eval(p[1], &width)) || width < 1 || width > 8 ||
+        (n == 3 && !asm_eval(p[2], &fill))) {
+      return 0;
+    }
+    if (width == 1) {
+      return as_emit(a, NULL, (size_t)count, (unsigned char)fill);
+    }
+    if (count * width > ASM_LIMIT) {
+      return 0;
+    }
+    while (count--) {
+      if (!as_int(a, (uint32_t)fill, (int)width)) {
+        return 0;
+      }
+    }
+    return 1;
+  }
+  return as_symbol_directive(a, op, p, n);
+}
+
+static int as_statement(Assembler *a, char *line) {
+  char *op = as_strip(line);
+  if (!*op) {
+    return 1;
+  }
+  char *s = op;
+  while (*s && *s != ':' && !isspace((unsigned char)*s)) {
+    ++s;
+  }
+  if (*s == ':') {
+    *s++ = 0;
+    if (!as_label(a, op, 1)) {
+      return 0;
+    }
+    op = as_strip(s);
+    if (!*op) {
+      return 1;
+    }
+    s = op;
+    while (*s && !isspace((unsigned char)*s)) {
+      ++s;
+    }
+  }
+  if (*s) {
+    *s++ = 0;
+  }
+  s = as_strip(s);
+  return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
+}
+
+int ziran_asm_x86_64(const char *source, size_t length, unsigned char **object,
+                     size_t *size, char *error, size_t capacity) {
+  if (object) {
+    *object = NULL;
+  }
+  if (size) {
+    *size = 0;
+  }
+  if (!object || !size) {
+    if (error && capacity) {
+      snprintf(error, capacity, "missing object output");
+    }
+    return 0;
+  }
+  char *lines = asm_expand(source, length, error, capacity);
+  if (!lines) {
+    return 0;
+  }
+  Assembler a = {0};
+  a.section = as_section(&a, ".text", 6, 1);
+  unsigned line = 0;
+  int ok = a.section != 0;
+  char original[160] = {0};
+  for (char *s = lines; ok && *s;) {
+    char *next = strchr(s, '\n');
+    if (next) {
+      *next++ = 0;
+    }
+    ++line;
+    snprintf(original, sizeof(original), "%.150s", s);
+    ok = as_statement(&a, s);
+    if (!next) {
+      break;
+    }
+    s = next;
+  }
+  if (ok) {
+    ok = as_finish(&a);
+  }
+  if (ok) {
+    ziran_elf_object model = {a.sections, a.count, a.symbols, a.nsym,
+                              a.relocs,   a.nrel,  0};
+    ok = ziran_elf_write(&model, object, size, error, capacity);
+  } else if (error && capacity) {
+    snprintf(error, capacity, "expanded line %u: %s: %s", line,
+             a.reason ? a.reason : "invalid statement", original);
+  }
+  for (unsigned i = 0; i < a.count; ++i) {
+    free((void *)a.sections[i].name);
+    free((void *)a.sections[i].data);
+  }
+  for (size_t i = 0; i < a.nsym; ++i) {
+    free((void *)a.symbols[i].name);
+  }
+  free(a.symbols);
+  free(a.relocs);
+  free(lines);
+  return ok;
+}
