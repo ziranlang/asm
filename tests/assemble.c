@@ -29,6 +29,13 @@ int main(int argc, char **argv) {
                        "lea (%rax,%rsp,4), %rax",
                        ".intel_syntax noprefix\nmov rax,[rbx+rcx*3]",
                        ".double 1.0bad",
+                       "fld %st(8)",
+                       "fadd %st(2),%st(3)",
+                       "kmovq %eax,%k1",
+                       "kaddw %k3,%k2",
+                       "knotb %k8,%k3",
+                       "kandd %k3,%k2,%xmm1",
+                       ".intel_syntax noprefix\nfld byte ptr [rcx]",
                        "vshufpd $1,%ymm3,%ymm2,%xmm1",
                        "vaddps %ymm32,%ymm4,%ymm2",
                        ".code16 32",
@@ -74,6 +81,19 @@ int main(int argc, char **argv) {
                           sizeof diagnostic));
   assert(length >= 64 + sizeof expected &&
          !memcmp(mixed + 64, expected, sizeof expected));
+  free(mixed);
+  /* Mask and floating-point encodings are checked without executing them. */
+  const char fp[] = "fldl (%rdi)\nfadd %st(3),%st\nfstpt (%rsi)\n"
+                    "kandw %k3,%k6,%k2\nkshiftrd $5,%k3,%k2\n.intel_syntax noprefix\n"
+                    "fld qword ptr [rdi]\nfadd st,st(3)\nfstp tbyte ptr [rsi]\n"
+                    "kandw k2,k6,k3\nkshiftrd k2,k3,5\n";
+  const unsigned char fp_bytes[] = {0xdd, 7,    0xd8, 0xc3, 0xdb, 0x3e, 0xc5, 0xcc,
+                                    0x41, 0xd3, 0xc4, 0xe3, 0x79, 0x31, 0xd3, 5};
+  assert(ziran_asm_x86_64(fp, sizeof fp - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + 2 * sizeof fp_bytes &&
+         !memcmp(mixed + 64, fp_bytes, sizeof fp_bytes) &&
+         !memcmp(mixed + 64 + sizeof fp_bytes, fp_bytes, sizeof fp_bytes));
   free(mixed);
   const char src[] =
       ".section .rodata\n.Lbase: .long 39\n.org .Lbase+8\n.double 0.5\n"

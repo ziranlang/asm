@@ -2,9 +2,6 @@
  * instruction table stores 0F xx as xx and 0F 38/3A xx as 38xx/3Axx. */
 static int x86_simd(X86Output *o, int vex, int prefix, unsigned code, int w, int length,
                     int v, Operand reg, Operand rm) {
-  if (w && o->mode != 64) {
-    return 0;
-  }
   if (!vex) {
     return x86_modrm(o, prefix, w ? 64 : 0, (code > 255 ? 0x0f0000 : 0x0f00) | code,
                      reg, rm);
@@ -467,7 +464,8 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss")) {
     Operand rm = vex ? t : s;
     return x86_vec(d, 128) && (vex ? x86_vec(s, 128) : t.kind == NONE) &&
-           (rm.width == 32 || rm.width == 64) && x86_rm(rm, rm.width) &&
+           (rm.width == 32 || (o->mode == 64 && rm.width == 64)) &&
+           x86_rm(rm, rm.width) &&
            x86_simd(o, vex, op[7] == 'd' ? 0xf2 : 0xf3, 0x2a, rm.width == 64, 128,
                     vex ? s.reg : 0, d, rm);
   }
@@ -547,6 +545,73 @@ static int x86_bmi(X86Output *o, const char *op, Operand d, Operand s, Operand t
       return v.kind == REG && v.width == w && x86_rm(rm, w) &&
              x86_simd(o, 1, forms[i].prefix, forms[i].code, w == 64, 128, v.reg, d, rm);
     }
+  }
+  return 0;
+}
+
+/* Opmask instructions use VEX. L encodes the presence of the third mask
+ * register, while W and pp select the element size. */
+static int x86_mask(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+  size_t n = strlen(op);
+  if (n < 4) {
+    return 0;
+  }
+  char suffix = op[n - 1];
+  int bits = suffix == 'b'   ? 8
+             : suffix == 'w' ? 16
+             : suffix == 'd' ? 32
+             : suffix == 'q' ? 64
+                             : 0;
+  if (!bits) {
+    return 0;
+  }
+  int prefix = bits == 8 || bits == 32 ? 0x66 : 0, w = bits >= 32;
+  if (n == 5 && !strncmp(op, "kmov", 4)) {
+    if (t.kind != NONE) {
+      return 0;
+    }
+    if (d.kind == REG || s.kind == REG) {
+      int store = d.kind == REG;
+      Operand gpr = store ? d : s, mask = store ? s : d;
+      if (mask.kind != KREG || gpr.width != (bits == 64 ? 64 : 32)) {
+        return 0;
+      }
+      return x86_simd(o, 1, w ? 0xf2 : prefix, store ? 0x93 : 0x92, bits == 64, 128, 0,
+                      d, s);
+    }
+    int store = d.kind == MEM;
+    Operand reg = store ? s : d, rm = store ? d : s;
+    return reg.kind == KREG && (rm.kind == KREG || x86_mem(rm, bits)) &&
+           x86_simd(o, 1, prefix, store ? 0x91 : 0x90, w, 128, 0, reg, rm);
+  }
+  if (d.kind != KREG || s.kind != KREG) {
+    return 0;
+  }
+  if (n == 8 && (!strncmp(op, "kshiftl", 7) || !strncmp(op, "kshiftr", 7))) {
+    int code = 0x3a30 + (op[6] == 'l' ? 2 : 0) + (bits >= 32);
+    return x86_simd(o, 1, 0x66, code, bits == 16 || bits == 64, 128, 0, d, s) &&
+           x86_immediate(o, t, 1, 8);
+  }
+  if (!strcmp(op, "kunpckbw") || !strcmp(op, "kunpckwd") || !strcmp(op, "kunpckdq")) {
+    return t.kind == KREG &&
+           x86_simd(o, 1, bits == 16 ? 0x66 : 0, 0x4b, bits == 64, 256, s.reg, d, t);
+  }
+
+  static const struct {
+    const char *name;
+    int code, binary;
+  } forms[] = {{"kand", 0x41, 1}, {"kandn", 0x42, 1},   {"knot", 0x44, 0},
+               {"kor", 0x45, 1},  {"kxnor", 0x46, 1},   {"kxor", 0x47, 1},
+               {"kadd", 0x4a, 1}, {"kortest", 0x98, 0}, {"ktest", 0x99, 0}};
+
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; ++i) {
+    if (strlen(forms[i].name) != n - 1 || strncmp(op, forms[i].name, n - 1)) {
+      continue;
+    }
+    int binary = forms[i].binary;
+    return t.kind == (binary ? KREG : NONE) &&
+           x86_simd(o, 1, prefix, forms[i].code, w, binary ? 256 : 128,
+                    binary ? s.reg : 0, d, binary ? t : s);
   }
   return 0;
 }

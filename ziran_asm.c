@@ -380,6 +380,19 @@ static int as_register(const char *s, Operand *v) {
       return 1;
     }
   }
+  if (*s == 'k' && s[1] >= '0' && s[1] <= '7' && !s[2]) {
+    v->kind = KREG;
+    v->reg = s[1] - '0';
+    v->width = 64;
+    return 1;
+  }
+  if (!strcmp(s, "st") ||
+      (!strncmp(s, "st(", 3) && s[3] >= '0' && s[3] <= '7' && s[4] == ')' && !s[5])) {
+    v->kind = ST;
+    v->reg = s[2] ? s[3] - '0' : 0;
+    v->width = 80;
+    return 1;
+  }
   int mm = !strncmp(s, "mm", 2);
   int ymm = !strncmp(s, "ymm", 3);
   int xmm = !strncmp(s, "xmm", 3) || ymm || mm;
@@ -533,18 +546,24 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
 }
 
 static int as_intel_mem(Assembler *a, char *s, Operand *v) {
-  static const char *const sizes[] = {"byte",  "word",    "dword",
-                                      "qword", "xmmword", "ymmword"};
+  static const struct {
+    const char *name;
+    int bits;
+  } sizes[] = {{"byte", 8},       {"word", 16},        {"dword", 32},
+               {"qword", 64},     {"xmmword", 128},    {"ymmword", 256},
+               {"zmmword", 512},  {"tbyte", 80},       {"fpuenv14", 112},
+               {"fpuenv28", 224}, {"fpustate94", 752}, {"fpustate108", 864}};
+
   v->kind = MEM;
-  for (int i = 0; i < 6; ++i) {
-    size_t n = strlen(sizes[i]);
-    if (!strncmp(s, sizes[i], n) && isspace((unsigned char)s[n])) {
+  for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+    size_t n = strlen(sizes[i].name);
+    if (!strncmp(s, sizes[i].name, n) && isspace((unsigned char)s[n])) {
       s = as_strip(s + n);
       if (strncmp(s, "ptr", 3) || !isspace((unsigned char)s[3])) {
         return 0;
       }
       s = as_strip(s + 3);
-      v->width = 8 << i;
+      v->width = sizes[i].bits;
       break;
     }
   }
@@ -613,7 +632,7 @@ static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
   if (branch) {
     s = as_strip(s + 1);
   }
-  if (*s == '%' && !strchr(s, '(')) {
+  if (*s == '%' && (!strchr(s, '(') || !strncmp(s, "%st(", 4))) {
     return as_register(s + 1, v);
   }
   if (*s == '$' && !branch) {

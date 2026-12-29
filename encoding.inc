@@ -662,6 +662,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 }
 
 #include "vector.inc"
+#include "x87.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -692,8 +693,12 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
     o.bytes[o.n++] = 0x67;
   }
   int ok;
-  if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||
-      !strncmp(op + (*op == 'v'), "cvt", 3)) {
+  if (*op == 'f' && dst.kind != NONE && third.kind == NONE && fourth.kind == NONE) {
+    ok = x86_x87(&o, op, dst, src);
+  } else if (*op == 'k' && fourth.kind == NONE) {
+    ok = x86_mask(&o, op, dst, src, third);
+  } else if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||
+             !strncmp(op + (*op == 'v'), "cvt", 3)) {
     ok = x86_vector(&o, op, dst, src, third, fourth);
   } else if (fourth.kind != NONE) {
     return 0;

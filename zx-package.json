@@ -10,6 +10,6 @@
   "entries": {
     "asm": {"source": "asm.c", "kind": "library"}
   },
-  "hosts": {"include": ["ziran_asm.h", "ziran_asm.c", "encoding.h", "encoding.inc", "vector.inc", "expand.inc"]},
+  "hosts": {"include": ["ziran_asm.h", "ziran_asm.c", "encoding.h", "encoding.inc", "vector.inc", "x87.inc", "expand.inc"]},
   "assets": ["LICENSE"]
 }
