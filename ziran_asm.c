@@ -613,7 +613,7 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
     const char *name;
     int bits;
   } sizes[] = {{"byte", 8},       {"word", 16},        {"dword", 32},
-               {"qword", 64},     {"xmmword", 128},    {"ymmword", 256},
+               {"fword", 48},     {"qword", 64},     {"xmmword", 128},    {"ymmword", 256},
                {"zmmword", 512},  {"tbyte", 80},       {"fpuenv14", 112},
                {"fpuenv28", 224}, {"fpustate94", 752}, {"fpustate108", 864}};
 
@@ -725,7 +725,7 @@ static int as_mnemonic(char *op, Operand *v) {
       "adcx",    "adox", "nop",    "movnti", "rdrand", "rdseed", "leave", "andn",
       "bextr",   "blsi", "blsmsk", "blsr",   "bzhi",   "mulx",   "pdep",  "pext",
       "rorx",    "sarx", "shlx",   "shrx",   "blcfill", "blsfill", "blcs",  "tzmsk",
-      "blcic",   "blsic", "t1mskc", "blcmsk", "blci"};
+      "blcic",   "blsic", "t1mskc", "blcmsk", "blci", "sal.alt", "test.alt"};
   size_t n = strlen(op);
   if (!n) {
     return 0;
@@ -798,7 +798,8 @@ static int as_mnemonic(char *op, Operand *v) {
     if (strlen(scalar[i]) != n - 1 || strncmp(op, scalar[i], n - 1)) {
       continue;
     }
-    if ((!strcmp(scalar[i], "ret") || !strcmp(scalar[i], "leave")) &&
+    if ((!strcmp(scalar[i], "ret") || !strcmp(scalar[i], "leave") ||
+         !strcmp(scalar[i], "nop")) &&
         v[0].kind == NONE) {
       return 1;
     }
@@ -881,15 +882,18 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 static int as_instruction(Assembler *a, char *op, char *args) {
   int data = 0, address_prefix = 0, force_short = 0;
   while (!strcmp(op, "data16") || !strcmp(op, "data32") ||
-         !strcmp(op, "addr16") || !strcmp(op, "addr32")) {
-    int *width = *op == 'd' ? &data : &address_prefix;
+         !strcmp(op, "data64") || !strcmp(op, "rex.w") || !strcmp(op, "addr16") || !strcmp(op, "addr32")) {
+    int *width = *op == 'a' ? &address_prefix : &data;
     if (*width) return as_fail(a, "repeated size prefix");
-    *width = op[4] == '1' ? 16 : 32;
+    *width = op[4] == '1' ? 16 : op[4] == '3' ? 32 : 64;
+    if (*width == 64 && a->mode != 64) return as_fail(a, "invalid size prefix");
     op = args;
     while (*args && !isspace((unsigned char)*args)) ++args;
-    if (!*args) return as_fail(a, "missing prefixed branch");
-    *args++ = 0;
-    args = as_strip(args);
+    if (!*op) return as_fail(a, "missing instruction after prefix");
+    if (*args) {
+      *args++ = 0;
+      args = as_strip(args);
+    }
   }
   char *parts[5];
   Operand v[5];
@@ -921,7 +925,25 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     op = stringop;
     *args = 0;
   }
+  if (a->intel && !strncmp(args, "far", 3) && (!args[3] || isspace((unsigned char)args[3]))) {
+    if (!strcmp(op, "ret")) op = "lret";
+    else if (!strcmp(op, "call")) op = "lcall";
+    else if (!strcmp(op, "jmp")) op = "ljmp";
+    else return as_fail(a, "invalid far transfer");
+    args = as_strip(args + 3);
+  }
+  char sized[12];
+  if (data && (!strcmp(op, "lret") || !strcmp(op, "retf") || !strcmp(op, "ljmp") ||
+               !strcmp(op, "lcall") || !strcmp(op, "enter") || !strcmp(op, "leave") ||
+               !strcmp(op, "iret") || !strcmp(op, "ret") || !strcmp(op, "push") ||
+               !strcmp(op, "pop"))) {
+    snprintf(sized, sizeof sized, "%.5s%c", op, data == 16 ? 'w' : data == 32 ? 'l' : 'q');
+    op = sized;
+    data = 0;
+  }
+  if (data == 64) return as_fail(a, "invalid 64-bit prefix");
   int n = as_fields(args, parts, 5);
+  int far_indirect = n == 1 && (!strncmp(op, "lcall", 5) || !strncmp(op, "ljmp", 4));
   int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq") ||
                !strcmp(op, "callw") || !strcmp(op, "calll") ||
                !strncmp(op, "loop", 4) || !strcmp(op, "xbegin");
@@ -933,9 +955,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     return as_fail(a, "invalid operand list");
   }
   for (int i = 0; i < n; ++i) {
-    int index = a->intel ? i : n - 1 - i;
+    int index = a->intel || !strncmp(op, "enter", 5) ? i : n - 1 - i;
     if (!(*op == 'v' ? as_vector_operand(a, parts[i], &v[index], index == 0)
-                     : as_operand(a, parts[i], &v[index], branch))) {
+                     : as_operand(a, parts[i], &v[index], branch || far_indirect))) {
       return as_fail(a, "invalid operand");
     }
   }
@@ -944,12 +966,8 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       v[i].width = a->mode == 64 ? 64 : 32;
     }
   }
-  if (data && v[0].kind == SEG && n == 1 && (!strcmp(op, "push") || !strcmp(op, "pop"))) {
-    snprintf(stringop, sizeof stringop, "%.4s%c", op, data == 16 ? 'w' : 'l');
-    op = stringop;
-    data = 0;
-  }
-  if (!a->intel && !x86_special_kind(v[0].kind) && !x86_special_kind(v[1].kind) &&
+  if ((!a->intel || op == sized) && !x86_special_kind(v[0].kind) &&
+      !x86_special_kind(v[1].kind) &&
       !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }

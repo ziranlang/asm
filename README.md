@@ -36,6 +36,19 @@ instructions use `bnd0` through `bnd3`. Use `pmulhrwc` for the Cyrix form of
 `fxch.ddc8` or `fstp.dfd8`. Environment and state saves accept `s` and `l`
 suffixes for the 14/28-byte and 94/108-byte layouts respectively.
 
+Use `lcall`, `ljmp`, `lret` and `iret` with `w`, `l` or `q` to choose the
+transfer width. Intel syntax accepts `call far`, `jmp far` and `ret far`.
+For instance, `call far fword ptr [rax]` uses a 32-bit offset and 16-bit selector.
+Immediate far pointers require numeric operands in 16- or 32-bit code.
+
+For binary round trips, `.store` selects reverse SIMD moves, `.rm64` selects
+the GPR form of MOVQ and `.w1` requests a W bit on supported SIMD operations.
+`mov.o16`, `mov.o32` and `mov.o64` distinguish segment-register memory encodings.
+Use `test.alt` for group 3 digit 1 and `sal.alt` for shift digit 6. AT&T size
+suffixes follow `.alt`. Reserved NOPs take the opcode after `reservednop_`,
+for example `reservednop_0f1a %bx,(%rax)`. Alternate fences take a ModR/M
+suffix such as `lfence_e9`.
+
 In AT&T syntax a narrowing conversion can use `x`, `y` or `z` to select
 128-, 256- or 512-bit source memory. For example, `vcvtpd2phy (%rax),%xmm2`
 converts four packed doubles to half precision. EVEX instructions support

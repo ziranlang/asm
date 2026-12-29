@@ -1,5 +1,6 @@
 #include "../ziran_asm.h"
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,7 +13,10 @@ static void check(const char *src, const char *expected, size_t count) {
     assert(!ok && !len && !object && *error);
     return;
   }
-  assert(ok && len >= 64 + count && !memcmp(object + 64, expected, count));
+  if (!ok || len < 64 + count || memcmp(object + 64, expected, count)) {
+    fprintf(stderr, "%s: %s\n", src, ok ? "unexpected encoding" : error);
+    abort();
+  }
   free(object);
 }
 
@@ -34,6 +38,25 @@ int main(void) {
   MATCH("xbegin 0x10000", "\xc7\xf8\xfa\xff\0\0");
   MATCH("jrcxz 2", "\xe3\0");
   MATCH("jecxz 3", "\x67\xe3\0");
+  MATCH("enterw $0xa55a,$0xa6", "\x66\xc8\x5a\xa5\xa6");
+  MATCH(".intel_syntax noprefix\nenter 0xa55a,0xa6", "\xc8\x5a\xa5\xa6");
+  MATCH(".code16\nlcalll $0xbc9a,$0x78563412", "\x66\x9a\x12\x34\x56\x78\x9a\xbc");
+  MATCH(".code32\n.intel_syntax noprefix\ndata16 jmp far 0x3412,0x7856", "\x66\xea\x12\x34\x56\x78");
+  MATCH("rex.w lcall *(%rax)", "\x48\xff\x18");
+  MATCH(".intel_syntax noprefix\njmp far fword ptr [rax]", "\xff\x28");
+  MATCH(".intel_syntax noprefix\ndata16 push 0xa55a\ndata16 leave\ndata16 ret 8", "\x66\x68\x5a\xa5\x66\xc9\x66\xc2\x08\0");
+  MATCH(".intel_syntax noprefix\ndata64 ret far 8", "\x48\xca\x08\0");
+  MATCH("lretw\niretl\niretq", "\x66\xcb\xcf\x48\xcf");
+  MATCH(".code32\n.intel_syntax noprefix\ndata16 pop cs", "\x66\x0f");
+  MATCH("movq %cr8,%r9\nmovq %r15,%dr7", "\x45\x0f\x20\xc1\x41\x0f\x23\xff");
+  MATCH("sal.altb $0x5a,(%rax)\ntest.altw $0x5aa5,(%rax)", "\xc0\x30\x5a\x66\xf7\x08\xa5\x5a");
+  MATCH("mov.o64 %ds,(%rax)\nmov.o16 (%rax),%ds", "\x48\x8c\x18\x66\x8e\x18");
+  MATCH("nopw\nlfence_e9\nreservednop_0f1a %bx,(%rax)", "\x66\x90\x0f\xae\xe9\x66\x0f\x1a\x18");
+  INVALID("lcall $2,$1");
+  INVALID("enterq $8,$256");
+  INVALID(".code32\niretq");
+  INVALID(".intel_syntax noprefix\ncall far qword ptr [rax]");
+  INVALID(".intel_syntax noprefix\nret far 0x10000");
   INVALID("jcxz 4");
   INVALID(".code32\njrcxz 0");
   INVALID(".code16\nloopq 0");

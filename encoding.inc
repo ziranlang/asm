@@ -320,7 +320,7 @@ static int x86_fixed(X86Output *o, const char *op) {
 
 static int x86_shift_digit(const char *op) {
   static const char *const shifts[] = {"rol", "ror", "rcl", "rcr",
-                                       "shl", "shr", NULL,  "sar"};
+                                       "shl", "shr", "sal.alt", "sar"};
   if (!strcmp(op, "sal")) {
     return 4;
   }
@@ -332,6 +332,39 @@ static int x86_shift_digit(const char *op) {
   return -1;
 }
 
+/* Far memory pointers contain a selector after the 16/32/64-bit offset.
+ * Far immediate operands are encoded offset first, regardless of syntax.
+ * Two independent symbolic fields would need distinct assembler fixups. */
+static int x86_frame_control(X86Output *o, const char *op, Operand d, Operand s) {
+  int enter = !strncmp(op, "enter", 5), iret = !strncmp(op, "iret", 4);
+  int call = !strncmp(op, "lcall", 5), jump = !strncmp(op, "ljmp", 4);
+  const char *suffix = op + (enter || call ? 5 : 4);
+  int width = !*suffix ? (enter ? o->mode : o->mode == 16 ? 16 : 32)
+              : !strcmp(suffix, "w") ? 16
+              : !strcmp(suffix, "d") || !strcmp(suffix, "l") ? 32
+              : !strcmp(suffix, "q") ? 64 : 0;
+  if (!width || (width == 64 && o->mode != 64)) return 0;
+  Operand none = {0};
+  if (enter) {
+    return (width != 32 || o->mode != 64) && !d.symbol && !s.symbol &&
+           x86_opcode(o, 0, width == 64 ? 0 : width, 0xc8, none, none) &&
+           x86_immediate(o, d, 2, 16) && x86_immediate(o, s, 1, 8);
+  }
+  if (call || jump) {
+    if (d.kind == MEM && s.kind == NONE) {
+      if (!*suffix && d.width > 0) width = d.width - 16;
+      return (width == 16 || width == 32 || (width == 64 && o->mode == 64)) &&
+             x86_mem(d, width + 16) && x86_group(o, width, 0xff, call ? 3 : 5, d);
+    }
+    return o->mode != 64 && !d.symbol && !s.symbol &&
+           x86_opcode(o, 0, width, call ? 0x9a : 0xea, none, none) &&
+           x86_immediate(o, d, width / 8, width) && x86_immediate(o, s, 2, 16);
+  }
+  if (s.kind != NONE || (iret && d.kind != NONE)) return 0;
+  return x86_opcode(o, 0, width, iret ? 0xcf : d.kind == NONE ? 0xcb : 0xca, none, none) &&
+         (d.kind == NONE || x86_immediate(o, d, 2, 16));
+}
+
 static int x86_unary(X86Output *o, const char *op, Operand a) {
   int w = a.width;
   if (op[0] == 'j' || !strcmp(op, "call")) {
@@ -339,7 +372,7 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
     if (!w) {
       w = o->mode;
     }
-    if (o->mode == 64 ? w != 64 : (w != 16 && w != 32)) {
+    if (w != 16 && w != (o->mode == 64 ? 64 : 32)) {
       return 0;
     }
     int prefix_width = w == 64 ? 0 : w;
@@ -536,6 +569,10 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
       return x86_alu(o, i, d, s, w);
     }
   }
+  if (!strcmp(op, "test.alt")) {
+    return s.kind == IMM && x86_group(o, w, w == 8 ? 0xf6 : 0xf7, 1, d) &&
+           x86_immediate(o, s, w == 64 ? 4 : w / 8, w);
+  }
   if (!strcmp(op, "movabs")) {
     return s.kind == IMM && x86_mov_imm(o, d, s, w, 1);
   }
@@ -704,6 +741,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "amx.inc"
 #include "mpx.inc"
 #include "special.inc"
+#include "hints.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -785,7 +823,12 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
     ok = x86_vector(&o, op, dst, src, third, fourth);
   } else if (fourth.kind != NONE) {
     return 0;
-  } else if (third.kind == NONE && (x86_system(&o, op, dst, src) ||
+  } else if (!strncmp(op, "enter", 5) || !strncmp(op, "lcall", 5) ||
+             !strncmp(op, "ljmp", 4) || !strncmp(op, "lret", 4) ||
+             !strncmp(op, "retf", 4) || !strncmp(op, "iret", 4)) {
+    ok = third.kind == NONE && x86_frame_control(&o, op, dst, src);
+  } else if (third.kind == NONE && (x86_hint(&o, op, dst, src) ||
+                                    x86_system(&o, op, dst, src) ||
                                     x86_string(&o, op, dst, src))) {
     ok = 1;
   } else if (src.kind == NONE) {

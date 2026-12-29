@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Encode far transfers, ENTER and interrupt returns, and choose alternate NOP, fence, shift and SIMD encodings.
 - Move segment, control, debug and legacy test registers and push or pop segment selectors.
 - Encode AMX tiles, MPX bounds, Key Locker, additional EVEX conversions and alternate x87 register forms.
 - Select Knights Corner instructions with `{mvex}` and use vector indices for AVX2 and AVX-512 gathers, scatters and prefetches.
