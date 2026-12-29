@@ -455,8 +455,8 @@ static int as_address_reg(const char *s, Operand *mem) {
   }
   /* VSIB vector indices do not set the address width. Keep them distinct
    * from general registers and RIP until the encoder checks the opcode. */
-  if (v.kind == XMM && v.width == 512) {
-    return 32 + v.reg;
+  if (v.kind == XMM) {
+    return (v.width == 512 ? 32 : v.width == 256 ? 64 : 96) + v.reg;
   }
   if (v.kind != REG || v.width < 16 || (mem->address && mem->address != v.width)) {
     return -2;

@@ -56,6 +56,19 @@ int main(int argc, char **argv) {
                        "{evex} clevict0 (%rax)",
                        ".intel_syntax noprefix\nmov eax,[zmm0+rax]",
                        ".intel_syntax noprefix\n{mvex} vgatherdps zmm2{k3},[zmm4+zmm5]",
+                       "vgatherdps %ymm1,(%rcx,%ymm1,4),%ymm2",
+                       "vgatherdps %ymm2,(%rcx,%ymm1,4),%ymm2",
+                       "vgatherdps %ymm3,(%rcx,%ymm2,4),%ymm2",
+                       "vgatherdps %ymm3,(%rcx,%xmm1,4),%ymm2",
+                       "vgatherdps %ymm3,(%rcx,%ymm17,4),%ymm2",
+                       "vgatherdps (%rcx,%zmm1,4),%zmm2",
+                       "vscatterdpd %zmm2,(%rcx,%zmm1,4){%k1}",
+                       "vgatherpf0dps (%rcx,%ymm4,4){%k3}",
+                       ".code32\nvgatherdps (%ecx,%zmm8,4),%zmm2{%k3}",
+                       ".code16\nvgatherdps (%bx,%zmm1,4),%zmm2{%k3}",
+                       ".intel_syntax noprefix\nvgatherdps ymm2,k0,[rcx+ymm4*4]",
+                       ".intel_syntax noprefix\nvscatterdps [rcx+ymm4*4],k3,zmm2",
+                       ".intel_syntax noprefix\nvaddps ymm2,ymm3,[rax+xmm1*4]",
                        ".code16 32",
                        ".code32\nmovq %rdi,%rax",
                        ".code16\nmovw %r8w,%ax",
@@ -131,6 +144,23 @@ int main(int argc, char **argv) {
   assert(length >= 64 + 2 * sizeof wide_bytes &&
          !memcmp(mixed + 64, wide_bytes, sizeof wide_bytes) &&
          !memcmp(mixed + 64 + sizeof wide_bytes, wide_bytes, sizeof wide_bytes));
+  free(mixed);
+  /* AVX2 uses a vector mask, AVX-512 a nonzero opmask. The physical
+   * data width, index width and scale need not be the same. */
+  const char gathers[] =
+      "vgatherdps %ymm6,1(%rcx,%ymm4,4),%ymm2\n"
+      "vpgatherdq 8(%rcx,%ymm4,4),%zmm2{%k3}\n"
+      "vscatterpf1qpd 8(%rcx,%zmm4,4){%k3}\n"
+      ".intel_syntax noprefix\nvgatherdps ymm2,[rcx+ymm4*4+1],ymm6\n"
+      "vpgatherdq zmm2{k3},[rcx+4*ymm4+8]\n"
+      "vscatterpf1qpd [rcx+zmm4*4+8],k3\n";
+  const unsigned char vsib[] = {0xc4, 0xe2, 0x4d, 0x92, 0x54, 0xa1, 1,
+                                0x62, 0xf2, 0xfd, 0x4b, 0x90, 0x54, 0xa1, 1,
+                                0x62, 0xf2, 0xfd, 0x4b, 0xc7, 0x74, 0xa1, 1};
+  assert(ziran_asm_x86_64(gathers, sizeof gathers - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + 2 * sizeof vsib && !memcmp(mixed + 64, vsib, sizeof vsib) &&
+         !memcmp(mixed + 64 + sizeof vsib, vsib, sizeof vsib));
   free(mixed);
   const char src[] =
       ".section .rodata\n.Lbase: .long 39\n.org .Lbase+8\n.double 0.5\n"

@@ -24,6 +24,13 @@ one float to 16 lanes and clears masked-off lanes. Use the `{evex}` prefix to
 select an EVEX encoding explicitly. Embedded rounding and suppress-all-exceptions
 decorators are unsupported.
 
+AVX2 gathers use an explicit vector mask, as in
+`vgatherdps %ymm6,1(%rcx,%ymm4,4),%ymm2`. AVX-512 gathers, scatters and
+vector prefetches require a nonzero opmask. For instance,
+`vpgatherdq 8(%rcx,%ymm4,4),%zmm2{%k3}` reads 64-bit elements using 32-bit
+indices. The assembler checks register widths and rejects overlapping gather
+registers.
+
 For Knights Corner instructions shared with AVX-512, use `{mvex}` to select
 MVEX. For example, `{mvex} vgatherdps 4(%rcx,%zmm4,4),%zmm2{%k3}` uses a ZMM
 index vector with scale 4. Intel syntax accepts the same operation as

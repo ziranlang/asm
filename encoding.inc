@@ -666,6 +666,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 #include "x87.inc"
 #include "evex.inc"
 #include "mvex.inc"
+#include "vsib.inc"
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
@@ -678,7 +679,7 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
     return 0;
   }
   Operand operands[] = {dst, src, third, fourth};
-  int address = 0;
+  int address = 0, vsib = 0;
   const MvexForm *mvex = mvex_find(op, dst);
   if (dst.evex == 2 && !mvex) return 0;
   int evex = dst.evex || (*op == 'v' && x86_evex_only(op)) ||
@@ -686,9 +687,17 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
              (!strncmp(op, "vpbroadcast", 11) && src.kind == REG);
   for (int i = 0; i < 4; ++i) {
     Operand v = operands[i];
-    /* Validate VSIB address fields using a legal index placeholder. */
-    if (mvex && (mvex->flags & M_VSIB) && v.kind == MEM && v.index >= 32 && v.index < 64)
+    /* Validate vector indices separately. Unlike a general SIB index,
+     * register 4 is legal and the width is independent of address size. */
+    if (v.kind == MEM && v.index >= 32) {
+      if (vsib || v.index >= 128 || (mode != 64 && (v.index & 31) >= 8) ||
+          (v.address ? v.address : mode) == 16 ||
+          (mvex && (!(mvex->flags & M_VSIB) || v.index >= 64))) {
+        return 0;
+      }
+      vsib = 1;
       v.index = 0;
+    }
     if (!x86_valid(v, mode)) {
       return 0;
     }
@@ -712,6 +721,8 @@ static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand 
   const X86Xop *xop = x86_xop_form(op, third);
   if (mvex) {
     ok = x86_mvex(&o, mvex, dst, src, third, fourth);
+  } else if (vsib) {
+    ok = x86_vsib(&o, op, dst, src, third, fourth);
   } else if (evex) {
     ok = *op == 'v' && x86_evex(&o, op, dst, src, third, fourth);
   } else if (xop) {
