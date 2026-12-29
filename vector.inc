@@ -405,8 +405,8 @@ static int x86_fma(X86Output *o, const char *op, Operand d, Operand s, Operand t
   return 0;
 }
 
-/* Keep VEX-only forms outside the table inherited by the EVEX encoder. */
-static const X86VectorForm vex_extra[] = {
+/* Shared legacy/VEX opcodes that are independent of the EVEX table. */
+static const X86VectorForm simd_extra[] = {
     {"maskmovdqu", 0x66, 0xf7, V_128 | V_REG, 0},
     {"gf2p8mulb", 0x66, 0x38cf, V_SRC, 0},
     {"gf2p8affineqb", 0x66, 0x3ace, V_SRC | V_IMM | V_W, 0},
@@ -424,6 +424,9 @@ static const X86VectorForm vex_extra[] = {
     {"pcmpestri64", 0x66, 0x3a61, V_128 | V_IMM | V_W, 0},
     {"pcmpistrm", 0x66, 0x3a62, V_128 | V_IMM, 0},
     {"pcmpistri", 0x66, 0x3a63, V_128 | V_IMM, 0},
+};
+
+static const X86VectorForm vex_extra[] = {
     {"cvtneps2bf16", 0xf3, 0x3872, V_NARROW, 0},
     {"cvtneoph2ps", 0, 0x38b0, V_MEM, 0},
     {"cvtneeph2ps", 0x66, 0x38b0, V_MEM, 0},
@@ -559,6 +562,51 @@ static int x86_lane(X86Output *o, int vex, const char *op, Operand d, Operand s,
          x86_immediate(o, t, 1, 8);
 }
 
+/* Legacy blends and SHA256RNDS2 may spell out the implicit XMM0 input. */
+static int x86_legacy_simd(X86Output *o, const char *op, Operand d, Operand s,
+                           Operand t, Operand u) {
+  static const X86VectorForm forms[] = {
+      {"pblendvb", 0x66, 0x3810, V_128, 0},
+      {"blendvps", 0x66, 0x3814, V_128, 0},
+      {"blendvpd", 0x66, 0x3815, V_128, 0},
+      {"sha1nexte", 0, 0x38c8, V_128, 0},
+      {"sha1msg1", 0, 0x38c9, V_128, 0},
+      {"sha1msg2", 0, 0x38ca, V_128, 0},
+      {"sha256rnds2", 0, 0x38cb, V_128, 0},
+      {"sha256msg1", 0, 0x38cc, V_128, 0},
+      {"sha256msg2", 0, 0x38cd, V_128, 0},
+      {"sha1rnds4", 0, 0x3acc, V_128 | V_IMM, 0},
+      {"loadiwkey", 0xf3, 0x38dc, V_128 | V_REG, 0},
+      {"aesenc128kl", 0xf3, 0x38dc, V_128 | V_MEM, 384},
+      {"aesdec128kl", 0xf3, 0x38dd, V_128 | V_MEM, 384},
+      {"aesenc256kl", 0xf3, 0x38de, V_128 | V_MEM, 512},
+      {"aesdec256kl", 0xf3, 0x38df, V_128 | V_MEM, 512},
+  };
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; ++i) {
+    const X86VectorForm *f = forms + i;
+    if (!strcmp(op, f->name)) {
+      if ((f->code == 0x3810 || f->code == 0x3814 || f->code == 0x3815 ||
+           f->code == 0x38cb) &&
+          x86_vec(t, 128) && t.reg == 0) {
+        t = (Operand){0};
+      }
+      return x86_form(o, 0, f, d, s, t, u);
+    }
+  }
+  if (s.kind != NONE || t.kind != NONE || u.kind != NONE) {
+    return 0;
+  }
+  static const char *const wide[] = {"aesencwide128kl", "aesdecwide128kl",
+                                     "aesencwide256kl", "aesdecwide256kl"};
+  for (int i = 0; i < 4; ++i) {
+    if (!strcmp(op, wide[i])) {
+      return x86_mem(d, i < 2 ? 384 : 512) &&
+             x86_modrm(o, 0xf3, 0, 0x0f38d8, (Operand){.reg = i}, d);
+    }
+  }
+  return 0;
+}
+
 static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operand t,
                       Operand u) {
   int vex = *op == 'v';
@@ -569,6 +617,27 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   for (int i = 0; i < 4; ++i) {
     if ((vex && operands[i].kind == MM) || (!vex && operands[i].width == 256)) {
       return 0;
+    }
+  }
+  if (!o->intel) {
+    if (!strcmp(op, "pcmpestrmq")) {
+      op = "pcmpestrm64";
+    }
+    if (!strcmp(op, "pcmpestriq")) {
+      op = "pcmpestri64";
+    }
+  }
+  for (size_t i = 0; i < sizeof simd_extra / sizeof *simd_extra; ++i) {
+    X86VectorForm f = simd_extra[i];
+    if (!strcmp(op, f.name)) {
+      /* GFNI affine transforms require VEX.W=1 but no legacy REX.W. */
+      if (!vex && (f.code == 0x3ace || f.code == 0x3acf)) {
+        f.flags &= ~V_W;
+      }
+      if (o->mode != 64 && (f.flags & V_W) && !strncmp(op, "pcmpestr", 8)) {
+        return 0;
+      }
+      return x86_form(o, vex, &f, d, s, t, u);
     }
   }
   if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
@@ -597,10 +666,8 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
       return x86_mem(d, sd ? 64 : 32) && x86_vec(s, 128) &&
              x86_modrm(o, sd ? 0xf2 : 0xf3, 0, 0x0f2b, s, d);
     }
-    if (!strcmp(op, "maskmovq") || !strcmp(op, "maskmovdqu")) {
-      int mm = op[7] == 'q';
-      return x86_vec(d, mm ? 64 : 128) && x86_vec(s, d.width) &&
-             x86_modrm(o, mm ? 0 : 0x66, 0, 0x0ff7, d, s);
+    if (!strcmp(op, "maskmovq")) {
+      return d.kind == MM && s.kind == MM && x86_modrm(o, 0, 0, 0x0ff7, d, s);
     }
     if (!strcmp(op, "movq2dq") || !strcmp(op, "movdq2q")) {
       int to_mm = op[3] == 'd';
@@ -628,12 +695,6 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
       return vex_four(o, op, d, s, t, u);
     }
     if (!o->intel) {
-      if (!strcmp(op, "pcmpestrmq")) {
-        op = "pcmpestrm64";
-      }
-      if (!strcmp(op, "pcmpestriq")) {
-        op = "pcmpestri64";
-      }
       if (!strcmp(op, "cvtneps2bf16x") || !strcmp(op, "cvtneps2bf16y")) {
         int width = op[strlen(op) - 1] == 'x' ? 128 : 256;
         if (!x86_mem(s, width)) {
@@ -646,9 +707,6 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
     for (size_t i = 0; i < sizeof vex_extra / sizeof *vex_extra; i++) {
       const X86VectorForm *f = vex_extra + i;
       if (!strcmp(op, f->name)) {
-        if (o->mode != 64 && (f->flags & V_W) && !strncmp(op, "pcmpestr", 8)) {
-          return 0;
-        }
         return x86_form(o, 1, f, d, s, t, u);
       }
     }
@@ -657,6 +715,23 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
    * ModR/M address, including any SIB and displacement, and is never a fixup. */
   if (d.kind == MM && t.kind == NONE && u.kind == NONE &&
       (s.kind == MM || x86_mem(s, 64))) {
+    /* Cyrix extensions overlap SSE in long mode. PMULHRWC disambiguates
+     * the Cyrix opcode from the identically named 3DNow! PMULHRW. */
+    static const struct {
+      const char *name;
+      int code, memory;
+    } cyrix[] = {{"paveb", 0x50, 0},    {"paddsiw", 0x51, 0},  {"pmagw", 0x52, 0},
+                 {"pdistib", 0x54, 1},  {"psubsiw", 0x55, 0},  {"pmvzb", 0x58, 1},
+                 {"pmulhrwc", 0x59, 0}, {"pmvnzb", 0x5a, 1},   {"pmvlzb", 0x5b, 1},
+                 {"pmvgezb", 0x5c, 1},  {"pmulhriw", 0x5d, 0}, {"pmachriw", 0x5e, 1}};
+
+    for (size_t i = 0; i < sizeof cyrix / sizeof *cyrix; ++i) {
+      if (!strcmp(op, cyrix[i].name)) {
+        return o->mode != 64 && (!cyrix[i].memory || s.kind == MEM) &&
+               x86_modrm(o, 0, 0, 0x0f00 | cyrix[i].code, d, s);
+      }
+    }
+
     static const struct {
       const char *name;
       unsigned char selector;
@@ -698,6 +773,9 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
       }
       return x86_form(o, vex, f, d, s, t, u);
     }
+  }
+  if (!vex && x86_legacy_simd(o, op, d, s, t, u)) {
+    return 1;
   }
   if (u.kind != NONE) {
     return 0;
@@ -788,6 +866,47 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
 
 /* BMI reuses VEX with L=0 and W selecting the general-purpose register size. */
 static int x86_bmi(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+  if (t.kind == NONE && (!strncmp(op, "crc32", 5) || !strncmp(op, "movbe", 5))) {
+    int crc = *op == 'c', store = !crc && d.kind == MEM;
+    Operand reg = store ? s : d, rm = store ? d : s;
+    int bits = crc ? rm.width : reg.width;
+    if (op[5]) {
+      if (o->intel || op[6]) {
+        return 0;
+      }
+      int width = op[5] == 'b'   ? 8
+                  : op[5] == 'w' ? 16
+                  : op[5] == 'l' ? 32
+                  : op[5] == 'q' ? 64
+                                 : 0;
+      if (!width || (bits > 0 && bits != width)) {
+        return 0;
+      }
+      bits = width;
+    }
+    if (reg.kind != REG) {
+      return 0;
+    }
+    if (!crc) {
+      return bits >= 16 && x86_mem(rm, bits) &&
+             x86_modrm(o, 0, bits, 0x0f38f0 + store, reg, rm);
+    }
+    if ((reg.width != 32 && reg.width != 64) || !x86_rm(rm, bits) ||
+        !(bits == 8 || bits == reg.width || (bits == 16 && reg.width == 32))) {
+      return 0;
+    }
+    /* CRC32 selects the source width with 66 before the mandatory F2. */
+    if ((bits == 16 && o->mode != 16) || (bits == 32 && o->mode == 16)) {
+      o->bytes[o->n++] = 0x66;
+    }
+    return x86_modrm(o, 0xf2, reg.width == 64 ? 64 : 0, bits == 8 ? 0x0f38f0 : 0x0f38f1,
+                     reg, rm);
+  }
+  if (!strcmp(op, "encodekey128") || !strcmp(op, "encodekey256")) {
+    return t.kind == NONE && d.kind == REG && s.kind == REG && d.width == 32 &&
+           s.width == 32 &&
+           x86_modrm(o, 0xf3, 0, op[9] == '1' ? 0x0f38fa : 0x0f38fb, d, s);
+  }
   if (o->mode == 64 && !strncmp(op, "cmp", 3)) {
     size_t n = strlen(op);
     if (n < 8 || n > 10 || strcmp(op + n - 4, "xadd")) {
@@ -838,6 +957,33 @@ static int x86_bmi(X86Output *o, const char *op, Operand d, Operand s, Operand t
 /* Opmask instructions use VEX. L encodes the presence of the third mask
  * register, while W and pp select the element size. */
 static int x86_mask(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+  /* Knights Corner uses unsuffixed two-operand masks with VEX.L=0. */
+  if (o->mode == 64) {
+    static const char *const knc[] = {"kand", "kandn",      "kandnr",
+                                      "knot", "kor",        "kxnor",
+                                      "kxor", "kmerge2l1h", "kmerge2l1l"};
+    if (d.kind == KREG && s.kind == KREG && t.kind == NONE) {
+      for (size_t i = 0; i < sizeof knc / sizeof *knc; ++i) {
+        if (!strcmp(op, knc[i])) {
+          return x86_simd(o, 1, 0, 0x41 + i, 0, 128, 0, d, s);
+        }
+      }
+      if (!strcmp(op, "kortest")) {
+        return x86_simd(o, 1, 0, 0x98, 0, 128, 0, d, s);
+      }
+    }
+    if (!strcmp(op, "kmov") && d.kind != MEM && s.kind != MEM) {
+      op = "kmovw";
+    }
+    if (!strcmp(op, "kconcath") || !strcmp(op, "kconcatl")) {
+      return d.kind == REG && d.width == 64 && s.kind == KREG && t.kind == KREG &&
+             x86_simd(o, 1, 0, op[7] == 'h' ? 0x95 : 0x97, 0, 128, s.reg, d, t);
+    }
+    if (!strcmp(op, "kextract")) {
+      return d.kind == KREG && s.kind == REG && s.width == 64 &&
+             x86_simd(o, 1, 0x66, 0x3a3e, 0, 128, 0, d, s) && x86_immediate(o, t, 1, 8);
+    }
+  }
   size_t n = strlen(op);
   if (n < 4) {
     return 0;
