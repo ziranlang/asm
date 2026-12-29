@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "name": "ziran/asm",
+  "license": "BSD-3-Clause",
+  "description": "Assemble GNU x86-64 instructions, directives and macros into relocatable ELF64 objects.",
+  "dependencies": {
+    "ziran/bytes": "c4f58ca2c8ae17dc8f2f0b802d8868a25685c79c",
+    "ziran/elf": "7015fb3f28cd174e68f7a4d45976a3304c1c05bb"
+  },
+  "entries": {
+    "asm": {"source": "asm.c", "kind": "library"}
+  },
+  "hosts": {"include": ["ziran_asm.h", "ziran_asm.c", "encoding.h", "encoding.inc", "expand.inc"]},
+  "assets": ["LICENSE"]
+}

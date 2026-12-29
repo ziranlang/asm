@@ -1,0 +1,41 @@
+# GNU x86-64 assembly
+
+Use `assemble(source)` from `ziran/asm/asm.c` to turn preprocessed text into an
+array of bytes containing an ELF64 relocatable object. Invalid source throws.
+For example, `answer: mov $42, %eax` followed by `ret` emits `b8 2a 00 00 00 c3`
+in `.text`. Add `.globl answer` to call it from another translation unit.
+
+Native C99 callers include `ziran_asm.h` and compile `ziran_asm.c` together with
+`../elf/ziran_elf.c` and `-lm`. `ziran_asm_x86_64` accepts a pointer and byte
+length, writes a malloc-owned object and size, and returns one. Free the object
+with `free`. Failure clears the outputs and supplies a bounded diagnostic. A
+compiler driver can preprocess `.S` with `ziran/cpp` first. An in-memory code
+generator can pass text directly. The assembler performs no file or process I/O.
+
+## Scope
+
+The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
+order and bracketed addresses. `.att_syntax` switches back. Supported operations
+include scalar arithmetic, shifts, control flow, string instructions and a subset
+of SSE. Local branches use rel32, including forward and backward numeric labels.
+Cross-section and external references use explicit ELF RELA addends. Directives
+cover macros, repetition, conditionals, integer and floating-point data, strings,
+section stacks, alignment, COMDAT groups, symbol metadata and x86-64 call frame
+information. The implementation caps expansion and emitted section data at
+64 MiB each. It does not implement all GNU as syntax, other architectures,
+Windows SEH, or Rust `global_asm!` argument substitution. Supply the caller's
+syntax directive and resolved template constants before assembling.
+
+Run `tests/run.sh` in an x86-64 Linux SDK checkout. It exercises instruction bytes,
+macro expansion, errors, relocations and unwind records, then links and runs a
+function that reads data, branches locally and calls a C function.
+
+## Reuse decision
+
+Ziran's SDK catalog and native compiler had no GNU source assembler. GNU
+[binutils 2.44](https://sourceware.org/binutils/docs/as/) (GPL-3.0-or-later)
+provides the reference syntax and object behavior. [TinyCC's x86 assembler](https://github.com/TinyCC/tinycc/tree/mob)
+(mob branch, LGPL-2.1-or-later) depends on the compiler's tokens and global
+state. This independent implementation uses per-call C99 storage and shares
+Ziran's `bytes/ieee754.h` and `elf/ziran_elf.h`. It imports no external assembler
+code and requires no assembler executable.

@@ -524,7 +524,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   return 0;
 }
 
-int encode_x86(const char *op, Operand dst, Operand src, Operand third,
+static int encode_x86(const char *op, Operand dst, Operand src, Operand third,
                unsigned char bytes[16], int *disp, int *imm) {
   X86Output o = {bytes, 0, -1, -1};
   *disp = *imm = -1;

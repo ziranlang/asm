@@ -1164,8 +1164,9 @@ static int as_statement(Assembler *a, char *line) {
   return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
 }
 
-int ziran_asm_x86_64(const char *source, size_t length, unsigned char **object,
-                     size_t *size, char *error, size_t capacity) {
+ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
+                                   unsigned char **object, size_t *size, char *error,
+                                   size_t capacity) {
   if (object) {
     *object = NULL;
   }
