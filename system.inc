@@ -9,6 +9,18 @@ static int system_sized(const char *op, const char *name, int bits) {
   return !strncmp(op, name, n) && (!op[n] || (op[n] == suffix && !op[n + 1]));
 }
 
+/* An explicit operand-size selector distinguishes encodings whose memory
+ * operand has the same width and spelling in every form. */
+static int system_operand_size(const char *op, const char *name) {
+  size_t n = strlen(name);
+  if (strncmp(op, name, n)) return 0;
+  const char *suffix = op + n;
+  if (!strcmp(suffix, ".o16")) return 16;
+  if (!strcmp(suffix, ".o32")) return 32;
+  if (!strcmp(suffix, ".o64")) return 64;
+  return 0;
+}
+
 static int system_address(X86Output *o, Operand a) {
   if (a.kind != REG || (a.width != 32 && a.width != (o->mode == 64 ? 64 : 16))) {
     return 0;
@@ -84,6 +96,7 @@ static int x86_system(X86Output *o, const char *op, Operand d, Operand s) {
                  {"xresldtrk", 0xf20f01e9, ANY},
                  {"tlbsync", 0x0f01ff, ANY},
                  {"vmgexit", 0xf30f01d9, ANY},
+                 {"vmgexit.f2", 0xf20f01d9, ANY},
                  {"tdcall", 0x660f01cc, ANY},
                  {"seamret", 0x660f01cd, LONG},
                  {"seamops", 0x660f01ce, LONG},
@@ -106,6 +119,7 @@ static int x86_system(X86Output *o, const char *op, Operand d, Operand s) {
                  {"loadall386", 0x0f07, LEGACY},
                  {"cl1invmb", 0x0f0a, LEGACY},
                  {"smint", 0x0f38, LEGACY},
+                 {"smint.0f7e", 0x0f7e, LEGACY},
                  {"dmint", 0x0f39, LEGACY},
                  {"rdm", 0x0f3a, LEGACY},
                  {"bb0_reset", 0x0f3a, LEGACY},
@@ -188,20 +202,32 @@ static int x86_system(X86Output *o, const char *op, Operand d, Operand s) {
                {"lkgs", 0x0f00, 6, 0, 0xf2}};
 
     for (size_t i = 0; i < sizeof sel / sizeof *sel; i++) {
+      int size = system_operand_size(op, sel[i].name);
       int result = sel[i].store && d.kind == REG ? w : 0;
       int bits = result ? result : 16;
-      if (!system_sized(op, sel[i].name, bits)) {
+      if (!size && !system_sized(op, sel[i].name, bits)) {
         continue;
       }
-      if ((sel[i].prefix && !wide) || bits == 8 || !x86_rm(d, bits)) {
+      if ((sel[i].prefix && !wide) || (size == 64 && !wide) ||
+          !x86_rm(d, d.kind == REG && size ? size : bits) || bits == 8) {
         return 0;
       }
-      return x86_modrm(o, sel[i].prefix, result, sel[i].code,
+      /* iced places the size override before LKGS's mandatory F2. */
+      if (sel[i].prefix && size == 16) {
+        o->bytes[o->n++] = 0x66;
+        size = 0;
+      }
+      return x86_modrm(o, sel[i].prefix, size ? size : result, sel[i].code,
                        (Operand){.reg = sel[i].digit}, d);
     }
     if (d.kind == MEM) {
       static const char *const tables[] = {"sgdt", "sidt", "lgdt", "lidt"};
       for (int i = 0; i < 4; i++) {
+        int size = system_operand_size(op, tables[i]);
+        if (size) {
+          return !wide && size != 64 && x86_mem(d, 48) &&
+                 x86_group(o, size, 0x0f01, i, d);
+        }
         int bits = wide                              ? 64
                    : strlen(op) == 5 && op[4] == 'w' ? 16
                    : strlen(op) == 5 && op[4] == 'l' ? 32
@@ -272,9 +298,12 @@ static int x86_system(X86Output *o, const char *op, Operand d, Operand s) {
       return w == native && (*op == 'r' || wide) &&
              x86_modrm(o, 0xf3, 0, 0x0fc7, (Operand){.reg = *op == 'r' ? 7 : 6}, d);
     }
-    if (!strcmp(op, "tpause") || !strcmp(op, "umwait")) {
-      return w == 32 &&
-             x86_modrm(o, *op == 't' ? 0x66 : 0xf2, 0, 0x0fae, (Operand){.reg = 6}, d);
+    int w1 = !strcmp(op, "tpause.w1") || !strcmp(op, "umwait.w1");
+    if (w1 || !strcmp(op, "tpause") || !strcmp(op, "umwait")) {
+      /* The decoder prints r32 even for the REX.W form. */
+      return (w1 ? wide : w == 32) &&
+             x86_modrm(o, *op == 't' ? 0x66 : 0xf2, w1 ? 64 : 0, 0x0fae,
+                       (Operand){.reg = 6}, d);
     }
     if (!strcmp(op, w == 64 ? "rdsspq" : "rdsspd")) {
       return x86_modrm(o, 0xf3, w == 64 ? 64 : 0, 0x0f1e, (Operand){.reg = 1}, d);
@@ -299,6 +328,13 @@ static int x86_system(X86Output *o, const char *op, Operand d, Operand s) {
            x86_modrm(o, 0, 0, read ? 0x0f78 : 0x0f79, reg, rm);
   }
   if (s.kind == REG) {
+    int size = system_operand_size(op, "arpl");
+    if (!wide && size && size != 64) {
+      /* Both register names may be printed as word registers by iced. */
+      return (s.width == 16 || s.width == size) &&
+             (x86_mem(d, 16) || (d.kind == REG && d.width == s.width)) &&
+             x86_modrm(o, 0, size, 0x63, s, d);
+    }
     if (!wide && system_sized(op, "arpl", 16)) {
       return s.width == 16 && x86_rm(d, 16) && x86_modrm(o, 0, 0, 0x63, s, d);
     }
