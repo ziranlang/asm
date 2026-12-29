@@ -369,11 +369,13 @@ static int as_register(const char *s, Operand *v) {
       return 1;
     }
   }
-  int xmm = !strncmp(s, "xmm", 3);
+  int mm = !strncmp(s, "mm", 2);
+  int ymm = !strncmp(s, "ymm", 3);
+  int xmm = !strncmp(s, "xmm", 3) || ymm || mm;
   if (!xmm && *s != 'r') {
     return 0;
   }
-  s += xmm ? 3 : 1;
+  s += mm ? 2 : xmm ? 3 : 1;
   if (!isdigit((unsigned char)*s)) {
     return 0;
   }
@@ -384,7 +386,7 @@ static int as_register(const char *s, Operand *v) {
   if (id >= 16 || (xmm && *s) || (!xmm && id < 8)) {
     return 0;
   }
-  int width = xmm ? 128 : 64;
+  int width = ymm ? 256 : xmm && !mm ? 128 : 64;
   if (*s) {
     if (s[1]) {
       return 0;
@@ -394,7 +396,7 @@ static int as_register(const char *s, Operand *v) {
       return 0;
     }
   }
-  v->kind = xmm ? XMM : REG;
+  v->kind = mm ? MM : xmm ? XMM : REG;
   v->width = width;
   v->reg = id;
   return 1;
@@ -449,7 +451,12 @@ static int as_att_mem(Assembler *a, char *s, Operand *v) {
 }
 
 static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
+  int64_t constant;
   char *star = strchr(s, '*');
+  if (star && asm_eval(s, &constant)) {
+    v->value = (int64_t)((uint64_t)v->value + (uint64_t)sign * (uint64_t)constant);
+    return 1;
+  }
   if (star) {
     *star = 0;
     char *left = as_strip(s), *right = as_strip(star + 1);
@@ -465,7 +472,7 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
       v->index = index;
       return 1;
     }
-    *star = '*';
+    return 0;
   }
   int reg = as_address_reg(s);
   if (reg >= 0) {
@@ -501,9 +508,10 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
 }
 
 static int as_intel_mem(Assembler *a, char *s, Operand *v) {
-  static const char *const sizes[] = {"byte", "word", "dword", "qword", "xmmword"};
+  static const char *const sizes[] = {"byte",  "word",    "dword",
+                                      "qword", "xmmword", "ymmword"};
   v->kind = MEM;
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 6; ++i) {
     size_t n = strlen(sizes[i]);
     if (!strncmp(s, sizes[i], n) && isspace((unsigned char)s[n])) {
       s = as_strip(s + n);
@@ -598,16 +606,45 @@ static int as_suffix(char c) {
  * keeps e.g. cmovb, movq with XMM registers, and SSE lane suffixes intact. */
 static int as_mnemonic(char *op, Operand *v) {
   static const char *const scalar[] = {
-      "adc", "add", "and", "bsf",  "bsr",  "bswap", "bt",   "btr", "bts", "call",
-      "cmp", "dec", "div", "idiv", "imul", "inc",   "jmp",  "lea", "mov", "movabs",
-      "mul", "neg", "not", "or",   "pop",  "push",  "ret",  "rol", "ror", "sal",
-      "sar", "sbb", "shl", "shr",  "sub",  "test",  "xchg", "xor"};
+      "adc",     "add",  "and",    "bsf",    "bsr",    "bswap",  "bt",    "btr",
+      "bts",     "call", "cmp",    "dec",    "div",    "idiv",   "imul",  "inc",
+      "jmp",     "lea",  "mov",    "movabs", "mul",    "neg",    "not",   "or",
+      "pop",     "push", "ret",    "rol",    "ror",    "sal",    "sar",   "sbb",
+      "shl",     "shr",  "sub",    "test",   "xchg",   "xor",    "btc",   "xadd",
+      "cmpxchg", "rcl",  "rcr",    "shld",   "shrd",   "lzcnt",  "tzcnt", "popcnt",
+      "adcx",    "adox", "nop",    "movnti", "rdrand", "rdseed", "leave", "andn",
+      "bextr",   "blsi", "blsmsk", "blsr",   "bzhi",   "mulx",   "pdep",  "pext",
+      "rorx",    "sarx", "shlx",   "shrx"};
   size_t n = strlen(op);
   if (!n) {
     return 0;
   }
   int w = as_suffix(op[n - 1]);
-  if (!w || v[0].kind == XMM || v[1].kind == XMM) {
+  if ((op[n - 1] == 'x' || op[n - 1] == 'y') && *op == 'v') {
+    char size = op[n - 1];
+    op[n - 1] = 0;
+    if (!strcmp(op, "vcvtpd2ps") || !strcmp(op, "vcvtpd2dq") ||
+        !strcmp(op, "vcvttpd2dq")) {
+      int bits = size == 'x' ? 128 : 256;
+      if (v[1].kind == MEM) {
+        v[1].width = bits;
+      }
+      return v[1].width == bits;
+    }
+    op[n - 1] = size;
+  }
+  const char *cv = op + (*op == 'v');
+  if ((w == 32 || w == 64) &&
+      (!strncmp(cv, "cvtsi2sd", 8) || !strncmp(cv, "cvtsi2ss", 8)) && strlen(cv) == 9) {
+    Operand *src = &v[1 + (*op == 'v')];
+    if (src->kind == MEM) {
+      src->width = w;
+    }
+    op[n - 1] = 0;
+    return src->width == w;
+  }
+  if (!w || v[0].kind == XMM || v[1].kind == XMM || v[0].kind == MM ||
+      v[1].kind == MM) {
     return 1;
   }
   if (n == 6 && (!strncmp(op, "movz", 4) || !strncmp(op, "movs", 4))) {
@@ -623,18 +660,35 @@ static int as_mnemonic(char *op, Operand *v) {
     }
     if (!strcmp(op, "movslq")) {
       strcpy(op, "movsxd");
-    } else if (op[3] == 'z') {
-      strcpy(op, "movzx");
     } else {
-      return 0;
+      strcpy(op, op[3] == 'z' ? "movzx" : "movsx");
     }
     return 1;
+  }
+  if (n > 4 && !strncmp(op, "set", 3) && w == 8 && x86_condition(op + 3) < 0) {
+    op[n - 1] = 0;
+    return x86_condition(op + 3) >= 0;
+  }
+  if (n > 5 && !strncmp(op, "cmov", 4) && x86_condition(op + 4) < 0) {
+    op[n - 1] = 0;
+    return w >= 16 && v[0].width == w && x86_condition(op + 4) >= 0;
   }
   for (size_t i = 0; i < sizeof scalar / sizeof *scalar; ++i) {
     if (strlen(scalar[i]) != n - 1 || strncmp(op, scalar[i], n - 1)) {
       continue;
     }
     op[n - 1] = 0;
+    if ((!strcmp(op, "leave") || !strcmp(op, "ret") || !strcmp(op, "call") ||
+         !strcmp(op, "jmp")) &&
+        w != 64) {
+      return 0;
+    }
+    if (!strcmp(op, "push") && v[0].kind == IMM) {
+      if (w != 16 && w != 64) {
+        return 0;
+      }
+      v[0].width = w;
+    }
     if (v[0].kind == REG && v[0].width != w) {
       return 0;
     }
@@ -649,13 +703,13 @@ static int as_mnemonic(char *op, Operand *v) {
 }
 
 static int as_instruction(Assembler *a, char *op, char *args) {
-  char *parts[3];
-  Operand v[3];
-  for (int i = 0; i < 3; ++i) {
+  char *parts[4];
+  Operand v[4];
+  for (int i = 0; i < 4; ++i) {
     v[i] = as_empty();
   }
   char stringop[32];
-  if (!strcmp(op, "rep") || !strcmp(op, "repe")) {
+  if (!strcmp(op, "rep") || !strcmp(op, "repe") || !strcmp(op, "repne")) {
     if (strlen(args) > 16) {
       return 0;
     }
@@ -663,7 +717,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     op = stringop;
     *args = 0;
   }
-  int n = as_fields(args, parts, 3);
+  int n = as_fields(args, parts, 4);
   int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq");
   if (n < 0) {
     return as_fail(a, "invalid operand list");
@@ -681,7 +735,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   }
   unsigned char bytes[16];
   int disp = -1, imm = -1;
-  int len = encode_x86(op, v[0], v[1], v[2], bytes, &disp, &imm);
+  int len = encode_x86(op, v[0], v[1], v[2], v[3], bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
   }

@@ -1,0 +1,549 @@
+/* Legacy SIMD and VEX share the opcode maps and ModR/M addressing. The
+ * instruction table stores 0F xx as xx and 0F 38/3A xx as 38xx/3Axx. */
+static int x86_simd(X86Output *o, int vex, int prefix, unsigned code, int w, int length,
+                    int v, Operand reg, Operand rm) {
+  if (!vex) {
+    return x86_modrm(o, prefix, w ? 64 : 0, (code > 255 ? 0x0f0000 : 0x0f00) | code,
+                     reg, rm);
+  }
+  int map = code < 256 ? 1 : code >> 8 == 0x38 ? 2 : 3;
+  int pp = prefix == 0x66 ? 1 : prefix == 0xf3 ? 2 : prefix == 0xf2 ? 3 : 0;
+  int base = rm.kind == MEM ? rm.base : rm.reg;
+  int r = reg.reg < 8, b = base < 8 || base == 16, x = rm.kind != MEM || rm.index < 8;
+  int control = ((15 - v) << 3) | ((length == 256) << 2) | pp;
+  if (map == 1 && !w && x && b) {
+    o->bytes[o->n++] = 0xc5;
+    o->bytes[o->n++] = (r << 7) | control;
+  } else {
+    o->bytes[o->n++] = 0xc4;
+    o->bytes[o->n++] = (r << 7) | (x << 6) | (b << 5) | map;
+    o->bytes[o->n++] = (w << 7) | control;
+  }
+  o->bytes[o->n++] = (unsigned char)code;
+  return x86_address(o, reg, rm);
+}
+
+enum {
+  V_SRC = 1, /* VEX.vvvv supplies an extra source register. */
+  V_IMM = 2,
+  V_MM = 4, /* Also defined on MMX without the 66 prefix. */
+  V_128 = 8,
+  V_MEM = 16,
+  V_REG = 32,
+  V_WIDEN = 64,   /* Source is XMM or a fraction of the destination width. */
+  V_NARROW = 128, /* Destination is XMM. Source determines VEX.L. */
+  V_ONLY = 256,
+  V_W = 512,
+  V_XMM_SRC = 2048,
+  V_256 = 1024
+};
+
+typedef struct {
+  const char *name;
+  unsigned prefix, code, flags, bits;
+} X86VectorForm;
+
+/* A zero memory size follows the vector width. */
+#define PACKED(op, code) {#op, 0x66, code, V_SRC | V_MM, 0}
+#define INTEGER(op, code) {#op, 0x66, code, V_SRC, 0}
+#define FLOATS(op, code) {#op "ps", 0, code, V_SRC, 0}, {#op "pd", 0x66, code, V_SRC, 0}
+#define SCALARS(op, code)                                                              \
+  {#op "ss", 0xf3, code, V_SRC | V_128, 32}, {#op "sd", 0xf2, code, V_SRC | V_128, 64}
+#define ARITH(op, code) FLOATS(op, code), SCALARS(op, code)
+#define WIDEN(op, code, bits) {#op, 0x66, code, V_WIDEN, bits}
+#define PERMUTE(op, code) {#op, 0x66, code, V_SRC | V_IMM, 0}
+static const X86VectorForm x86_forms[] = {
+    FLOATS(unpckl, 0x14),
+    FLOATS(unpckh, 0x15),
+    FLOATS(and, 0x54),
+    FLOATS(andn, 0x55),
+    FLOATS(or, 0x56),
+    FLOATS(xor, 0x57),
+    ARITH(add, 0x58),
+    ARITH(mul, 0x59),
+    ARITH(sub, 0x5c),
+    ARITH(min, 0x5d),
+    ARITH(div, 0x5e),
+    ARITH(max, 0x5f),
+    {"sqrtps", 0, 0x51, 0, 0},
+    {"sqrtpd", 0x66, 0x51, 0, 0},
+    SCALARS(sqrt, 0x51),
+    {"rsqrtps", 0, 0x52, 0, 0},
+    {"rsqrtss", 0xf3, 0x52, V_SRC | V_128, 32},
+    {"rcpps", 0, 0x53, 0, 0},
+    {"rcpss", 0xf3, 0x53, V_SRC | V_128, 32},
+    {"ucomiss", 0, 0x2e, V_128, 32},
+    {"ucomisd", 0x66, 0x2e, V_128, 64},
+    {"comiss", 0, 0x2f, V_128, 32},
+    {"comisd", 0x66, 0x2f, V_128, 64},
+    {"cmpps", 0, 0xc2, V_SRC | V_IMM, 0},
+    PERMUTE(cmppd, 0xc2),
+    {"cmpss", 0xf3, 0xc2, V_SRC | V_128 | V_IMM, 32},
+    {"cmpsd", 0xf2, 0xc2, V_SRC | V_128 | V_IMM, 64},
+    {"shufps", 0, 0xc6, V_SRC | V_IMM, 0},
+    PERMUTE(shufpd, 0xc6),
+    {"movhlps", 0, 0x12, V_SRC | V_REG | V_128, 0},
+    {"movlhps", 0, 0x16, V_SRC | V_REG | V_128, 0},
+    {"movsldup", 0xf3, 0x12, 0, 0},
+    {"movshdup", 0xf3, 0x16, 0, 0},
+    {"lddqu", 0xf2, 0xf0, V_MEM, 0},
+    {"movntdqa", 0x66, 0x382a, V_MEM, 0},
+    {"cvtps2pd", 0, 0x5a, V_WIDEN, 64},
+    {"cvtpd2ps", 0x66, 0x5a, V_NARROW, 0},
+    {"cvtss2sd", 0xf3, 0x5a, V_SRC | V_128, 32},
+    {"cvtsd2ss", 0xf2, 0x5a, V_SRC | V_128, 64},
+    {"cvtdq2ps", 0, 0x5b, 0, 0},
+    {"cvtps2dq", 0x66, 0x5b, 0, 0},
+    {"cvttps2dq", 0xf3, 0x5b, 0, 0},
+    {"cvtdq2pd", 0xf3, 0xe6, V_WIDEN, 64},
+    {"cvttpd2dq", 0x66, 0xe6, V_NARROW, 0},
+    {"cvtpd2dq", 0xf2, 0xe6, V_NARROW, 0},
+    {"haddps", 0xf2, 0x7c, V_SRC, 0},
+    INTEGER(haddpd, 0x7c),
+    {"hsubps", 0xf2, 0x7d, V_SRC, 0},
+    INTEGER(hsubpd, 0x7d),
+    {"addsubps", 0xf2, 0xd0, V_SRC, 0},
+    INTEGER(addsubpd, 0xd0),
+    PACKED(punpcklbw, 0x60),
+    PACKED(punpcklwd, 0x61),
+    PACKED(punpckldq, 0x62),
+    PACKED(packsswb, 0x63),
+    PACKED(pcmpgtb, 0x64),
+    PACKED(pcmpgtw, 0x65),
+    PACKED(pcmpgtd, 0x66),
+    PACKED(packuswb, 0x67),
+    PACKED(punpckhbw, 0x68),
+    PACKED(punpckhwd, 0x69),
+    PACKED(punpckhdq, 0x6a),
+    PACKED(packssdw, 0x6b),
+    INTEGER(punpcklqdq, 0x6c),
+    INTEGER(punpckhqdq, 0x6d),
+    {"pshufd", 0x66, 0x70, V_IMM, 0},
+    {"pshufhw", 0xf3, 0x70, V_IMM, 0},
+    {"pshuflw", 0xf2, 0x70, V_IMM, 0},
+    PACKED(pcmpeqb, 0x74),
+    PACKED(pcmpeqw, 0x75),
+    PACKED(pcmpeqd, 0x76),
+    PACKED(paddq, 0xd4),
+    PACKED(pmullw, 0xd5),
+    PACKED(psubusb, 0xd8),
+    PACKED(psubusw, 0xd9),
+    PACKED(pminub, 0xda),
+    PACKED(pand, 0xdb),
+    PACKED(paddusb, 0xdc),
+    PACKED(paddusw, 0xdd),
+    PACKED(pmaxub, 0xde),
+    PACKED(pandn, 0xdf),
+    PACKED(pavgb, 0xe0),
+    PACKED(pavgw, 0xe3),
+    PACKED(pmulhuw, 0xe4),
+    PACKED(pmulhw, 0xe5),
+    PACKED(psubsb, 0xe8),
+    PACKED(psubsw, 0xe9),
+    PACKED(pminsw, 0xea),
+    PACKED(por, 0xeb),
+    PACKED(paddsb, 0xec),
+    PACKED(paddsw, 0xed),
+    PACKED(pmaxsw, 0xee),
+    PACKED(pxor, 0xef),
+    PACKED(pmuludq, 0xf4),
+    PACKED(pmaddwd, 0xf5),
+    PACKED(psadbw, 0xf6),
+    PACKED(psubb, 0xf8),
+    PACKED(psubw, 0xf9),
+    PACKED(psubd, 0xfa),
+    PACKED(psubq, 0xfb),
+    PACKED(paddb, 0xfc),
+    PACKED(paddw, 0xfd),
+    PACKED(paddd, 0xfe),
+    PACKED(pshufb, 0x3800),
+    PACKED(phaddw, 0x3801),
+    PACKED(phaddd, 0x3802),
+    PACKED(phaddsw, 0x3803),
+    PACKED(pmaddubsw, 0x3804),
+    PACKED(phsubw, 0x3805),
+    PACKED(phsubd, 0x3806),
+    PACKED(phsubsw, 0x3807),
+    PACKED(psignb, 0x3808),
+    PACKED(psignw, 0x3809),
+    PACKED(psignd, 0x380a),
+    PACKED(pmulhrsw, 0x380b),
+    {"ptest", 0x66, 0x3817, 0, 0},
+    {"pabsb", 0x66, 0x381c, V_MM, 0},
+    {"pabsw", 0x66, 0x381d, V_MM, 0},
+    {"pabsd", 0x66, 0x381e, V_MM, 0},
+    WIDEN(pmovsxbw, 0x3820, 64),
+    WIDEN(pmovsxbd, 0x3821, 32),
+    WIDEN(pmovsxbq, 0x3822, 16),
+    WIDEN(pmovsxwd, 0x3823, 64),
+    WIDEN(pmovsxwq, 0x3824, 32),
+    WIDEN(pmovsxdq, 0x3825, 64),
+    INTEGER(pmuldq, 0x3828),
+    INTEGER(pcmpeqq, 0x3829),
+    INTEGER(packusdw, 0x382b),
+    WIDEN(pmovzxbw, 0x3830, 64),
+    WIDEN(pmovzxbd, 0x3831, 32),
+    WIDEN(pmovzxbq, 0x3832, 16),
+    WIDEN(pmovzxwd, 0x3833, 64),
+    WIDEN(pmovzxwq, 0x3834, 32),
+    WIDEN(pmovzxdq, 0x3835, 64),
+    INTEGER(pcmpgtq, 0x3837),
+    INTEGER(pminsb, 0x3838),
+    INTEGER(pminsd, 0x3839),
+    INTEGER(pminuw, 0x383a),
+    INTEGER(pminud, 0x383b),
+    INTEGER(pmaxsb, 0x383c),
+    INTEGER(pmaxsd, 0x383d),
+    INTEGER(pmaxuw, 0x383e),
+    INTEGER(pmaxud, 0x383f),
+    INTEGER(pmulld, 0x3840),
+    {"phminposuw", 0x66, 0x3841, V_128, 0},
+    {"roundps", 0x66, 0x3a08, V_IMM, 0},
+    {"roundpd", 0x66, 0x3a09, V_IMM, 0},
+    {"roundss", 0x66, 0x3a0a, V_SRC | V_IMM | V_128, 32},
+    {"roundsd", 0x66, 0x3a0b, V_SRC | V_IMM | V_128, 64},
+    PERMUTE(blendps, 0x3a0c),
+    PERMUTE(blendpd, 0x3a0d),
+    PERMUTE(pblendw, 0x3a0e),
+    {"palignr", 0x66, 0x3a0f, V_SRC | V_IMM | V_MM, 0},
+    PERMUTE(dpps, 0x3a40),
+    {"dppd", 0x66, 0x3a41, V_SRC | V_IMM | V_128, 0},
+    PERMUTE(mpsadbw, 0x3a42),
+    {"cvtph2ps", 0x66, 0x3813, V_ONLY | V_WIDEN, 64},
+    {"broadcastss", 0x66, 0x3818, V_ONLY | V_XMM_SRC, 32},
+    {"broadcastsd", 0x66, 0x3819, V_ONLY | V_256 | V_XMM_SRC, 64},
+    {"broadcastf128", 0x66, 0x381a, V_ONLY | V_256 | V_MEM, 128},
+    {"broadcasti128", 0x66, 0x385a, V_ONLY | V_256 | V_MEM, 128},
+    {"pbroadcastb", 0x66, 0x3878, V_ONLY | V_XMM_SRC, 8},
+    {"pbroadcastw", 0x66, 0x3879, V_ONLY | V_XMM_SRC, 16},
+    {"pbroadcastd", 0x66, 0x3858, V_ONLY | V_XMM_SRC, 32},
+    {"pbroadcastq", 0x66, 0x3859, V_ONLY | V_XMM_SRC, 64},
+    {"insertf128", 0x66, 0x3a18, V_ONLY | V_256 | V_XMM_SRC | V_SRC | V_IMM, 128},
+    {"inserti128", 0x66, 0x3a38, V_ONLY | V_256 | V_XMM_SRC | V_SRC | V_IMM, 128},
+    {"insertps", 0x66, 0x3a21, V_128 | V_SRC | V_IMM, 32},
+    {"testps", 0x66, 0x380e, V_ONLY, 0},
+    {"testpd", 0x66, 0x380f, V_ONLY, 0},
+    {"permilps", 0x66, 0x380c, V_ONLY | V_SRC, 0},
+    {"permilpd", 0x66, 0x380d, V_ONLY | V_SRC, 0},
+    {"permd", 0x66, 0x3836, V_ONLY | V_SRC | V_256, 0},
+    {"permps", 0x66, 0x3816, V_ONLY | V_SRC | V_256, 0},
+    {"permpd", 0x66, 0x3a01, V_ONLY | V_W | V_IMM | V_256, 0},
+    {"permq", 0x66, 0x3a00, V_ONLY | V_W | V_IMM | V_256, 0},
+    {"perm2f128", 0x66, 0x3a06, V_ONLY | V_SRC | V_IMM | V_256, 0},
+    {"perm2i128", 0x66, 0x3a46, V_ONLY | V_SRC | V_IMM | V_256, 0},
+    {"pblendd", 0x66, 0x3a02, V_ONLY | V_SRC | V_IMM, 0},
+    {"psrlvd", 0x66, 0x3845, V_ONLY | V_SRC, 0},
+    {"psrlvq", 0x66, 0x3845, V_ONLY | V_SRC | V_W, 0},
+    {"psravd", 0x66, 0x3846, V_ONLY | V_SRC, 0},
+    {"psllvd", 0x66, 0x3847, V_ONLY | V_SRC, 0},
+    {"psllvq", 0x66, 0x3847, V_ONLY | V_SRC | V_W, 0}};
+#undef PACKED
+#undef INTEGER
+#undef FLOATS
+#undef SCALARS
+#undef ARITH
+#undef WIDEN
+#undef PERMUTE
+
+static int x86_vec(Operand a, int width) {
+  return a.kind == (width == 64 ? MM : XMM) && a.width == width;
+}
+
+static int x86_form(X86Output *o, int vex, const X86VectorForm *f, Operand d, Operand s,
+                    Operand t, Operand u) {
+  int flags = f->flags, width = d.width, mm = d.kind == MM;
+  if ((mm && !(flags & V_MM)) || (d.kind != XMM && !mm) || (!vex && (flags & V_ONLY)) ||
+      ((flags & V_128) && width != 128) || ((flags & V_256) && width != 256)) {
+    return 0;
+  }
+  int merge = vex && (flags & V_SRC);
+  Operand rm = merge ? t : s, imm = merge ? u : t;
+  if ((merge && !x86_vec(s, width)) || (!merge && u.kind != NONE) ||
+      imm.kind != ((flags & V_IMM) ? IMM : NONE)) {
+    return 0;
+  }
+  if (flags & V_NARROW) {
+    if (width != 128) {
+      return 0;
+    }
+    if (rm.width == 256) {
+      width = 256;
+    }
+  }
+  int bits = f->bits ? (int)f->bits : width;
+  if (flags & V_WIDEN) {
+    bits *= width / 128;
+  }
+  if (mm && f->code >= 0x60 && f->code <= 0x62) {
+    bits = 32;
+  }
+  int source = (flags & (V_WIDEN | V_XMM_SRC)) ? 128 : width;
+  if (!((!(flags & V_MEM) && x86_vec(rm, source)) ||
+        (!(flags & V_REG) && x86_mem(rm, bits)))) {
+    return 0;
+  }
+  return x86_simd(o, vex, mm ? 0 : f->prefix, f->code, !!(flags & V_W), width,
+                  merge ? s.reg : 0, d, rm) &&
+         (!(flags & V_IMM) || x86_immediate(o, imm, 1, 8));
+}
+
+/* Packed shifts encode the immediate form with an opcode extension. The
+ * variable count is always an MMX/XMM register or a matching memory field. */
+static int x86_packed_shift(X86Output *o, int vex, const char *op, Operand d, Operand s,
+                            Operand t) {
+  static const struct {
+    const char *name;
+    int code, digit, variable;
+  } shifts[] = {{"psrlw", 0x71, 2, 0xd1}, {"psraw", 0x71, 4, 0xe1},
+                {"psllw", 0x71, 6, 0xf1}, {"psrld", 0x72, 2, 0xd2},
+                {"psrad", 0x72, 4, 0xe2}, {"pslld", 0x72, 6, 0xf2},
+                {"psrlq", 0x73, 2, 0xd3}, {"psllq", 0x73, 6, 0xf3},
+                {"psrldq", 0x73, 3, 0},   {"pslldq", 0x73, 7, 0}};
+
+  Operand count = vex ? t : s, src = vex ? s : d;
+  if ((d.kind != MM && d.kind != XMM) || !x86_vec(src, d.width) ||
+      (!vex && t.kind != NONE)) {
+    return 0;
+  }
+  int bits = d.kind == MM ? 64 : 128, prefix = d.kind == MM ? 0 : 0x66;
+  for (size_t i = 0; i < sizeof shifts / sizeof *shifts; i++) {
+    if (strcmp(op, shifts[i].name)) {
+      continue;
+    }
+    if (count.kind == IMM) {
+      return (d.kind != MM || shifts[i].variable) &&
+             x86_simd(o, vex, prefix, shifts[i].code, 0, d.width, vex ? d.reg : 0,
+                      (Operand){.reg = shifts[i].digit}, src) &&
+             x86_immediate(o, count, 1, 8);
+    }
+    return shifts[i].variable && (x86_vec(count, bits) || x86_mem(count, bits)) &&
+           x86_simd(o, vex, prefix, shifts[i].variable, 0, d.width, vex ? s.reg : 0, d,
+                    count);
+  }
+  return 0;
+}
+
+static int x86_vec_move(X86Output *o, int vex, const char *op, Operand d, Operand s,
+                        Operand t) {
+  static const struct {
+    const char *name;
+    int prefix, load, store, bits;
+  } moves[] = {{"movdqa", 0x66, 0x6f, 0x7f, 0},  {"movdqu", 0xf3, 0x6f, 0x7f, 0},
+               {"movapd", 0x66, 0x28, 0x29, 0},  {"movaps", 0, 0x28, 0x29, 0},
+               {"movupd", 0x66, 0x10, 0x11, 0},  {"movups", 0, 0x10, 0x11, 0},
+               {"movsd", 0xf2, 0x10, 0x11, 64},  {"movss", 0xf3, 0x10, 0x11, 32},
+               {"movhps", 0, 0x16, 0x17, 64},    {"movlps", 0, 0x12, 0x13, 64},
+               {"movhpd", 0x66, 0x16, 0x17, 64}, {"movlpd", 0x66, 0x12, 0x13, 64},
+               {"movntps", 0, 0, 0x2b, 0},       {"movntpd", 0x66, 0, 0x2b, 0},
+               {"movntdq", 0x66, 0, 0xe7, 0}};
+
+  for (size_t i = 0; i < sizeof moves / sizeof *moves; i++) {
+    if (strcmp(op, moves[i].name)) {
+      continue;
+    }
+    int store = d.kind == MEM, scalar = moves[i].bits != 0;
+    Operand vec = store ? s : d, rm = store ? d : s;
+    if (vec.kind != XMM || (scalar && vec.width != 128)) {
+      return 0;
+    }
+    int bits = scalar ? moves[i].bits : vec.width, v = 0;
+    int partial = moves[i].load == 0x16 || moves[i].load == 0x12;
+    if (vex && partial && !store && s.kind != XMM) {
+      return 0;
+    }
+    if (vex && scalar && !store && s.kind == XMM) {
+      if (s.width != 128 || !(partial ? x86_mem(t, bits) : x86_vec(t, 128))) {
+        return 0;
+      }
+      v = s.reg;
+      rm = t;
+    } else if (t.kind != NONE ||
+               !(x86_mem(rm, bits) || (!partial && x86_vec(rm, vec.width)))) {
+      return 0;
+    }
+    int code = store ? moves[i].store : moves[i].load;
+    return code && x86_simd(o, vex, moves[i].prefix, code, 0, vec.width, v, vec, rm);
+  }
+  return 0;
+}
+
+/* FMA3 uses the operand ordering to choose the opcode range. */
+static int x86_fma(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+  static const struct {
+    const char *name;
+    int code;
+  } ops[] = {{"fmaddsub", 0x96}, {"fmsubadd", 0x97}, {"fmadd", 0x98},
+             {"fmsub", 0x9a},    {"fnmadd", 0x9c},   {"fnmsub", 0x9e}};
+
+  if (d.kind != XMM || !x86_vec(s, d.width)) {
+    return 0;
+  }
+  for (size_t i = 0; i < sizeof ops / sizeof *ops; i++) {
+    size_t n = strlen(ops[i].name);
+    if (strncmp(op, ops[i].name, n) || strlen(op + n) != 5) {
+      continue;
+    }
+    const char *m = op + n;
+    int order = !strncmp(m, "132", 3)   ? 0
+                : !strncmp(m, "213", 3) ? 16
+                : !strncmp(m, "231", 3) ? 32
+                                        : -1;
+    int scalar = m[3] == 's', wide = m[4] == 'd';
+    if (order < 0 || (!scalar && m[3] != 'p') || (!wide && m[4] != 's') ||
+        (scalar && (d.width != 128 || ops[i].code < 0x98))) {
+      return 0;
+    }
+    int bits = scalar ? (wide ? 64 : 32) : d.width;
+    return (x86_vec(t, d.width) || x86_mem(t, bits)) &&
+           x86_simd(o, 1, 0x66, 0x3800 + ops[i].code + order + scalar, wide, d.width,
+                    s.reg, d, t);
+  }
+  return 0;
+}
+
+static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operand t,
+                      Operand u) {
+  int vex = *op == 'v';
+  if (vex) {
+    op++;
+  }
+  Operand operands[] = {d, s, t, u};
+  for (int i = 0; i < 4; ++i) {
+    if ((vex && operands[i].kind == MM) || (!vex && operands[i].width == 256)) {
+      return 0;
+    }
+  }
+  if (!strcmp(op, "movddup")) {
+    return d.kind == XMM && t.kind == NONE && u.kind == NONE &&
+           (x86_vec(s, d.width) || x86_mem(s, d.width == 128 ? 64 : 256)) &&
+           x86_simd(o, vex, 0xf2, 0x12, 0, d.width, 0, d, s);
+  }
+  for (size_t i = 0; i < sizeof x86_forms / sizeof *x86_forms; ++i) {
+    const X86VectorForm *f = x86_forms + i;
+    if (!strcmp(op, f->name)) {
+      if (vex && (f->code == 0x380c || f->code == 0x380d) && t.kind == IMM) {
+        X86VectorForm alternate = {op, 0x66, 0x3a00 | (f->code & 255), V_IMM, 0};
+        return x86_form(o, vex, &alternate, d, s, t, u);
+      }
+      return x86_form(o, vex, f, d, s, t, u);
+    }
+  }
+  if (u.kind != NONE) {
+    return 0;
+  }
+  if (vex && (!strcmp(op, "extractf128") || !strcmp(op, "extracti128") ||
+              !strcmp(op, "cvtps2ph"))) {
+    int convert = op[0] == 'c';
+    return s.kind == XMM && (convert || s.width == 256) &&
+           (x86_vec(d, 128) || x86_mem(d, convert ? s.width / 2 : 128)) &&
+           x86_simd(o, 1, 0x66,
+                    convert        ? 0x3a1d
+                    : op[7] == 'f' ? 0x3a19
+                                   : 0x3a39,
+                    0, s.width, 0, s, d) &&
+           x86_immediate(o, t, 1, 8);
+  }
+  if (vex && (!strcmp(op, "maskmovps") || !strcmp(op, "maskmovpd") ||
+              !strcmp(op, "pmaskmovd") || !strcmp(op, "pmaskmovq"))) {
+    int store = d.kind == MEM, integer = op[0] == 'p';
+    Operand reg = store ? t : d, rm = store ? d : t;
+    int code = integer ? 0x388c + 2 * store : 0x382c + (op[8] == 'd') + 2 * store;
+    return reg.kind == XMM && x86_vec(s, reg.width) && x86_mem(rm, reg.width) &&
+           x86_simd(o, 1, 0x66, code, op[8] == 'q', reg.width, s.reg, reg, rm);
+  }
+  if (vex && *op == 'f') {
+    return x86_fma(o, op, d, s, t);
+  }
+  if (!strncmp(op, "ps", 2) && strcmp(op, "pshufw")) {
+    return x86_packed_shift(o, vex, op, d, s, t);
+  }
+  if (!strcmp(op, "pshufw")) {
+    return d.kind == MM && (s.kind == MM || x86_mem(s, 64)) &&
+           x86_simd(o, 0, 0, 0x70, 0, 64, 0, d, s) && x86_immediate(o, t, 1, 8);
+  }
+  if (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss")) {
+    Operand rm = vex ? t : s;
+    return x86_vec(d, 128) && (vex ? x86_vec(s, 128) : t.kind == NONE) &&
+           (rm.width == 32 || rm.width == 64) && x86_rm(rm, rm.width) &&
+           x86_simd(o, vex, op[7] == 'd' ? 0xf2 : 0xf3, 0x2a, rm.width == 64, 128,
+                    vex ? s.reg : 0, d, rm);
+  }
+  if (!strcmp(op, "movd") || !strcmp(op, "movq")) {
+    int w = op[3] == 'q' ? 64 : 32;
+    if (t.kind != NONE || d.width == 256 || s.width == 256) {
+      return 0;
+    }
+    if (w == 64) {
+      if (d.kind == MM && (s.kind == MM || x86_mem(s, 64))) {
+        return x86_simd(o, 0, 0, 0x6f, 0, 64, 0, d, s);
+      }
+      if (s.kind == MM && x86_mem(d, 64)) {
+        return x86_simd(o, 0, 0, 0x7f, 0, 64, 0, s, d);
+      }
+      if (d.kind == XMM && (s.kind == XMM || x86_mem(s, 64))) {
+        return x86_simd(o, vex, 0xf3, 0x7e, 0, 128, 0, d, s);
+      }
+      if (s.kind == XMM && x86_mem(d, 64)) {
+        return x86_simd(o, vex, 0x66, 0xd6, 0, 128, 0, s, d);
+      }
+    }
+    int store = s.kind == XMM || s.kind == MM;
+    Operand reg = store ? s : d, rm = store ? d : s;
+    return (reg.kind == MM || reg.kind == XMM) && x86_rm(rm, w) &&
+           x86_simd(o, vex, reg.kind == MM ? 0 : 0x66, store ? 0x7e : 0x6e, w == 64,
+                    128, 0, reg, rm);
+  }
+  if (!strcmp(op, "movmskps") || !strcmp(op, "movmskpd") || !strcmp(op, "pmovmskb")) {
+    int packed = op[0] == 'p';
+    return t.kind == NONE && d.kind == REG && d.width >= 32 &&
+           (s.kind == XMM || (packed && s.kind == MM)) &&
+           x86_simd(o, vex, (packed ? s.kind == XMM : op[7] == 'd') ? 0x66 : 0,
+                    packed ? 0xd7 : 0x50, 0, s.width, 0, d, s);
+  }
+  if (!strcmp(op, "cvtss2si") || !strcmp(op, "cvtsd2si") || !strcmp(op, "cvttss2si") ||
+      !strcmp(op, "cvttsd2si")) {
+    int trunc = op[3] == 't', wide = op[4 + trunc] == 'd';
+    return t.kind == NONE && d.kind == REG && d.width >= 32 &&
+           (x86_vec(s, 128) || x86_mem(s, wide ? 64 : 32)) &&
+           x86_simd(o, vex, wide ? 0xf2 : 0xf3, trunc ? 0x2c : 0x2d, d.width == 64, 128,
+                    0, d, s);
+  }
+  return x86_vec_move(o, vex, op, d, s, t);
+}
+
+/* BMI reuses VEX with L=0 and W selecting the general-purpose register size. */
+static int x86_bmi(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+  int w = d.width;
+  if (d.kind != REG || w < 32) {
+    return 0;
+  }
+
+  static const struct {
+    const char *name;
+    int prefix, code, swap;
+  } forms[] = {
+      {"andn", 0, 0x38f2, 0},    {"bzhi", 0, 0x38f5, 1},    {"pdep", 0xf2, 0x38f5, 0},
+      {"pext", 0xf3, 0x38f5, 0}, {"mulx", 0xf2, 0x38f6, 0}, {"bextr", 0, 0x38f7, 1},
+      {"shlx", 0x66, 0x38f7, 1}, {"sarx", 0xf3, 0x38f7, 1}, {"shrx", 0xf2, 0x38f7, 1}};
+
+  if (!strcmp(op, "rorx")) {
+    return x86_rm(s, w) && x86_simd(o, 1, 0xf2, 0x3af0, w == 64, 128, 0, d, s) &&
+           x86_immediate(o, t, 1, 8);
+  }
+  int digit = !strcmp(op, "blsr")     ? 1
+              : !strcmp(op, "blsmsk") ? 2
+              : !strcmp(op, "blsi")   ? 3
+                                      : 0;
+  if (digit) {
+    return t.kind == NONE && x86_rm(s, w) &&
+           x86_simd(o, 1, 0, 0x38f3, w == 64, 128, d.reg, (Operand){.reg = digit}, s);
+  }
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) {
+    if (!strcmp(op, forms[i].name)) {
+      Operand v = forms[i].swap ? t : s, rm = forms[i].swap ? s : t;
+      return v.kind == REG && v.width == w && x86_rm(rm, w) &&
+             x86_simd(o, 1, forms[i].prefix, forms[i].code, w == 64, 128, v.reg, d, rm);
+    }
+  }
+  return 0;
+}

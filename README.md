@@ -16,8 +16,8 @@ generator can pass text directly. The assembler performs no file or process I/O.
 
 The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
 order and bracketed addresses. `.att_syntax` switches back. Supported operations
-include scalar arithmetic, shifts, control flow, string instructions and a subset
-of SSE. Local branches use rel32, including forward and backward numeric labels.
+include integer arithmetic, shifts, bit manipulation, control flow, string
+instructions and subsets of x87, MMX, SSE, AVX, AVX2 and FMA3. Local branches use rel32, including forward and backward numeric labels.
 Cross-section and external references use explicit ELF RELA addends. Directives
 cover macros, repetition, conditionals, integer and floating-point data, strings,
 section stacks, alignment, COMDAT groups, symbol metadata and x86-64 call frame
@@ -38,4 +38,5 @@ provides the reference syntax and object behavior. [TinyCC's x86 assembler](http
 (mob branch, LGPL-2.1-or-later) depends on the compiler's tokens and global
 state. This independent implementation uses per-call C99 storage and shares
 Ziran's `bytes/ieee754.h` and `elf/ziran_elf.h`. It imports no external assembler
-code and requires no assembler executable.
+code and requires no assembler executable. Encoding tables follow the
+[Intel instruction set reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html), volume 2.

@@ -10,6 +10,10 @@ static Operand xmm(int id) {
   return (Operand){.kind = XMM, .width = 128, .reg = id};
 }
 
+static Operand ymm(int id) {
+  return (Operand){.kind = XMM, .width = 256, .reg = id};
+}
+
 static Operand number(int64_t n) {
   return (Operand){.kind = IMM, .value = n};
 }
@@ -21,10 +25,12 @@ static Operand mem(int base, int index, int scale, int64_t offset) {
 
 /* Byte strings may contain zeroes. An empty string expects rejection. */
 #define CHECK(op, d, s, t, expected, disp, imm)                                        \
+  CHECK4(op, d, s, t, none, expected, disp, imm)
+#define CHECK4(op, d, s, t, u, expected, disp, imm)                                    \
   do {                                                                                 \
     unsigned char bytes[16];                                                           \
     int displacement = -2, immediate = -2;                                             \
-    int n = encode_x86(op, d, s, t, bytes, &displacement, &immediate);                 \
+    int n = encode_x86(op, d, s, t, u, bytes, &displacement, &immediate);              \
     assert(n == (int)sizeof(expected) - 1);                                            \
     assert(!memcmp(bytes, expected, (size_t)n));                                       \
     assert(displacement == (disp) && immediate == (imm));                              \
@@ -57,6 +63,33 @@ int main(void) {
   CHECK("psrldq", xmm(9), number(8), none, "\x66\x41\x0f\x73\xd9\x08", -1, 5);
   CHECK("comisd", xmm(3), mem(4, -1, 1, 40), none, "\x66\x0f\x2f\x5c\x24\x28", 5, -1);
 
+  CHECK("movsx", reg(2, 32), reg(16, 8), none, "\x0f\xbe\xd4", -1, -1);
+  CHECK("shld", reg(12, 64), reg(10, 64), number(5), "\x4d\x0f\xa4\xd4\x05", -1, 4);
+  CHECK("xadd", mem(0, -1, 1, 0), reg(11, 16), none, "\x66\x44\x0f\xc1\x18", -1, -1);
+  CHECK("popcnt", reg(11, 64), reg(8, 64), none, "\xf3\x4d\x0f\xb8\xd8", -1, -1);
+  CHECK("cvttsd2si", reg(2, 64), mem(0, -1, 1, 0), none, "\xf2\x48\x0f\x2c\x10", -1,
+        -1);
+  CHECK("psubusw", xmm(13), xmm(14), none, "\x66\x45\x0f\xd9\xee", -1, -1);
+  CHECK("vaddps", ymm(1), ymm(2), ymm(3), "\xc5\xec\x58\xcb", -1, -1);
+  CHECK("vaddps", ymm(13), ymm(10), ymm(9), "\xc4\x41\x2c\x58\xe9", -1, -1);
+  CHECK4("vshufpd", ymm(10), ymm(11), mem(12, 9, 4, 32), number(5),
+         "\xc4\x01\x25\xc6\x54\x8c\x20\x05", 6, 7);
+  CHECK("vpsllq", ymm(14), ymm(12), number(17), "\xc4\xc1\x0d\x73\xf4\x11", -1, 5);
+  CHECK("vfmadd231pd", ymm(8), ymm(7), ymm(13), "\xc4\x42\xc5\xb8\xc5", -1, -1);
+  CHECK("vpmovsxbd", ymm(11), mem(8, -1, 1, 24), none, "\xc4\x42\x7d\x21\x58\x18", 5,
+        -1);
+  CHECK4("vperm2f128", ymm(2), ymm(15), ymm(7), number(1), "\xc4\xe3\x05\x06\xd7\x01",
+         -1, 5);
+  CHECK("vcvtsi2sd", xmm(12), xmm(3), reg(11, 64), "\xc4\x41\xe3\x2a\xe3", -1, -1);
+  CHECK4("vroundsd", xmm(1), xmm(12), xmm(6), number(1), "\xc4\xe3\x19\x0b\xce\x01", -1,
+         5);
+  CHECK("vaddps", xmm(0), ymm(1), ymm(2), "", -1, -1);
+  CHECK("vaddss", ymm(0), ymm(1), ymm(2), "", -1, -1);
+  CHECK("vaddps", ymm(0), ymm(1), none, "", -1, -1);
+  CHECK("vpslld", ymm(0), ymm(1), ymm(2), "", -1, -1);
+  CHECK("psubb", ymm(1), ymm(2), none, "", -1, -1);
+  CHECK("vshufpd", ymm(0), ymm(1), ymm(2), "", -1, -1);
+  CHECK("vfmadd312pd", ymm(0), ymm(1), ymm(2), "", -1, -1);
   CHECK("mov", reg(16, 8), reg(8, 8), none, "", -1, -1);
   CHECK("mov", reg(4, 8), reg(16, 8), none, "", -1, -1);
   CHECK("mov", reg(0, 32), mem(16, 1, 2, 0), none, "", -1, -1);
@@ -68,6 +101,6 @@ int main(void) {
   CHECK("pshufd", xmm(0), rip, number(256), "", -1, -1);
   CHECK("pshufd", xmm(0), rip, none, "", -1, -1);
   CHECK("movq", reg(0, 32), xmm(0), none, "", -1, -1);
-  CHECK("ret", number(1), none, none, "", -1, -1);
+  CHECK("ret", number(1), none, none, "\xc2\x01\0", -1, 1);
   return 0;
 }

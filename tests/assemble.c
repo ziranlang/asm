@@ -29,6 +29,10 @@ int main(int argc, char **argv) {
                        "lea (%rax,%rsp,4), %rax",
                        ".intel_syntax noprefix\nmov rax,[rbx+rcx*3]",
                        ".double 1.0bad",
+                       "vshufpd $1,%ymm3,%ymm2,%xmm1",
+                       "vaddps %ymm16,%ymm4,%ymm2",
+                       "popcntl %ecx,%rax",
+                       ".intel_syntax noprefix\nvaddps ymm0,ymm2,xmmword ptr [rdi]",
                        ".size name,.-name"};
   for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
     reject(bad[i], strlen(bad[i]));

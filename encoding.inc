@@ -24,8 +24,10 @@ static int x86_valid(Operand a) {
     /* 4..7 are SPL through DIL. AH through BH have separate IDs 16..19. */
     return a.reg >= 0 && (a.reg < 16 || (a.width == 8 && a.reg < 20)) &&
            (a.width == 8 || a.width == 16 || a.width == 32 || a.width == 64);
+  case MM:
+    return a.reg >= 0 && a.reg < 8 && a.width == 64;
   case XMM:
-    return a.reg >= 0 && a.reg < 16;
+    return a.reg >= 0 && a.reg < 16 && (a.width == 128 || a.width == 256);
   case MEM:
     return a.base >= -1 && a.base <= 16 && a.index >= -1 && a.index < 16 &&
            a.index != 4 && !(a.base == 16 && a.index >= 0) &&
@@ -109,11 +111,7 @@ static int x86_plus_reg(X86Output *o, int width, unsigned opcode, Operand r) {
   return x86_opcode(o, 0, width, opcode + (x86_id(r) & 7), (Operand){0}, r);
 }
 
-static int x86_modrm(X86Output *o, int prefix, int width, unsigned opcode, Operand reg,
-                     Operand rm) {
-  if (!x86_opcode(o, prefix, width, opcode, reg, rm)) {
-    return 0;
-  }
+static int x86_address(X86Output *o, Operand reg, Operand rm) {
   int field = (x86_id(reg) & 7) << 3;
   if (rm.kind != MEM) {
     o->bytes[o->n++] = 0xc0 | field | (x86_id(rm) & 7);
@@ -142,6 +140,11 @@ static int x86_modrm(X86Output *o, int prefix, int width, unsigned opcode, Opera
   return 1;
 }
 
+static int x86_modrm(X86Output *o, int prefix, int width, unsigned opcode, Operand reg,
+                     Operand rm) {
+  return x86_opcode(o, prefix, width, opcode, reg, rm) && x86_address(o, reg, rm);
+}
+
 static int x86_group(X86Output *o, int width, int opcode, int digit, Operand rm) {
   return x86_modrm(o, 0, width, opcode, (Operand){.reg = digit}, rm);
 }
@@ -154,37 +157,65 @@ static int x86_condition(const char *suffix) {
       return i;
     }
   }
-  if (!strcmp(suffix, "c")) {
-    return 2;
-  }
-  if (!strcmp(suffix, "nc")) {
-    return 3;
-  }
-  if (!strcmp(suffix, "z")) {
-    return 4;
-  }
-  if (!strcmp(suffix, "nz")) {
-    return 5;
+
+  static const struct {
+    const char *alias;
+    int code;
+  } aliases[] = {{"c", 2},    {"nae", 2}, {"nb", 3},  {"nc", 3},  {"z", 4},
+                 {"nz", 5},   {"na", 6},  {"nbe", 7}, {"pe", 10}, {"po", 11},
+                 {"nge", 12}, {"nl", 13}, {"ng", 14}, {"nle", 15}};
+
+  for (size_t i = 0; i < sizeof aliases / sizeof *aliases; ++i) {
+    if (!strcmp(suffix, aliases[i].alias)) {
+      return aliases[i].code;
+    }
   }
   return -1;
 }
 
 static int x86_fixed(X86Output *o, const char *op) {
+  /* Fixed encodings in instruction-stream order. */
   static const struct {
     const char *name;
     unsigned code;
-    int length;
   } fixed[] = {
-      {"ret", 0xc3, 1},         {"nop", 0x90, 1},           {"clc", 0xf8, 1},
-      {"stc", 0xf9, 1},         {"cdqe", 0x9848, 2},        {"cqo", 0x9948, 2},
-      {"syscall", 0x050f, 2},   {"endbr64", 0xfa1e0ff3, 4}, {"movsb", 0xa4, 1},
-      {"stosd", 0xab, 1},       {"rep movsb", 0xa4f3, 2},   {"rep movsq", 0xa548f3, 3},
-      {"rep stosb", 0xaaf3, 2}, {"rep stosd", 0xabf3, 2},   {"rep stosq", 0xab48f3, 3},
-      {"repe cmpsb", 0xa6f3, 2}};
+      {"ret", 0xc3},           {"nop", 0x90},           {"clc", 0xf8},
+      {"stc", 0xf9},           {"cmc", 0xf5},           {"cld", 0xfc},
+      {"std", 0xfd},           {"sahf", 0x9e},          {"lahf", 0x9f},
+      {"leave", 0xc9},         {"cbw", 0x6698},         {"cbtw", 0x6698},
+      {"cwde", 0x98},          {"cwtl", 0x98},          {"cdqe", 0x4898},
+      {"cltq", 0x4898},        {"cwd", 0x6699},         {"cwtd", 0x6699},
+      {"cdq", 0x99},           {"cltd", 0x99},          {"cqo", 0x4899},
+      {"cqto", 0x4899},        {"pushfw", 0x669c},      {"pushf", 0x9c},
+      {"pushfq", 0x9c},        {"popfw", 0x669d},       {"popf", 0x9d},
+      {"popfq", 0x9d},         {"pause", 0xf390},       {"syscall", 0x0f05},
+      {"endbr32", 0xf30f1efb}, {"endbr64", 0xf30f1efa}, {"lfence", 0x0faee8},
+      {"mfence", 0x0faef0},    {"sfence", 0x0faef8},    {"cpuid", 0x0fa2},
+      {"rdtsc", 0x0f31},       {"rdtscp", 0x0f01f9},    {"rdpmc", 0x0f33},
+      {"xgetbv", 0x0f01d0},    {"ud2", 0x0f0b},         {"int3", 0xcc},
+      {"int1", 0xf1},          {"emms", 0x0f77},        {"vzeroupper", 0xc5f877},
+      {"vzeroall", 0xc5fc77},  {"wait", 0x9b},          {"fwait", 0x9b},
+      {"fnop", 0xd9d0},        {"fchs", 0xd9e0},        {"fabs", 0xd9e1},
+      {"ftst", 0xd9e4},        {"fxam", 0xd9e5},        {"fld1", 0xd9e8},
+      {"fldl2t", 0xd9e9},      {"fldl2e", 0xd9ea},      {"fldpi", 0xd9eb},
+      {"fldlg2", 0xd9ec},      {"fldln2", 0xd9ed},      {"fldz", 0xd9ee},
+      {"f2xm1", 0xd9f0},       {"fyl2x", 0xd9f1},       {"fptan", 0xd9f2},
+      {"fpatan", 0xd9f3},      {"fxtract", 0xd9f4},     {"fprem1", 0xd9f5},
+      {"fdecstp", 0xd9f6},     {"fincstp", 0xd9f7},     {"fprem", 0xd9f8},
+      {"fyl2xp1", 0xd9f9},     {"fsqrt", 0xd9fa},       {"fsincos", 0xd9fb},
+      {"frndint", 0xd9fc},     {"fscale", 0xd9fd},      {"fsin", 0xd9fe},
+      {"fcos", 0xd9ff},        {"fucompp", 0xdae9},     {"fcompp", 0xded9},
+      {"fnclex", 0xdbe2},      {"fninit", 0xdbe3},      {"fclex", 0x9bdbe2},
+      {"finit", 0x9bdbe3}};
 
   for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) {
     if (!strcmp(op, fixed[i].name)) {
-      x86_little(o, fixed[i].code, fixed[i].length);
+      unsigned code = fixed[i].code;
+      for (int shift = 24; shift >= 0; shift -= 8) {
+        if (code >> shift) {
+          o->bytes[o->n++] = (unsigned char)(code >> shift);
+        }
+      }
       return 1;
     }
   }
@@ -192,8 +223,11 @@ static int x86_fixed(X86Output *o, const char *op) {
 }
 
 static int x86_shift_digit(const char *op) {
-  static const char *const shifts[] = {"rol", "ror", NULL, NULL,
-                                       "shl", "shr", NULL, "sar"};
+  static const char *const shifts[] = {"rol", "ror", "rcl", "rcr",
+                                       "shl", "shr", NULL,  "sar"};
+  if (!strcmp(op, "sal")) {
+    return 4;
+  }
   for (int i = 0; i < 8; i++) {
     if (shifts[i] && !strcmp(op, shifts[i])) {
       return i;
@@ -225,18 +259,53 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
     int cc = x86_condition(op + 3);
     return cc >= 0 && x86_rm(a, 8) && x86_group(o, 8, 0x0f90 + cc, 0, a);
   }
+  if (!strcmp(op, "ret") || !strcmp(op, "int")) {
+    int ret = op[0] == 'r';
+    o->bytes[o->n++] = ret ? 0xc2 : 0xcd;
+    return x86_immediate(o, a, ret ? 2 : 1, ret ? 16 : 8);
+  }
+  if (!strcmp(op, "rdrand") || !strcmp(op, "rdseed")) {
+    return a.kind == REG && w >= 16 && x86_group(o, w, 0x0fc7, op[2] == 'r' ? 6 : 7, a);
+  }
+  if (a.kind == MEM) {
+    static const struct {
+      const char *name;
+      int prefix, code, digit, bits;
+    } memory[] = {{"prefetchnta", 0, 0x0f18, 0, 8}, {"prefetcht0", 0, 0x0f18, 1, 8},
+                  {"prefetcht1", 0, 0x0f18, 2, 8},  {"prefetcht2", 0, 0x0f18, 3, 8},
+                  {"prefetchw", 0, 0x0f0d, 1, 8},   {"prefetchwt1", 0, 0x0f0d, 2, 8},
+                  {"ldmxcsr", 0, 0x0fae, 2, 32},    {"stmxcsr", 0, 0x0fae, 3, 32},
+                  {"clflush", 0, 0x0fae, 7, 8},     {"clflushopt", 0x66, 0x0fae, 7, 8},
+                  {"clwb", 0x66, 0x0fae, 6, 8},     {"cmpxchg8b", 0, 0x0fc7, 1, 64},
+                  {"cmpxchg16b", 0, 0x0fc7, 1, 128}};
+
+    for (size_t i = 0; i < sizeof memory / sizeof *memory; ++i) {
+      if (!strcmp(op, memory[i].name)) {
+        return x86_mem(a, memory[i].bits) &&
+               x86_modrm(o, memory[i].prefix, memory[i].bits == 128 ? 64 : 0,
+                         memory[i].code, (Operand){.reg = memory[i].digit}, a);
+      }
+    }
+    if (!strcmp(op, "nop")) {
+      return (w <= 0 || w == 16 || w == 32 || w == 64) && x86_group(o, w, 0x0f1f, 0, a);
+    }
+  }
   if (!strcmp(op, "push") || !strcmp(op, "pop")) {
     int pop = op[1] == 'o';
     if (!pop && a.kind == IMM) {
       int small = x86_small(a);
+      if (w == 16) {
+        o->bytes[o->n++] = 0x66;
+      }
       o->bytes[o->n++] = small ? 0x6a : 0x68;
-      return x86_immediate(o, a, small ? 1 : 4, 64);
+      return x86_immediate(o, a, small ? 1 : w == 16 ? 2 : 4, w == 16 ? 16 : 64);
     }
-    if (!x86_rm(a, 64)) {
+    if (!x86_rm(a, 64) && !x86_rm(a, 16)) {
       return 0;
     }
-    return a.kind == REG ? x86_plus_reg(o, 0, pop ? 0x58 : 0x50, a)
-                         : x86_group(o, 0, pop ? 0x8f : 0xff, pop ? 0 : 6, a);
+    return a.kind == REG
+               ? x86_plus_reg(o, w == 16 ? 16 : 0, pop ? 0x58 : 0x50, a)
+               : x86_group(o, w == 16 ? 16 : 0, pop ? 0x8f : 0xff, pop ? 0 : 6, a);
   }
   if (!strcmp(op, "bswap")) {
     return a.kind == REG && (w == 32 || w == 64) && x86_plus_reg(o, w, 0x0fc8, a);
@@ -320,6 +389,12 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   if ((w != 8 && w != 16 && w != 32 && w != 64) || !x86_rm(d, w)) {
     return 0;
   }
+  if (!strcmp(op, "shld") || !strcmp(op, "shrd")) {
+    int cl = t.kind == REG && t.width == 8 && t.reg == 1;
+    return w >= 16 && s.kind == REG && s.width == w &&
+           x86_modrm(o, 0, w, (op[2] == 'l' ? 0x0fa4 : 0x0fac) + cl, s, d) &&
+           (cl || x86_immediate(o, t, 1, 8));
+  }
   if (!strcmp(op, "imul")) {
     if (d.kind != REG || w == 8) {
       return 0;
@@ -352,6 +427,14 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (!strcmp(op, "movabs")) {
     return s.kind == IMM && x86_mov_imm(o, d, s, w, 1);
   }
+  if (!strcmp(op, "xadd") || !strcmp(op, "cmpxchg")) {
+    return s.kind == REG && s.width == w &&
+           x86_modrm(o, 0, w, (op[0] == 'x' ? 0x0fc0 : 0x0fb0) + (w != 8), s, d);
+  }
+  if (!strcmp(op, "movnti")) {
+    return d.kind == MEM && s.kind == REG && s.width == w && w >= 32 &&
+           x86_modrm(o, 0, w, 0x0fc3, s, d);
+  }
   if (!strcmp(op, "xchg")) {
     if (!x86_rm(s, w) || (d.kind == MEM && s.kind == MEM)) {
       return 0;
@@ -370,8 +453,9 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (w == 8) {
     return 0;
   }
-  if (!strcmp(op, "bt") || !strcmp(op, "bts") || !strcmp(op, "btr")) {
-    int digit = op[2] == 's' ? 5 : op[2] == 'r' ? 6 : 4;
+  if (!strcmp(op, "bt") || !strcmp(op, "bts") || !strcmp(op, "btr") ||
+      !strcmp(op, "btc")) {
+    int digit = op[2] == 's' ? 5 : op[2] == 'r' ? 6 : op[2] == 'c' ? 7 : 4;
     if (s.kind == IMM) {
       return x86_group(o, w, 0x0fba, digit, d) && x86_immediate(o, s, 1, 8);
     }
@@ -387,15 +471,27 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (!strcmp(op, "movsxd")) {
     return w == 64 && x86_rm(s, 32) && x86_modrm(o, 0, w, 0x63, d, s);
   }
-  if (!strcmp(op, "movzx")) {
+  if (!strcmp(op, "movzx") || !strcmp(op, "movsx")) {
     return (s.width == 8 || s.width == 16) && w > s.width && x86_rm(s, s.width) &&
-           x86_modrm(o, 0, w, s.width == 8 ? 0x0fb6 : 0x0fb7, d, s);
+           x86_modrm(o, 0, w, (op[3] == 's' ? 0x0fbe : 0x0fb6) + (s.width == 16), d, s);
   }
   if (!x86_rm(s, w)) {
     return 0;
   }
-  if (!strcmp(op, "bsf") || !strcmp(op, "bsr")) {
-    return x86_modrm(o, 0, w, op[2] == 'f' ? 0x0fbc : 0x0fbd, d, s);
+
+  static const struct {
+    const char *name;
+    int prefix, code;
+  } scans[] = {{"bsf", 0, 0x0fbc},       {"bsr", 0, 0x0fbd},
+               {"tzcnt", 0xf3, 0x0fbc},  {"lzcnt", 0xf3, 0x0fbd},
+               {"popcnt", 0xf3, 0x0fb8}, {"adcx", 0x66, 0x0f38f6},
+               {"adox", 0xf3, 0x0f38f6}};
+
+  for (size_t i = 0; i < sizeof scans / sizeof *scans; ++i) {
+    if (!strcmp(op, scans[i].name)) {
+      return (w >= 32 || scans[i].code <= 0xffff) &&
+             x86_modrm(o, scans[i].prefix, w, scans[i].code, d, s);
+    }
   }
   if (!strncmp(op, "cmov", 4)) {
     int cc = x86_condition(op + 4);
@@ -404,143 +500,92 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
   return 0;
 }
 
-/* Each row describes XMM <- XMM/memory, with an optional store opcode. */
-static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
-  static const struct {
-    const char *name;
-    unsigned prefix, code, store;
-    int memory_bits, imm8;
-  } forms[] = {
-      {"movdqa", 0x66, 0x6f, 0x7f, 128, 0}, {"movdqu", 0xf3, 0x6f, 0x7f, 128, 0},
-      {"movapd", 0x66, 0x28, 0x29, 128, 0}, {"movaps", 0, 0x28, 0x29, 128, 0},
-      {"movups", 0, 0x10, 0x11, 128, 0},    {"movsd", 0xf2, 0x10, 0x11, 64, 0},
-      {"movhlps", 0, 0x12, 0, 0, 0},        {"addpd", 0x66, 0x58, 0, 128, 0},
-      {"addps", 0, 0x58, 0, 128, 0},        {"addsd", 0xf2, 0x58, 0, 64, 0},
-      {"andpd", 0x66, 0x54, 0, 128, 0},     {"comisd", 0x66, 0x2f, 0, 64, 0},
-      {"cvtdq2ps", 0, 0x5b, 0, 128, 0},     {"cvtps2pd", 0, 0x5a, 0, 64, 0},
-      {"cvtsd2ss", 0xf2, 0x5a, 0, 64, 0},   {"cvttps2dq", 0xf3, 0x5b, 0, 128, 0},
-      {"divsd", 0xf2, 0x5e, 0, 64, 0},      {"mulps", 0, 0x59, 0, 128, 0},
-      {"mulsd", 0xf2, 0x59, 0, 64, 0},      {"mulss", 0xf3, 0x59, 0, 32, 0},
-      {"shufps", 0, 0xc6, 0, 128, 1},       {"subps", 0, 0x5c, 0, 128, 0},
-      {"subsd", 0xf2, 0x5c, 0, 64, 0},      {"ucomisd", 0x66, 0x2e, 0, 64, 0},
-      {"xorpd", 0x66, 0x57, 0, 128, 0},     {"pshufd", 0x66, 0x70, 0, 128, 1},
-      {"pshuflw", 0xf2, 0x70, 0, 128, 1},   {"pshufb", 0x66, 0x3800, 0, 128, 0}};
-
-  for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) {
-    if (strcmp(op, forms[i].name)) {
-      continue;
-    }
-    if (t.kind != (forms[i].imm8 ? IMM : NONE)) {
-      return 0;
-    }
-    int bits = forms[i].memory_bits;
-    if (d.kind == MEM) {
-      return forms[i].store && x86_mem(d, bits) && s.kind == XMM &&
-             x86_modrm(o, forms[i].prefix, 0, 0x0f00 | forms[i].store, s, d);
-    }
-    if (d.kind != XMM || !(s.kind == XMM || (bits && x86_mem(s, bits)))) {
-      return 0;
-    }
-    unsigned code = forms[i].code;
-    return x86_modrm(o, forms[i].prefix, 0, (code > 255 ? 0x0f0000 : 0x0f00) | code, d,
-                     s) &&
-           (!forms[i].imm8 || x86_immediate(o, t, 1, 8));
-  }
-  if (t.kind != NONE) {
-    return 0;
-  }
-  if (!strcmp(op, "movd") || !strcmp(op, "movq")) {
-    int w = op[3] == 'q' ? 64 : 32;
-    if (w == 64 && d.kind == XMM && (s.kind == XMM || x86_mem(s, 64))) {
-      return x86_modrm(o, 0xf3, 0, 0x0f7e, d, s);
-    }
-    if (w == 64 && s.kind == XMM && x86_mem(d, 64)) {
-      return x86_modrm(o, 0x66, 0, 0x0fd6, s, d);
-    }
-    if (d.kind == XMM && x86_rm(s, w)) {
-      return x86_modrm(o, 0x66, w, 0x0f6e, d, s);
-    }
-    return s.kind == XMM && x86_rm(d, w) && x86_modrm(o, 0x66, w, 0x0f7e, s, d);
-  }
-  if (!strcmp(op, "movmskps") || !strcmp(op, "pmovmskb")) {
-    int packed = op[0] == 'p';
-    return d.kind == REG && (d.width == 32 || d.width == 64) && s.kind == XMM &&
-           x86_modrm(o, packed ? 0x66 : 0, 0, packed ? 0x0fd7 : 0x0f50, d, s);
-  }
-  if (!strcmp(op, "cvttss2si")) {
-    return d.kind == REG && (d.width == 32 || d.width == 64) &&
-           (s.kind == XMM || x86_mem(s, 32)) &&
-           x86_modrm(o, 0xf3, d.width, 0x0f2c, d, s);
-  }
-  if (d.kind != XMM) {
-    return 0;
-  }
-  if (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss")) {
-    return (s.width == 32 || s.width == 64) && x86_rm(s, s.width) &&
-           x86_modrm(o, op[7] == 'd' ? 0xf2 : 0xf3, s.width, 0x0f2a, d, s);
-  }
-  if (s.kind == IMM) {
-    static const struct {
-      const char *name;
-      int code, digit;
-    } shifts[] = {{"psllw", 0x71, 6},
-                  {"psrlw", 0x71, 2},
-                  {"pslld", 0x72, 6},
-                  {"pslldq", 0x73, 7},
-                  {"psrldq", 0x73, 3}};
-
-    for (size_t i = 0; i < sizeof shifts / sizeof *shifts; i++) {
-      if (!strcmp(op, shifts[i].name)) {
-        return x86_modrm(o, 0x66, 0, 0x0f00 | shifts[i].code,
-                         (Operand){.reg = shifts[i].digit}, d) &&
-               x86_immediate(o, s, 1, 8);
-      }
-    }
-    return 0;
-  }
-  if (s.kind != XMM && !x86_mem(s, 128)) {
-    return 0;
-  }
-
-  static const struct {
-    const char *name;
-    int code;
-  } packed[] = {{"packssdw", 0x6b},  {"packuswb", 0x67},   {"paddb", 0xfc},
-                {"paddd", 0xfe},     {"paddq", 0xd4},      {"paddusb", 0xdc},
-                {"paddw", 0xfd},     {"pand", 0xdb},       {"pandn", 0xdf},
-                {"pcmpeqb", 0x74},   {"pcmpeqd", 0x76},    {"pcmpgtb", 0x64},
-                {"pcmpgtd", 0x66},   {"pmaddwd", 0xf5},    {"pminub", 0xda},
-                {"pmulhuw", 0xe4},   {"pmullw", 0xd5},     {"por", 0xeb},
-                {"psadbw", 0xf6},    {"psubb", 0xf8},      {"psubusb", 0xd8},
-                {"punpckhbw", 0x68}, {"punpckhqdq", 0x6d}, {"punpckhwd", 0x69},
-                {"punpcklbw", 0x60}, {"punpckldq", 0x62},  {"punpcklqdq", 0x6c},
-                {"punpcklwd", 0x61}, {"pxor", 0xef}};
-
-  for (size_t i = 0; i < sizeof packed / sizeof *packed; i++) {
-    if (!strcmp(op, packed[i].name)) {
-      return x86_modrm(o, 0x66, 0, 0x0f00 | packed[i].code, d, s);
-    }
-  }
-  return 0;
+/* String instructions use fixed addresses and an implicit accumulator. */
+static int x86_string_mem(Operand a, int reg, int width) {
+  return x86_mem(a, width) && a.base == reg && a.index < 0 && !a.symbol && !a.value;
 }
 
+static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
+  int repeat = 0;
+  if (!strncmp(op, "rep ", 4)) {
+    repeat = 0xf3;
+    op += 4;
+  } else if (!strncmp(op, "repe ", 5)) {
+    repeat = 0xf3;
+    op += 5;
+  } else if (!strncmp(op, "repne ", 6)) {
+    repeat = 0xf2;
+    op += 6;
+  }
+  if (strlen(op) != 5) {
+    return 0;
+  }
+  int w = op[4] == 'b'                   ? 8
+          : op[4] == 'w'                 ? 16
+          : op[4] == 'l' || op[4] == 'd' ? 32
+          : op[4] == 'q'                 ? 64
+                                         : 0;
+  if (!w) {
+    return 0;
+  }
+  int code = 0;
+  int implicit = d.kind == NONE && s.kind == NONE;
+  int accumulator = s.kind == REG && s.reg == 0 && s.width == w;
+  if (!strncmp(op, "movs", 4) &&
+      (implicit || (x86_string_mem(d, 7, w) && x86_string_mem(s, 6, w)))) {
+    code = 0xa4;
+  }
+  if (!strncmp(op, "cmps", 4) &&
+      (implicit || (x86_string_mem(d, 6, w) && x86_string_mem(s, 7, w)))) {
+    code = 0xa6;
+  }
+  if (!strncmp(op, "stos", 4) &&
+      (implicit || (x86_string_mem(d, 7, w) && (s.kind == NONE || accumulator)))) {
+    code = 0xaa;
+  }
+  if (!strncmp(op, "lods", 4) &&
+      (implicit || (x86_string_mem(d, 6, w) && s.kind == NONE) ||
+       (d.kind == REG && d.reg == 0 && d.width == w && x86_string_mem(s, 6, w)))) {
+    code = 0xac;
+  }
+  if (!strncmp(op, "scas", 4) &&
+      (implicit || (x86_string_mem(d, 7, w) && s.kind == NONE) ||
+       (d.kind == REG && d.reg == 0 && d.width == w && x86_string_mem(s, 7, w)))) {
+    code = 0xae;
+  }
+  if (!code || (repeat == 0xf2 && code != 0xa6 && code != 0xae)) {
+    return 0;
+  }
+  return x86_opcode(o, repeat, w, code + (w != 8), (Operand){0}, (Operand){0});
+}
+
+#include "vector.inc"
+
+/* Intel order. Symbolic operands require a fixup. Report each encoded
+ * displacement and immediate offset, or -1 for a field that is absent. */
 static int encode_x86(const char *op, Operand dst, Operand src, Operand third,
-               unsigned char bytes[16], int *disp, int *imm) {
+                      Operand fourth, unsigned char bytes[16], int *disp, int *imm) {
   X86Output o = {bytes, 0, -1, -1};
   *disp = *imm = -1;
-  if (!op || !x86_valid(dst) || !x86_valid(src) || !x86_valid(third)) {
+  if (!op || !x86_valid(dst) || !x86_valid(src) || !x86_valid(third) ||
+      !x86_valid(fourth)) {
     return 0;
   }
   int ok;
-  if (src.kind == NONE) {
+  if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||
+      !strncmp(op + (*op == 'v'), "cvt", 3)) {
+    ok = x86_vector(&o, op, dst, src, third, fourth);
+  } else if (fourth.kind != NONE) {
+    return 0;
+  } else if (third.kind == NONE && x86_string(&o, op, dst, src)) {
+    ok = 1;
+  } else if (src.kind == NONE) {
     if (third.kind != NONE) {
       return 0;
     }
     ok = dst.kind == NONE ? x86_fixed(&o, op) : x86_unary(&o, op, dst);
-  } else if (dst.kind == XMM || src.kind == XMM) {
-    ok = x86_vector(&o, op, dst, src, third);
   } else {
-    ok = x86_scalar(&o, op, dst, src, third);
+    ok = x86_scalar(&o, op, dst, src, third) || x86_bmi(&o, op, dst, src, third);
   }
   if (!ok) {
     return 0;
