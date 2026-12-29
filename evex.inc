@@ -653,7 +653,7 @@ static const EvexConversion *evex_conversion(const char *op) {
 #undef E_CONVERT
 
 static int evex_integer_lane(X86Output *o, const char *op, Operand d, Operand s,
-                             Operand t, Operand u) {
+                             Operand t, Operand u, int sel) {
   int insert = !strncmp(op, "pinsr", 5), extractps = !strcmp(op, "extractps");
   if (d.mask || !x86_vec(s, 128) || (!extractps && strlen(op) != 6)) {
     return 0;
@@ -671,13 +671,14 @@ static int evex_integer_lane(X86Output *o, const char *op, Operand d, Operand s,
       !(x86_mem(rm, bits) || (rm.kind == REG && rm.width == (wide ? 64 : 32)))) {
     return 0;
   }
+  wide |= sel & SIMD_W1;
   if (insert) {
     int code = bits == 16 ? 0xc4 : bits == 8 ? 0x3a20 : 0x3a22;
     return x86_vec(d, 128) && u.kind == IMM &&
            evex_emit(o, 0x66, code, wide, 128, s.reg, d, rm, d, bits / 8) &&
            x86_immediate(o, u, 1, 8);
   }
-  int short_form = bits == 16 && rm.kind == REG;
+  int short_form = bits == 16 && rm.kind == REG && !(sel & SIMD_LONG);
   int code = short_form   ? 0xc5
              : extractps  ? 0x3a17
              : bits == 8  ? 0x3a14
@@ -694,6 +695,10 @@ static int x86_evex_only(const char *op) {
     return 0;
   }
   ++op;
+  if (!strcmp(op, "movw.w1") || !strcmp(op, "movsh.load") ||
+      !strcmp(op, "movsh.store")) {
+    return 1;
+  }
   if (!strncmp(op, "movdq", 5)) {
     for (size_t i = 0; i < sizeof evex_moves / sizeof *evex_moves; i++) {
       if (!strcmp(op, evex_moves[i].name)) {
@@ -723,6 +728,8 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
     return 0;
   }
   ++op;
+  int sel = x86_simd_selector(&op, o->mode);
+  if (sel < 0) return 0;
   Operand args[] = {d, s, t, u};
   for (int i = 0; i < 4; i++) {
     Operand a = args[i];
@@ -738,7 +745,7 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
   }
   if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
       !strcmp(op, "extractps")) {
-    return evex_integer_lane(o, op, d, s, t, u);
+    return evex_integer_lane(o, op, d, s, t, u, sel);
   }
   /* Low unmasked operands can use VEX, so these forms must stay out
    * of the EVEX-only selection table. */
@@ -808,12 +815,15 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
                        store ? 0 : s.reg, store ? s : d, rm, d, 8);
     }
     if (t.kind == NONE && (!strcmp(op, "movq") || !strcmp(op, "movd"))) {
-      int q = op[3] == 'q', store = d.kind != XMM;
+      int q = op[3] == 'q', store = d.kind != XMM || sel == SIMD_STORE;
+      if ((sel == SIMD_STORE || sel == SIMD_LOAD) &&
+          (!x86_vec(d, 128) || !x86_vec(s, 128)))
+        return 0;
       Operand reg = store ? s : d, rm = store ? d : s;
       if (d.mask || rm.broadcast || !x86_vec(reg, 128)) {
         return 0;
       }
-      if (q && rm.kind != REG) {
+      if (q && sel != SIMD_RM64 && rm.kind != REG) {
         return (x86_mem(rm, 64) || x86_vec(rm, 128)) &&
                evex_emit(o, store ? 0x66 : 0xf3, store ? 0xd6 : 0x7e, 1, 128, 0, reg,
                          rm, d, 8);
@@ -827,8 +837,9 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
       return !d.mask && !rm.broadcast && x86_vec(reg, 128) &&
              (x86_mem(rm, 16) ||
               (rm.kind == REG && (rm.width == 32 || rm.width == 64))) &&
-             evex_emit(o, 0x66, store ? 0x57e : 0x56e, rm.kind == REG && rm.width == 64,
-                       128, 0, reg, rm, d, 2);
+             evex_emit(o, 0x66, store ? 0x57e : 0x56e,
+                       sel == SIMD_W1 || (rm.kind == REG && rm.width == 64), 128, 0,
+                       reg, rm, d, 2);
     }
     if (!strcmp(op, "movss") || !strcmp(op, "movsd") || !strcmp(op, "movsh")) {
       int half = op[4] == 'h';
@@ -842,7 +853,13 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
         }
         v = s.reg;
         rm = t;
-      } else if (!x86_mem(rm, bits) || rm.broadcast) {
+        if (sel == SIMD_STORE) {
+          store = 1;
+          reg = t;
+          rm = d;
+          if (!x86_vec(d, 128)) return 0;
+        }
+      } else if (sel || !x86_mem(rm, bits) || rm.broadcast) {
         return 0;
       }
       return x86_vec(reg, 128) &&

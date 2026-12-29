@@ -323,8 +323,53 @@ static int x86_packed_shift(X86Output *o, int vex, const char *op, Operand d, Op
   return 0;
 }
 
+/* Disassemblers can omit the opcode direction and print a 32-bit GPR
+ * even for W=1. Keep selectors on the mnemonic so operand sizes (especially
+ * the EVEX memory tuple) still describe the actual transfer. */
+enum { SIMD_W1 = 1, SIMD_RM64 = 2, SIMD_STORE = 4, SIMD_LOAD = 8, SIMD_LONG = 16 };
+
+static int x86_simd_selector(const char **op, int mode) {
+  const char *dot = strchr(*op, '.');
+  if (!dot)
+    return 0;
+  static const struct {
+    const char *name;
+    int choices;
+  } forms[] = {{"movq", SIMD_RM64 | SIMD_STORE | SIMD_LOAD},
+               {"movss", SIMD_STORE | SIMD_LOAD},
+               {"movsd", SIMD_STORE | SIMD_LOAD},
+               {"movsh", SIMD_STORE | SIMD_LOAD},
+               {"movw", SIMD_W1},
+               {"movmskps", SIMD_W1},
+               {"movmskpd", SIMD_W1},
+               {"pmovmskb", SIMD_W1},
+               {"pextrb", SIMD_W1},
+               {"pextrw", SIMD_W1 | SIMD_LONG},
+               {"pinsrb", SIMD_W1},
+               {"pinsrw", SIMD_W1},
+               {"extractps", SIMD_W1}};
+  int sel = !strcmp(dot, ".w1")        ? SIMD_W1
+            : !strcmp(dot, ".rm64")    ? SIMD_RM64
+            : !strcmp(dot, ".store")   ? SIMD_STORE
+            : !strcmp(dot, ".load")    ? SIMD_LOAD
+            : !strcmp(dot, ".long")    ? SIMD_LONG
+            : !strcmp(dot, ".long.w1") ? SIMD_LONG | SIMD_W1
+                                       : 0;
+  if (!sel || (mode != 64 && (sel & (SIMD_W1 | SIMD_RM64))))
+    return -1;
+  size_t n = (size_t)(dot - *op);
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; ++i) {
+    if ((forms[i].choices & sel) == sel && strlen(forms[i].name) == n &&
+        !strncmp(*op, forms[i].name, n)) {
+      *op = forms[i].name;
+      return sel;
+    }
+  }
+  return -1;
+}
+
 static int x86_vec_move(X86Output *o, int vex, const char *op, Operand d, Operand s,
-                        Operand t) {
+                        Operand t, int sel) {
   static const struct {
     const char *name;
     int prefix, load, store, bits;
@@ -362,8 +407,12 @@ static int x86_vec_move(X86Output *o, int vex, const char *op, Operand d, Operan
       return 0;
     }
     /* Reverse register operands when that permits a two-byte VEX prefix. */
-    if (vex && moves[i].load && rm.kind == XMM && rm.reg >= 8 && vec.reg < 8) {
-      return x86_simd(o, 1, moves[i].prefix, moves[i].store, 0, vec.width, v, rm, vec);
+    if (sel && rm.kind != XMM)
+      return 0;
+    if (sel == SIMD_STORE || (!sel && vex && moves[i].load && rm.kind == XMM &&
+                              rm.reg >= 8 && vec.reg < 8)) {
+      return x86_simd(o, vex, moves[i].prefix, moves[i].store, 0, vec.width, v, rm,
+                      vec);
     }
     int code = store ? moves[i].store : moves[i].load;
     return code && x86_simd(o, vex, moves[i].prefix, code, 0, vec.width, v, vec, rm);
@@ -519,7 +568,7 @@ static inline int x86_vpermil2(X86Output *o, const char *op, Operand d, Operand 
 }
 
 static int x86_lane(X86Output *o, int vex, const char *op, Operand d, Operand s,
-                    Operand t, Operand u) {
+                    Operand t, Operand u, int sel) {
   int insert = !strncmp(op, "pinsr", 5), extractps = !strcmp(op, "extractps");
   char lane = extractps ? 'd' : op[5];
   int bits = lane == 'b'   ? 8
@@ -539,18 +588,19 @@ static int x86_lane(X86Output *o, int vex, const char *op, Operand d, Operand s,
   int mm = !vex && bits == 16 && s.kind == MM && (insert || rm.kind == REG);
   int wide =
       bits == 64 || ((bits < 32 || extractps) && rm.kind == REG && rm.width == 64);
-  if (!bits || (!extractps && op[6]) || (!mm && !x86_vec(s, 128)) ||
-      (wide && o->mode != 64) ||
+  if ((mm && (sel & SIMD_LONG)) || !bits || (!extractps && op[6]) ||
+      (!mm && !x86_vec(s, 128)) || (wide && o->mode != 64) ||
       !(x86_mem(rm, bits) || (rm.kind == REG && rm.width == (wide ? 64 : 32)))) {
     return 0;
   }
+  wide |= sel & SIMD_W1;
   if (insert) {
     int code = bits == 16 ? 0xc4 : bits == 8 ? 0x3a20 : 0x3a22;
     return (mm || x86_vec(d, 128)) &&
            x86_simd(o, vex, mm ? 0 : 0x66, code, wide, 128, vex ? s.reg : 0, d, rm) &&
            x86_immediate(o, u, 1, 8);
   }
-  int short_form = bits == 16 && rm.kind == REG;
+  int short_form = bits == 16 && rm.kind == REG && !(sel & SIMD_LONG);
   int code = short_form   ? 0xc5
              : extractps  ? 0x3a17
              : bits == 8  ? 0x3a14
@@ -613,6 +663,8 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   if (vex) {
     op++;
   }
+  int sel = x86_simd_selector(&op, o->mode);
+  if (sel < 0) return 0;
   Operand operands[] = {d, s, t, u};
   for (int i = 0; i < 4; ++i) {
     if ((vex && operands[i].kind == MM) || (!vex && operands[i].width == 256)) {
@@ -642,7 +694,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   }
   if (!strncmp(op, "pinsr", 5) || !strncmp(op, "pextr", 5) ||
       !strcmp(op, "extractps")) {
-    return x86_lane(o, vex, op, d, s, t, u);
+    return x86_lane(o, vex, op, d, s, t, u, sel);
   }
   if (!vex && (!strcmp(op, "extrq") || !strcmp(op, "insertq"))) {
     int insert = op[0] == 'i', prefix = insert ? 0xf2 : 0x66;
@@ -820,17 +872,24 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   }
   if (!strcmp(op, "movd") || !strcmp(op, "movq")) {
     int w = op[3] == 'q' ? 64 : 32;
-    if (t.kind != NONE || d.width == 256 || s.width == 256) {
+    if (t.kind != NONE || u.kind != NONE || d.width == 256 || s.width == 256) {
       return 0;
     }
-    if (w == 64) {
+    if (sel == SIMD_STORE || sel == SIMD_LOAD) {
+      if (d.kind != s.kind || (d.kind != MM && d.kind != XMM)) return 0;
+      if (sel == SIMD_STORE) {
+        return x86_simd(o, vex, d.kind == MM ? 0 : 0x66,
+                        d.kind == MM ? 0x7f : 0xd6, 0, 128, 0, s, d);
+      }
+    }
+    if (w == 64 && sel != SIMD_RM64) {
       if (d.kind == MM && (s.kind == MM || x86_mem(s, 64))) {
         return x86_simd(o, 0, 0, 0x6f, 0, 64, 0, d, s);
       }
       if (s.kind == MM && x86_mem(d, 64)) {
         return x86_simd(o, 0, 0, 0x7f, 0, 64, 0, s, d);
       }
-      if (vex && d.kind == XMM && s.kind == XMM && d.reg < 8 && s.reg >= 8) {
+      if (!sel && vex && d.kind == XMM && s.kind == XMM && d.reg < 8 && s.reg >= 8) {
         return x86_simd(o, 1, 0x66, 0xd6, 0, 128, 0, s, d);
       }
       if (d.kind == XMM && (s.kind == XMM || x86_mem(s, 64))) {
@@ -848,10 +907,11 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   }
   if (!strcmp(op, "movmskps") || !strcmp(op, "movmskpd") || !strcmp(op, "pmovmskb")) {
     int packed = op[0] == 'p';
-    return t.kind == NONE && d.kind == REG && d.width >= 32 &&
+    return t.kind == NONE && u.kind == NONE && d.kind == REG && d.width >= 32 &&
            (s.kind == XMM || (packed && s.kind == MM)) &&
            x86_simd(o, vex, (packed ? s.kind == XMM : op[7] == 'd') ? 0x66 : 0,
-                    packed ? 0xd7 : 0x50, d.width == 64, s.width, 0, d, s);
+                    packed ? 0xd7 : 0x50, sel == SIMD_W1 || d.width == 64, s.width, 0,
+                    d, s);
   }
   if (!strcmp(op, "cvtss2si") || !strcmp(op, "cvtsd2si") || !strcmp(op, "cvttss2si") ||
       !strcmp(op, "cvttsd2si")) {
@@ -861,7 +921,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
            x86_simd(o, vex, wide ? 0xf2 : 0xf3, trunc ? 0x2c : 0x2d, d.width == 64, 128,
                     0, d, s);
   }
-  return x86_vec_move(o, vex, op, d, s, t);
+  return u.kind == NONE && x86_vec_move(o, vex, op, d, s, t, sel);
 }
 
 /* BMI reuses VEX with L=0 and W selecting the general-purpose register size. */
