@@ -100,8 +100,10 @@ static int x87_mem_form(X86Output *o, const char *op, Operand d, Operand s) {
                 : f->flags & X87_REXW  ? 64
                                        : 0;
     if (*suffix) {
-      if (o->intel || (strcmp(suffix, f->suffix) &&
-                       (strcmp(suffix, "q") || strcmp(f->suffix, "ll")))) {
+      /* The s/l layout selectors also disambiguate unsized Intel memory. */
+      if ((o->intel && !(f->flags & (X87_ENV16 | X87_ENV32))) ||
+          (strcmp(suffix, f->suffix) &&
+           (strcmp(suffix, "q") || strcmp(f->suffix, "ll")))) {
         continue;
       }
     } else if (mem.width <= 0) {
@@ -127,6 +129,28 @@ static int x87_mem_form(X86Output *o, const char *op, Operand d, Operand s) {
   return 0;
 }
 
+static int x87_control(X86Output *o, const char *op) {
+  static const struct {
+    const char *name;
+    unsigned code;
+    int legacy_only;
+  } controls[] = {
+      {"fneni", 0xdbe0, 0},   {"feni", 0x9bdbe0, 0},
+      {"fndisi", 0xdbe1, 0},  {"fdisi", 0x9bdbe1, 0},
+      {"fnsetpm", 0xdbe4, 0}, {"fsetpm", 0x9bdbe4, 0},
+      {"femms", 0x0f0e, 0},   {"frstpm", 0xdbe5, 1},
+      {"ftstp", 0xd9e6, 1},   {"frint2", 0xdbfc, 1},
+      {"frichop", 0xddfc, 1}, {"frinear", 0xdffc, 1},
+  };
+  for (size_t i = 0; i < sizeof controls / sizeof *controls; ++i) {
+    if (!strcmp(op, controls[i].name)) {
+      return (!controls[i].legacy_only || o->mode != 64) &&
+             x86_opcode(o, 0, 0, controls[i].code, (Operand){0}, (Operand){0});
+    }
+  }
+  return x86_fixed(o, op);
+}
+
 /* Each nonzero column is the two-byte opcode with ST(i)'s low bits clear.
  * One-operand spellings imply ST(0) on the other side. */
 static int x86_x87(X86Output *o, const char *op, Operand d, Operand s) {
@@ -134,8 +158,18 @@ static int x86_x87(X86Output *o, const char *op, Operand d, Operand s) {
     const char *name;
     unsigned top_dest, stack_dest;
   } forms[] = {
-      {"fadd", 0xd8c0, 0xdcc0},  {"fmul", 0xd8c8, 0xdcc8}, {"fsub", 0xd8e0, 0xdce8},
-      {"fsubr", 0xd8e8, 0xdce0}, {"fdiv", 0xd8f0, 0xdcf8}, {"fdivr", 0xd8f8, 0xdcf0},
+      /* D8 and DC are both possible when both registers are ST(0). */
+#define X87_PAIR(name, top, stack) \
+  {#name, top, stack}, {#name ".d8", top, 0}, {#name ".dc", 0, stack}
+      X87_PAIR(fadd, 0xd8c0, 0xdcc0), X87_PAIR(fmul, 0xd8c8, 0xdcc8),
+      X87_PAIR(fsub, 0xd8e0, 0xdce8), X87_PAIR(fsubr, 0xd8e8, 0xdce0),
+      X87_PAIR(fdiv, 0xd8f0, 0xdcf8), X87_PAIR(fdivr, 0xd8f8, 0xdcf0),
+#undef X87_PAIR
+      /* Duplicate register encodings use their opcode and ModR/M base. */
+      {"fcom.dcd0", 0xdcd0, 0},  {"fcomp.dcd8", 0xdcd8, 0},
+      {"fcomp.ded0", 0xded0, 0}, {"fxch.ddc8", 0xddc8, 0},
+      {"fxch.dfc8", 0xdfc8, 0},  {"fstp.d9d8", 0, 0xd9d8},
+      {"fstp.dfd0", 0, 0xdfd0},  {"fstp.dfd8", 0, 0xdfd8},
       {"faddp", 0, 0xdec0},      {"fmulp", 0, 0xdec8},     {"fsubp", 0, 0xdee8},
       {"fsubrp", 0, 0xdee0},     {"fdivp", 0, 0xdef8},     {"fdivrp", 0, 0xdef0},
       {"fld", 0xd9c0, 0},        {"fxch", 0xd9c8, 0},      {"fst", 0, 0xddd0},
@@ -148,6 +182,9 @@ static int x86_x87(X86Output *o, const char *op, Operand d, Operand s) {
       {"fcmovnbe", 0xdbd0, 0},   {"fcmovnu", 0xdbd8, 0},
   };
 
+  if (d.kind == NONE) {
+    return s.kind == NONE && x87_control(o, op);
+  }
   if (d.kind == MEM || s.kind == MEM) {
     return x87_mem_form(o, op, d, s);
   }
