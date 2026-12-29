@@ -24,6 +24,14 @@ one float to 16 lanes and clears masked-off lanes. Use the `{evex}` prefix to
 select an EVEX encoding explicitly. Embedded rounding and suppress-all-exceptions
 decorators are unsupported.
 
+For Knights Corner instructions shared with AVX-512, use `{mvex}` to select
+MVEX. For example, `{mvex} vgatherdps 4(%rcx,%zmm4,4),%zmm2{%k3}` uses a ZMM
+index vector with scale 4. Intel syntax accepts the same operation as
+`{mvex} vgatherdps zmm2{k3},[rcx+zmm4*4+4]`. ZMM address indices are checked
+against the instruction's vector addressing mode. Unnamed KNC operations use
+`vundoc_` plus the lowercase suffix after `_512_` in the iced-x86 Code name.
+MVEX swizzles and conversion decorators are unsupported.
+
 `.code16`, `.code32` and `.code64` select instruction defaults within the same
 ELF64 object. Code starts in 64-bit mode. The assembler derives address-size
 and operand-size overrides from the registers and explicit data widths. Local

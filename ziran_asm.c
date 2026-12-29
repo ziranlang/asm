@@ -453,6 +453,11 @@ static int as_address_reg(const char *s, Operand *mem) {
   } else if (!as_register(s, &v)) {
     return as_numbered_vector(s) ? -2 : -1;
   }
+  /* VSIB vector indices do not set the address width. Keep them distinct
+   * from general registers and RIP until the encoder checks the opcode. */
+  if (v.kind == XMM && v.width == 512) {
+    return 32 + v.reg;
+  }
   if (v.kind != REG || v.width < 16 || (mem->address && mem->address != v.width)) {
     return -2;
   }
@@ -487,7 +492,8 @@ static int as_att_mem(Assembler *a, char *s, Operand *v) {
     return 0;
   }
   if (*parts[0] &&
-      (parts[0][0] != '%' || (v->base = as_address_reg(parts[0] + 1, v)) < 0)) {
+      (parts[0][0] != '%' || (v->base = as_address_reg(parts[0] + 1, v)) < 0 ||
+       v->base >= 32)) {
     return 0;
   }
   if (n > 1 &&
@@ -533,7 +539,12 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
     if (sign < 0) {
       return 0;
     }
-    if (v->base < 0) {
+    if (reg >= 32) {
+      if (v->index >= 0) {
+        return 0;
+      }
+      v->index = reg;
+    } else if (v->base < 0) {
       v->base = reg;
     } else if (v->index < 0) {
       if (reg == 4) {
@@ -825,17 +836,21 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   for (int i = 0; i < 4; ++i) {
     v[i] = as_empty();
   }
-  if (!strcmp(op, "{evex}")) {
+  if (!strcmp(op, "{evex}") || !strcmp(op, "{mvex}")) {
+    int mvex = op[1] == 'm';
     op = args;
     while (*args && !isspace((unsigned char)*args)) {
       ++args;
     }
-    if (!*args || *op != 'v') {
-      return as_fail(a, "invalid EVEX instruction");
+    if (!*args) {
+      return as_fail(a, "missing vector operands");
     }
     *args++ = 0;
+    if (*op != 'v' && !(mvex && (!strcmp(op, "clevict0") || !strcmp(op, "clevict1")))) {
+      return as_fail(a, "invalid vector instruction");
+    }
     args = as_strip(args);
-    v[0].evex = 1;
+    v[0].evex = mvex ? 2 : 1;
   }
   char stringop[32];
   if (!strcmp(op, "rep") || !strcmp(op, "repe") || !strcmp(op, "repne")) {
