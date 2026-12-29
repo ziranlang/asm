@@ -41,6 +41,18 @@ int main(void) {
   Operand target = {.kind = IMM, .symbol = "label"};
   Operand rip = mem(16, -1, 1, 0);
   rip.symbol = "table";
+  Operand mm1 = {.kind = MM, .width = 64, .reg = 1};
+  Operand mm7 = {.kind = MM, .width = 64, .reg = 7};
+  Operand narrow = mem(0, -1, 1, 0);
+  narrow.width = 32;
+  CHECK("pfadd", mm1, mm7, none, "\x0f\x0f\xcf\x9e", -1, -1);
+  CHECK("pavgusb", mm7, rip, none, "\x0f\x0f\x3d\0\0\0\0\xbf", 3, -1);
+  CHECK("pi2fw", mm1, mem(13, 12, 4, 8), none, "\x43\x0f\x0f\x4c\xa5\x08\x0c", 5, -1);
+  CHECK("pfmul", mm1, narrow, none, "", -1, -1);
+  CHECK("pfmul", xmm(1), mm7, none, "", -1, -1);
+  CHECK("pfmul", mm1, mm7, number(1), "", -1, -1);
+  CHECK("pfrcpv", mm1, mm7, none, "", -1, -1);
+  CHECK("vpfmul", mm1, mm7, none, "", -1, -1);
   CHECK("jnz", target, none, none, "\x0f\x85\0\0\0\0", -1, 2);
   CHECK("call", target, none, none, "\xe8\0\0\0\0", -1, 1);
   CHECK("call", reg(9, 64), none, none, "\x41\xff\xd1", -1, -1);

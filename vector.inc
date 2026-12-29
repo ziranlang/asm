@@ -413,6 +413,37 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
       return 0;
     }
   }
+  /* 3DNow! uses one shared opcode. The final selector follows the entire
+   * ModR/M address, including any SIB and displacement, and is never a fixup. */
+  if (d.kind == MM && t.kind == NONE && u.kind == NONE &&
+      (s.kind == MM || x86_mem(s, 64))) {
+    static const struct {
+      const char *name;
+      unsigned char selector;
+    } packed[] = {
+        {"pi2fw", 0x0c},    {"pi2fd", 0x0d},    {"pf2iw", 0x1c},    {"pf2id", 0x1d},
+        {"pfrcpv", 0x86},   {"pfrsqrtv", 0x87}, {"pfnacc", 0x8a},   {"pfpnacc", 0x8e},
+        {"pfcmpge", 0x90},  {"pfmin", 0x94},    {"pfrcp", 0x96},    {"pfrsqrt", 0x97},
+        {"pfsub", 0x9a},    {"pfadd", 0x9e},    {"pfcmpgt", 0xa0},  {"pfmax", 0xa4},
+        {"pfrcpit1", 0xa6}, {"pfrsqit1", 0xa7}, {"pfsubr", 0xaa},   {"pfacc", 0xae},
+        {"pfcmpeq", 0xb0},  {"pfmul", 0xb4},    {"pfrcpit2", 0xb6}, {"pmulhrw", 0xb7},
+        {"pswapd", 0xbb},   {"pavgusb", 0xbf}};
+
+    for (size_t i = 0; i < sizeof packed / sizeof *packed; i++) {
+      if (!strcmp(op, packed[i].name)) {
+        /* The two Cyrix extensions have no long-mode encoding. */
+        if (o->mode == 64 &&
+            (packed[i].selector == 0x86 || packed[i].selector == 0x87)) {
+          return 0;
+        }
+        if (!x86_modrm(o, 0, 0, 0x0f0f, d, s)) {
+          return 0;
+        }
+        o->bytes[o->n++] = packed[i].selector;
+        return 1;
+      }
+    }
+  }
   if (!strcmp(op, "movddup")) {
     return d.kind == XMM && t.kind == NONE && u.kind == NONE &&
            (x86_vec(s, d.width) || x86_mem(s, d.width == 128 ? 64 : 256)) &&
