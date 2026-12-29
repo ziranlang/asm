@@ -30,7 +30,24 @@ int main(int argc, char **argv) {
                        ".intel_syntax noprefix\nmov rax,[rbx+rcx*3]",
                        ".double 1.0bad",
                        "vshufpd $1,%ymm3,%ymm2,%xmm1",
-                       "vaddps %ymm16,%ymm4,%ymm2",
+                       "vaddps %ymm32,%ymm4,%ymm2",
+                       ".code16 32",
+                       ".code32\nmovq %rdi,%rax",
+                       ".code16\nmovw %r8w,%ax",
+                       ".code16\nmovb %dil,%dl",
+                       ".code16\nmovl (%bx,%si,2),%eax",
+                       ".code16\nmovw (%bx,%bp),%ax",
+                       ".code32\nmovl (%rsp),%ecx",
+                       ".code64\nmovw (%bx),%dx",
+                       ".code16\nmovw (%sp),%ax",
+                       ".code16\nmovw (%eax,%si),%cx",
+                       ".code32\nmovaps %xmm8,%xmm1",
+                       ".code32\npushq $1",
+                       ".code32\ncdqe",
+                       ".code32\ncall *%r8",
+                       ".code16\njmp 1f\n.zero 32768\n1: ret",
+                       ".code32\n.intel_syntax noprefix\nmov esi,[ebx+di]",
+                       ".code16\nmovw 65536,%bx",
                        "popcntl %ecx,%rax",
                        ".intel_syntax noprefix\nvaddps ymm0,ymm2,xmmword ptr [rdi]",
                        ".size name,.-name"};
@@ -39,6 +56,25 @@ int main(int argc, char **argv) {
   }
   reject("nop\0ret", 7);
   reject(NULL, 0);
+  /* Exercise local rel16 and rel32 branches, addressing overrides in both
+   * directions, a BP zero displacement, and restoration of long mode. */
+  const char modes[] = ".code16\n1: movw 3(%bp,%di),%cx\nmovw (%bp),%ax\n"
+                       "movl (%ebx,%esi,4),%ecx\njnz 1b\ncall 2f\n.byte 0\n2: ret\n"
+                       ".code32\n.intel_syntax noprefix\nmov ax,word ptr [di+bx+8]\n"
+                       "mov ecx,dword ptr [ebp]\njmp 3f\n.byte 0\n3: ret\n"
+                       ".code64\nmov r9,[r8+8]\nret\n";
+  const unsigned char expected[] = {
+      0x8b, 0x4b, 3, 0x8b, 0x46, 0,    0x67, 0x66, 0x8b, 0x0c, 0xb3, 0x0f, 0x85, 0xf1,
+      0xff, 0xe8, 1, 0,    0,    0xc3, 0x67, 0x66, 0x8b, 0x41, 8,    0x8b, 0x4d, 0,
+      0xe9, 1,    0, 0,    0,    0,    0xc3, 0x4d, 0x8b, 0x48, 8,    0xc3};
+  unsigned char *mixed = NULL;
+  size_t length = 0;
+  char diagnostic[256];
+  assert(ziran_asm_x86_64(modes, sizeof modes - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + sizeof expected &&
+         !memcmp(mixed + 64, expected, sizeof expected));
+  free(mixed);
   const char src[] =
       ".section .rodata\n.Lbase: .long 39\n.org .Lbase+8\n.double 0.5\n"
       ".text\n.globl answer\n.type answer,@function\nanswer:\n.cfi_startproc\n"

@@ -17,7 +17,13 @@ generator can pass text directly. The assembler performs no file or process I/O.
 The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
 order and bracketed addresses. `.att_syntax` switches back. Supported operations
 include integer arithmetic, shifts, bit manipulation, control flow, string
-instructions and subsets of x87, MMX, SSE, AVX, AVX2 and FMA3. Local branches use rel32, including forward and backward numeric labels.
+instructions and subsets of x87, MMX, SSE, AVX, AVX2 and FMA3.
+
+`.code16`, `.code32` and `.code64` select instruction defaults within the same
+ELF64 object. Code starts in 64-bit mode. The assembler derives address-size
+and operand-size overrides from the registers and explicit data widths. Local
+branches use rel16 in 16-bit code and rel32 otherwise, including forward and
+backward numeric labels.
 Cross-section and external references use explicit ELF RELA addends. Directives
 cover macros, repetition, conditionals, integer and floating-point data, strings,
 section stacks, alignment, COMDAT groups, symbol metadata and x86-64 call frame

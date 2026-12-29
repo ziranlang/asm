@@ -2,6 +2,9 @@
  * instruction table stores 0F xx as xx and 0F 38/3A xx as 38xx/3Axx. */
 static int x86_simd(X86Output *o, int vex, int prefix, unsigned code, int w, int length,
                     int v, Operand reg, Operand rm) {
+  if (w && o->mode != 64) {
+    return 0;
+  }
   if (!vex) {
     return x86_modrm(o, prefix, w ? 64 : 0, (code > 255 ? 0x0f0000 : 0x0f00) | code,
                      reg, rm);

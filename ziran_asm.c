@@ -16,7 +16,15 @@
  * into growable tables across calls that can intern a name. */
 enum { ASM_LIMIT = 64 * 1024 * 1024, ASM_SECTIONS = 128, ASM_NEST = 64 };
 
-enum { RX_64 = 1, RX_PC32 = 2, RX_PLT32 = 4, RX_32 = 10, RX_32S = 11 };
+enum {
+  RX_64 = 1,
+  RX_PC32 = 2,
+  RX_PLT32 = 4,
+  RX_32 = 10,
+  RX_32S = 11,
+  RX_16 = 12,
+  RX_PC16 = 13
+};
 
 typedef struct {
   unsigned text, frame, depth;
@@ -33,7 +41,7 @@ typedef struct {
   size_t nsym, nrel, symcap, relcap;
   unsigned numbers[10];
   AsmCFI cfi;
-  int intel;
+  int intel, mode;
   const char *reason;
 } Assembler;
 
@@ -324,13 +332,16 @@ static int as_finish(Assembler *a) {
     ziran_elf_reloc r = a->relocs[i];
     ziran_elf_symbol *s = &a->symbols[r.symbol - 1];
     if (s->section == r.section && !s->bind &&
-        (r.type == RX_PC32 || r.type == RX_PLT32)) {
+        (r.type == RX_PC32 || r.type == RX_PLT32 || r.type == RX_PC16)) {
+      int size = r.type == RX_PC16 ? 2 : 4;
+      int64_t min = size == 2 ? INT16_MIN : INT32_MIN,
+              max = size == 2 ? INT16_MAX : INT32_MAX;
       int64_t d = (int64_t)s->value - (int64_t)r.offset;
-      if (r.addend < INT32_MIN - d || r.addend > INT32_MAX - d) {
+      if (r.addend < min - d || r.addend > max - d) {
         return as_fail(a, "relative offset out of range");
       }
       as_put((unsigned char *)a->sections[r.section - 1].data + r.offset,
-             (uint64_t)(d + r.addend), 4);
+             (uint64_t)(d + r.addend), size);
     } else {
       a->relocs[keep++] = r;
     }
@@ -340,7 +351,7 @@ static int as_finish(Assembler *a) {
 }
 
 static Operand as_empty(void) {
-  Operand x = {NONE, 0, -1, -1, -1, 1, 0, NULL};
+  Operand x = {.reg = -1, .base = -1, .index = -1, .scale = 1};
   return x;
 }
 
@@ -402,12 +413,22 @@ static int as_register(const char *s, Operand *v) {
   return 1;
 }
 
-static int as_address_reg(const char *s) {
+/* A register fixes the address width, independently of the data width.
+ * Distinguish a non-register term (-1) from an invalid register (-2). */
+static int as_address_reg(const char *s, Operand *mem) {
   Operand v = as_empty();
-  if (!strcmp(s, "rip")) {
-    return 16;
+  if (!strcmp(s, "rip") || !strcmp(s, "eip")) {
+    v.kind = REG;
+    v.reg = 16;
+    v.width = *s == 'r' ? 64 : 32;
+  } else if (!as_register(s, &v)) {
+    return -1;
   }
-  return as_register(s, &v) && v.kind == REG && v.width == 64 ? v.reg : -1;
+  if (v.kind != REG || v.width < 16 || (mem->address && mem->address != v.width)) {
+    return -2;
+  }
+  mem->address = v.width;
+  return v.reg;
 }
 
 static int as_scale(const char *s, Operand *v) {
@@ -437,10 +458,11 @@ static int as_att_mem(Assembler *a, char *s, Operand *v) {
     return 0;
   }
   if (*parts[0] &&
-      (parts[0][0] != '%' || (v->base = as_address_reg(parts[0] + 1)) < 0)) {
+      (parts[0][0] != '%' || (v->base = as_address_reg(parts[0] + 1, v)) < 0)) {
     return 0;
   }
-  if (n > 1 && (parts[1][0] != '%' || (v->index = as_address_reg(parts[1] + 1)) < 0)) {
+  if (n > 1 &&
+      (parts[1][0] != '%' || (v->index = as_address_reg(parts[1] + 1, v)) < 0)) {
     return 0;
   }
   if (n == 3 && !as_scale(parts[2], v)) {
@@ -460,9 +482,9 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
   if (star) {
     *star = 0;
     char *left = as_strip(s), *right = as_strip(star + 1);
-    int index = as_address_reg(left);
-    if (index < 0) {
-      index = as_address_reg(right);
+    int index = as_address_reg(left, v);
+    if (index == -1) {
+      index = as_address_reg(right, v);
       right = left;
     }
     if (index >= 0) {
@@ -474,7 +496,10 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
     }
     return 0;
   }
-  int reg = as_address_reg(s);
+  int reg = as_address_reg(s, v);
+  if (reg == -2) {
+    return 0;
+  }
   if (reg >= 0) {
     if (sign < 0) {
       return 0;
@@ -677,16 +702,13 @@ static int as_mnemonic(char *op, Operand *v) {
     if (strlen(scalar[i]) != n - 1 || strncmp(op, scalar[i], n - 1)) {
       continue;
     }
-    op[n - 1] = 0;
-    if ((!strcmp(op, "leave") || !strcmp(op, "ret") || !strcmp(op, "call") ||
-         !strcmp(op, "jmp")) &&
-        w != 64) {
-      return 0;
+    if ((!strcmp(scalar[i], "ret") || !strcmp(scalar[i], "leave")) &&
+        v[0].kind == NONE) {
+      return 1;
     }
-    if (!strcmp(op, "push") && v[0].kind == IMM) {
-      if (w != 16 && w != 64) {
-        return 0;
-      }
+    op[n - 1] = 0;
+    if (v[0].kind == IMM && (!strcmp(op, "push") || !strcmp(op, "call") ||
+                             !strcmp(op, "jmp") || !strcmp(op, "ret"))) {
       v[0].width = w;
     }
     if (v[0].kind == REG && v[0].width != w) {
@@ -718,7 +740,8 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     *args = 0;
   }
   int n = as_fields(args, parts, 4);
-  int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq");
+  int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq") ||
+               !strcmp(op, "callw") || !strcmp(op, "calll");
   if (n < 0) {
     return as_fail(a, "invalid operand list");
   }
@@ -735,7 +758,8 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   }
   unsigned char bytes[16];
   int disp = -1, imm = -1;
-  int len = encode_x86(op, v[0], v[1], v[2], v[3], bytes, &disp, &imm);
+  int len =
+      encode_x86(a->mode, a->intel, op, v[0], v[1], v[2], v[3], bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
   }
@@ -745,18 +769,18 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     }
     int mem = v[i].kind == MEM;
     int offset = mem ? disp : imm;
-    if (offset < 0 || offset > len - 4) {
+    int address = v[i].address ? v[i].address : a->mode;
+    int width = mem ? (address == 16 ? 2 : 4) : len - offset;
+    if (offset < 0 || (width != 2 && width != 4 && width != 8) ||
+        offset > len - width) {
       return as_fail(a, "invalid symbolic operand");
     }
     int relative = mem ? v[i].base == 16 : branch;
-    int width = mem ? 4 : len - offset;
-    if (width != 4 && width != 8) {
-      return 0;
-    }
-    unsigned type = relative                  ? (mem ? RX_PC32 : RX_PLT32)
-                    : width == 8              ? RX_64
-                    : mem || v[0].width == 64 ? RX_32S
-                                              : RX_32;
+    unsigned type = width == 2   ? (relative ? RX_PC16 : RX_16)
+                    : relative   ? (mem || a->mode != 64 ? RX_PC32 : RX_PLT32)
+                    : width == 8 ? RX_64
+                    : (mem ? address == 64 : v[0].width == 64) ? RX_32S
+                                                               : RX_32;
     int64_t adjustment = relative ? len - offset : 0;
     if (v[i].value < INT64_MIN + adjustment) {
       return 0;
@@ -871,7 +895,8 @@ static int as_cfi(Assembler *a, const char *op, char *args) {
   if (n < 1) {
     return 0;
   }
-  int reg = as_address_reg(p[0] + (*p[0] == '%'));
+  Operand addr = {.address = 64};
+  int reg = as_address_reg(p[0] + (*p[0] == '%'), &addr);
   if (reg < 0 || reg > 15) {
     return 0;
   }
@@ -1011,7 +1036,10 @@ static int as_data(Assembler *a, char **p, int n, int width) {
       return 0;
     }
     if (x.symbol) {
-      if (width < 4 || !as_fix(a, as_symbol(a, x.symbol), width == 8 ? RX_64 : RX_32,
+      if (width < 2 || !as_fix(a, as_symbol(a, x.symbol),
+                               width == 8   ? RX_64
+                               : width == 2 ? RX_16
+                                            : RX_32,
                                as_here(a), x.value)) {
         return 0;
       }
@@ -1025,6 +1053,13 @@ static int as_data(Assembler *a, char **p, int n, int width) {
 }
 
 static int as_directive(Assembler *a, char *op, char *args) {
+  if (!strcmp(op, ".code16") || !strcmp(op, ".code32") || !strcmp(op, ".code64")) {
+    if (*args || a->cfi.text) {
+      return as_fail(a, "invalid code mode switch");
+    }
+    a->mode = op[5] == '1' ? 16 : op[5] == '3' ? 32 : 64;
+    return 1;
+  }
   if (!strcmp(op, ".intel_syntax")) {
     a->intel = 1;
     return !strcmp(args, "noprefix");
@@ -1034,6 +1069,9 @@ static int as_directive(Assembler *a, char *op, char *args) {
     return !*args || !strcmp(args, "prefix");
   }
   if (!strncmp(op, ".cfi_", 5)) {
+    if (a->mode != 64) {
+      return as_fail(a, "call frame information requires .code64");
+    }
     unsigned saved = a->section;
     int ok = as_cfi(a, op, args);
     a->section = saved;
@@ -1238,6 +1276,7 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
     return 0;
   }
   Assembler a = {0};
+  a.mode = 64;
   a.section = as_section(&a, ".text", 6, 1);
   unsigned line = 0;
   int ok = a.section != 0;

@@ -30,7 +30,7 @@ static Operand mem(int base, int index, int scale, int64_t offset) {
   do {                                                                                 \
     unsigned char bytes[16];                                                           \
     int displacement = -2, immediate = -2;                                             \
-    int n = encode_x86(op, d, s, t, u, bytes, &displacement, &immediate);              \
+    int n = encode_x86(64, 0, op, d, s, t, u, bytes, &displacement, &immediate);       \
     assert(n == (int)sizeof(expected) - 1);                                            \
     assert(!memcmp(bytes, expected, (size_t)n));                                       \
     assert(displacement == (disp) && immediate == (imm));                              \

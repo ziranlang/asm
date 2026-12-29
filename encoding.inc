@@ -1,10 +1,11 @@
-/* x86-64 legacy and SSE encodings. The parser supplies Intel operand order. */
+/* x86 encodings for 16-, 32- and 64-bit code. The parser supplies Intel operand order.
+ */
 #include "encoding.h"
 #include <string.h>
 
 typedef struct {
   unsigned char *bytes;
-  int n, disp, imm;
+  int n, disp, imm, mode, address, intel;
 } X86Output;
 
 static int x86_fits32(int64_t v) {
@@ -15,25 +16,69 @@ static int x86_small(Operand a) {
   return !a.symbol && a.value >= -128 && a.value <= 127;
 }
 
-static int x86_valid(Operand a) {
+/* The 16-bit address map has four pairs and four single registers. There
+ * is no scale field. The direct-address form shares rm=6 with BP. */
+static int x86_rm16(Operand a) {
+  int base = a.base, index = a.index;
+  if (index >= 0 && (base < 0 || base == 6 || base == 7)) {
+    int old = base;
+    base = index;
+    index = old;
+  }
+  if (a.scale != 1) {
+    return -1;
+  }
+  if (index < 0) {
+    return base < 0    ? 6
+           : base == 3 ? 7
+           : base == 5 ? 6
+           : base == 6 ? 4
+           : base == 7 ? 5
+                       : -1;
+  }
+  if ((base != 3 && base != 5) || (index != 6 && index != 7)) {
+    return -1;
+  }
+  return (base == 5 ? 2 : 0) + (index == 7);
+}
+
+static int x86_valid(Operand a, int mode) {
   switch (a.kind) {
   case NONE:
   case IMM:
     return 1;
   case REG:
+    if (mode != 64 && (a.width == 64 || (a.reg >= 8 && a.reg < 16) ||
+                       (a.width == 8 && a.reg >= 4 && a.reg < 8))) {
+      return 0;
+    }
     /* 4..7 are SPL through DIL. AH through BH have separate IDs 16..19. */
     return a.reg >= 0 && (a.reg < 16 || (a.width == 8 && a.reg < 20)) &&
            (a.width == 8 || a.width == 16 || a.width == 32 || a.width == 64);
+  case ST:
+    return a.reg >= 0 && a.reg < 8 && a.width == 80;
+  case KREG:
   case MM:
     return a.reg >= 0 && a.reg < 8 && a.width == 64;
   case XMM:
-    return a.reg >= 0 && a.reg < 16 && (a.width == 128 || a.width == 256);
-  case MEM:
+    return a.reg >= 0 && a.reg < (mode == 64 ? 16 : 8) &&
+           (a.width == 128 || a.width == 256);
+  case MEM: {
+    int address = a.address ? a.address : mode;
+    if ((mode != 64 && (address == 64 || a.base >= 8 || a.index >= 8)) ||
+        (mode == 64 && address == 16)) {
+      return 0;
+    }
+    if (address == 16) {
+      return x86_rm16(a) >= 0 && a.value >= INT16_MIN && a.value <= UINT16_MAX;
+    }
     return a.base >= -1 && a.base <= 16 && a.index >= -1 && a.index < 16 &&
            a.index != 4 && !(a.base == 16 && a.index >= 0) &&
            (a.scale == 1 || (a.index < 0 && (a.scale == 0 || a.scale == -1)) ||
             (a.index >= 0 && (a.scale == 2 || a.scale == 4 || a.scale == 8))) &&
-           x86_fits32(a.value);
+           (x86_fits32(a.value) ||
+            (address == 32 && a.value >= 0 && a.value <= UINT32_MAX));
+  }
   }
   return 0;
 }
@@ -47,7 +92,7 @@ static int x86_rm(Operand a, int width) {
 }
 
 static int x86_id(Operand r) {
-  return r.reg >= 16 ? r.reg - 12 : r.reg;
+  return r.kind == REG && r.reg >= 16 ? r.reg - 12 : r.reg;
 }
 
 static void x86_little(X86Output *o, uint64_t value, int size) {
@@ -59,7 +104,7 @@ static void x86_little(X86Output *o, uint64_t value, int size) {
 
 /* width is the effective operand size, including sign extension of imm32. */
 static int x86_immediate(X86Output *o, Operand a, int size, int width) {
-  if (a.kind != IMM || (a.symbol && size < 4)) {
+  if (a.kind != IMM || (a.symbol && size < 2)) {
     return 0;
   }
   if ((size == 1 && (a.value < -128 || a.value > 255)) ||
@@ -88,11 +133,12 @@ static int x86_opcode(X86Output *o, int prefix, int width, unsigned opcode, Oper
   if (prefix) {
     o->bytes[o->n++] = prefix;
   }
-  if (width == 16) {
+  if ((width == 16 && o->mode != 16) || (width == 32 && o->mode == 16)) {
     o->bytes[o->n++] = 0x66;
   }
   if (rex || x86_low_byte(reg) || x86_low_byte(rm)) {
-    if ((reg.kind == REG && reg.reg >= 16) || (rm.kind == REG && rm.reg >= 16)) {
+    if (o->mode != 64 || (reg.kind == REG && reg.reg >= 16) ||
+        (rm.kind == REG && rm.reg >= 16)) {
       return 0;
     }
     o->bytes[o->n++] = 0x40 | rex;
@@ -117,9 +163,22 @@ static int x86_address(X86Output *o, Operand reg, Operand rm) {
     o->bytes[o->n++] = 0xc0 | field | (x86_id(rm) & 7);
     return 1;
   }
+  if (o->address == 16) {
+    int direct = rm.base < 0 && rm.index < 0;
+    int id = x86_rm16(rm);
+    int mod = direct                             ? 0
+              : rm.symbol || rm.value || id == 6 ? (x86_small(rm) ? 1 : 2)
+                                                 : 0;
+    o->bytes[o->n++] = (mod << 6) | field | id;
+    if (direct || mod) {
+      o->disp = o->n;
+      x86_little(o, rm.value, mod == 1 ? 1 : 2);
+    }
+    return 1;
+  }
   int base = rm.base, index = rm.index;
   int rip = base == 16, no_base = base < 0;
-  int sib = !rip && (no_base || index >= 0 || (base & 7) == 4);
+  int sib = !rip && ((no_base && o->mode == 64) || index >= 0 || (base & 7) == 4);
   int mod = 0, size = 0;
   if (rip || no_base) {
     size = 4;
@@ -127,7 +186,7 @@ static int x86_address(X86Output *o, Operand reg, Operand rm) {
     size = x86_small(rm) ? 1 : 4;
     mod = size == 1 ? 1 : 2;
   }
-  o->bytes[o->n++] = (mod << 6) | field | (sib ? 4 : rip ? 5 : base & 7);
+  o->bytes[o->n++] = (mod << 6) | field | (sib ? 4 : (rip || no_base) ? 5 : base & 7);
   if (sib) {
     int scale = rm.scale == 8 ? 3 : rm.scale == 4 ? 2 : rm.scale == 2 ? 1 : 0;
     o->bytes[o->n++] =
@@ -174,6 +233,39 @@ static int x86_condition(const char *suffix) {
 }
 
 static int x86_fixed(X86Output *o, const char *op) {
+  static const struct {
+    const char *name;
+    int width, opcode;
+  } sized[] = {{"cbw", 16, 0x98},    {"cbtw", 16, 0x98},   {"cwde", 32, 0x98},
+               {"cwtl", 32, 0x98},   {"cdqe", 64, 0x98},   {"cltq", 64, 0x98},
+               {"cwd", 16, 0x99},    {"cwtd", 16, 0x99},   {"cdq", 32, 0x99},
+               {"cltd", 32, 0x99},   {"cqo", 64, 0x99},    {"cqto", 64, 0x99},
+               {"pushfw", 16, 0x9c}, {"pushfd", 32, 0x9c}, {"pushfl", 32, 0x9c},
+               {"pushfq", 64, 0x9c}, {"pushf", 0, 0x9c},   {"popfw", 16, 0x9d},
+               {"popfd", 32, 0x9d},  {"popfl", 32, 0x9d},  {"popfq", 64, 0x9d},
+               {"popf", 0, 0x9d},    {"retw", 16, 0xc3},   {"retl", 32, 0xc3},
+               {"retq", 64, 0xc3},   {"leavew", 16, 0xc9}, {"leavel", 32, 0xc9},
+               {"leaveq", 64, 0xc9}};
+
+  for (size_t i = 0; i < sizeof sized / sizeof *sized; ++i) {
+    if (strcmp(op, sized[i].name)) {
+      continue;
+    }
+    int w = sized[i].width;
+    if (sized[i].opcode >= 0x9c) {
+      if ((w == 32 && o->mode == 64) || (w == 64 && o->mode != 64)) {
+        return 0;
+      }
+      if (w == 64) {
+        w = 0;
+      }
+    }
+    return x86_opcode(o, 0, w, sized[i].opcode, (Operand){0}, (Operand){0});
+  }
+  if (o->mode != 64 && !strcmp(op, "endbr64")) {
+    return 0;
+  }
+
   /* Fixed encodings in instruction-stream order. */
   static const struct {
     const char *name;
@@ -182,13 +274,7 @@ static int x86_fixed(X86Output *o, const char *op) {
       {"ret", 0xc3},           {"nop", 0x90},           {"clc", 0xf8},
       {"stc", 0xf9},           {"cmc", 0xf5},           {"cld", 0xfc},
       {"std", 0xfd},           {"sahf", 0x9e},          {"lahf", 0x9f},
-      {"leave", 0xc9},         {"cbw", 0x6698},         {"cbtw", 0x6698},
-      {"cwde", 0x98},          {"cwtl", 0x98},          {"cdqe", 0x4898},
-      {"cltq", 0x4898},        {"cwd", 0x6699},         {"cwtd", 0x6699},
-      {"cdq", 0x99},           {"cltd", 0x99},          {"cqo", 0x4899},
-      {"cqto", 0x4899},        {"pushfw", 0x669c},      {"pushf", 0x9c},
-      {"pushfq", 0x9c},        {"popfw", 0x669d},       {"popf", 0x9d},
-      {"popfq", 0x9d},         {"pause", 0xf390},       {"syscall", 0x0f05},
+      {"leave", 0xc9},         {"pause", 0xf390},       {"syscall", 0x0f05},
       {"endbr32", 0xf30f1efb}, {"endbr64", 0xf30f1efa}, {"lfence", 0x0faee8},
       {"mfence", 0x0faef0},    {"sfence", 0x0faef8},    {"cpuid", 0x0fa2},
       {"rdtsc", 0x0f31},       {"rdtscp", 0x0f01f9},    {"rdpmc", 0x0f33},
@@ -240,20 +326,27 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
   int w = a.width;
   if (op[0] == 'j' || !strcmp(op, "call")) {
     int call = op[0] == 'c', jump = !strcmp(op, "jmp");
+    if (!w) {
+      w = o->mode;
+    }
+    if (o->mode == 64 ? w != 64 : (w != 16 && w != 32)) {
+      return 0;
+    }
+    int prefix_width = w == 64 ? 0 : w;
     if (a.kind != IMM) {
-      return (jump || call) && x86_rm(a, 64) && x86_group(o, 0, 0xff, call ? 2 : 4, a);
+      return (jump || call) && x86_rm(a, w) &&
+             x86_group(o, prefix_width, 0xff, call ? 2 : 4, a);
     }
-    if (call || jump) {
-      o->bytes[o->n++] = call ? 0xe8 : 0xe9;
-    } else {
-      int cc = x86_condition(op + 1);
-      if (cc < 0) {
-        return 0;
-      }
-      o->bytes[o->n++] = 0x0f;
-      o->bytes[o->n++] = 0x80 + cc;
+    int cc = x86_condition(op + 1);
+    if (!call && !jump && cc < 0) {
+      return 0;
     }
-    return x86_immediate(o, a, 4, 64);
+    return x86_opcode(o, 0, prefix_width,
+                      call   ? 0xe8
+                      : jump ? 0xe9
+                             : 0x0f80 + cc,
+                      (Operand){0}, (Operand){0}) &&
+           x86_immediate(o, a, w == 16 ? 2 : 4, w);
   }
   if (!strncmp(op, "set", 3)) {
     int cc = x86_condition(op + 3);
@@ -261,8 +354,12 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
   }
   if (!strcmp(op, "ret") || !strcmp(op, "int")) {
     int ret = op[0] == 'r';
-    o->bytes[o->n++] = ret ? 0xc2 : 0xcd;
-    return x86_immediate(o, a, ret ? 2 : 1, ret ? 16 : 8);
+    if (ret && w && w != 16 && w != (o->mode == 64 ? 64 : 32)) {
+      return 0;
+    }
+    return x86_opcode(o, 0, w == 64 ? 0 : w, ret ? 0xc2 : 0xcd, (Operand){0},
+                      (Operand){0}) &&
+           x86_immediate(o, a, ret ? 2 : 1, ret ? 16 : 8);
   }
   if (!strcmp(op, "rdrand") || !strcmp(op, "rdseed")) {
     return a.kind == REG && w >= 16 && x86_group(o, w, 0x0fc7, op[2] == 'r' ? 6 : 7, a);
@@ -292,20 +389,25 @@ static int x86_unary(X86Output *o, const char *op, Operand a) {
   }
   if (!strcmp(op, "push") || !strcmp(op, "pop")) {
     int pop = op[1] == 'o';
-    if (!pop && a.kind == IMM) {
-      int small = x86_small(a);
-      if (w == 16) {
-        o->bytes[o->n++] = 0x66;
-      }
-      o->bytes[o->n++] = small ? 0x6a : 0x68;
-      return x86_immediate(o, a, small ? 1 : w == 16 ? 2 : 4, w == 16 ? 16 : 64);
+    if (!w) {
+      w = o->mode;
     }
-    if (!x86_rm(a, 64) && !x86_rm(a, 16)) {
+    if (w != 16 && w != (o->mode == 64 ? 64 : 32)) {
       return 0;
     }
-    return a.kind == REG
-               ? x86_plus_reg(o, w == 16 ? 16 : 0, pop ? 0x58 : 0x50, a)
-               : x86_group(o, w == 16 ? 16 : 0, pop ? 0x8f : 0xff, pop ? 0 : 6, a);
+    int width = w == 64 ? 0 : w;
+    if (!pop && a.kind == IMM) {
+      int small = x86_small(a);
+      return x86_opcode(o, 0, width, small ? 0x6a : 0x68, (Operand){0}, (Operand){0}) &&
+             x86_immediate(o, a,
+                           small     ? 1
+                           : w == 16 ? 2
+                                     : 4,
+                           w);
+    }
+    return x86_rm(a, w) &&
+           (a.kind == REG ? x86_plus_reg(o, width, pop ? 0x58 : 0x50, a)
+                          : x86_group(o, width, pop ? 0x8f : 0xff, pop ? 0 : 6, a));
   }
   if (!strcmp(op, "bswap")) {
     return a.kind == REG && (w == 32 || w == 64) && x86_plus_reg(o, w, 0x0fc8, a);
@@ -563,13 +665,31 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
-static int encode_x86(const char *op, Operand dst, Operand src, Operand third,
-                      Operand fourth, unsigned char bytes[16], int *disp, int *imm) {
-  X86Output o = {bytes, 0, -1, -1};
+static int encode_x86(int mode, int intel, const char *op, Operand dst, Operand src,
+                      Operand third, Operand fourth, unsigned char bytes[16], int *disp,
+                      int *imm) {
+  X86Output o = {bytes, 0, -1, -1, mode, mode, intel};
   *disp = *imm = -1;
-  if (!op || !x86_valid(dst) || !x86_valid(src) || !x86_valid(third) ||
-      !x86_valid(fourth)) {
+  if (!op || (mode != 16 && mode != 32 && mode != 64)) {
     return 0;
+  }
+  Operand operands[] = {dst, src, third, fourth};
+  int address = 0;
+  for (int i = 0; i < 4; ++i) {
+    Operand v = operands[i];
+    if (!x86_valid(v, mode)) {
+      return 0;
+    }
+    if (v.kind == MEM && v.address) {
+      if (address && address != v.address) {
+        return 0;
+      }
+      address = v.address;
+    }
+  }
+  if (address && address != mode) {
+    o.address = address;
+    o.bytes[o.n++] = 0x67;
   }
   int ok;
   if (dst.kind == XMM || src.kind == XMM || dst.kind == MM || src.kind == MM ||

@@ -3,11 +3,12 @@
 
 #include <stdint.h>
 
-typedef enum { NONE, REG, MEM, IMM, MM, XMM } Kind;
+typedef enum { NONE, REG, MEM, IMM, MM, XMM, ST, KREG } Kind;
 
 typedef struct {
   Kind kind;
-  int width, reg, base, index, scale;
+  int width, reg, base, index, scale, address;
+  int mask, zero, broadcast;
   int64_t value;
   const char *symbol;
 } Operand;
