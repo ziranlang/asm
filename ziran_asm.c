@@ -24,7 +24,8 @@ enum {
   RX_32 = 10,
   RX_32S = 11,
   RX_16 = 12,
-  RX_PC16 = 13
+  RX_PC16 = 13,
+  RX_PC8 = 15
 };
 
 typedef struct {
@@ -343,10 +344,10 @@ static int as_finish(Assembler *a) {
     ziran_elf_reloc r = a->relocs[i];
     ziran_elf_symbol *s = &a->symbols[r.symbol - 1];
     if (s->section == r.section && !s->bind &&
-        (r.type == RX_PC32 || r.type == RX_PLT32 || r.type == RX_PC16)) {
-      int size = r.type == RX_PC16 ? 2 : 4;
-      int64_t min = size == 2 ? INT16_MIN : INT32_MIN,
-              max = size == 2 ? INT16_MAX : INT32_MAX;
+        (r.type == RX_PC32 || r.type == RX_PLT32 || r.type == RX_PC16 ||
+         r.type == RX_PC8)) {
+      int size = r.type == RX_PC8 ? 1 : r.type == RX_PC16 ? 2 : 4;
+      int64_t min = -(INT64_C(1) << (8 * size - 1)), max = -min - 1;
       int64_t d = (int64_t)s->value - (int64_t)r.offset;
       if (r.addend < min - d || r.addend > max - d) {
         return as_fail(a, "relative offset out of range");
@@ -668,7 +669,7 @@ static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
   }
   if (branch && *s != '*') {
     v->kind = IMM;
-    return as_value(a, s, v, 1) && v->symbol;
+    return as_value(a, s, v, 1);
   }
   if (branch) {
     s = as_strip(s + 1);
@@ -841,7 +842,21 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
   return 1;
 }
 
+#include "branch.inc"
+
 static int as_instruction(Assembler *a, char *op, char *args) {
+  int data = 0, address_prefix = 0, force_short = 0;
+  while (!strcmp(op, "data16") || !strcmp(op, "data32") ||
+         !strcmp(op, "addr16") || !strcmp(op, "addr32")) {
+    int *width = *op == 'd' ? &data : &address_prefix;
+    if (*width) return as_fail(a, "repeated size prefix");
+    *width = op[4] == '1' ? 16 : 32;
+    op = args;
+    while (*args && !isspace((unsigned char)*args)) ++args;
+    if (!*args) return as_fail(a, "missing prefixed branch");
+    *args++ = 0;
+    args = as_strip(args);
+  }
   char *parts[4];
   Operand v[4];
   for (int i = 0; i < 4; ++i) {
@@ -874,7 +889,12 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   }
   int n = as_fields(args, parts, 4);
   int branch = op[0] == 'j' || !strcmp(op, "call") || !strcmp(op, "callq") ||
-               !strcmp(op, "callw") || !strcmp(op, "calll");
+               !strcmp(op, "callw") || !strcmp(op, "calll") ||
+               !strncmp(op, "loop", 4) || !strcmp(op, "xbegin");
+  if (a->intel && branch && n == 1 && !strncmp(parts[0], "short ", 6)) {
+    force_short = 1;
+    parts[0] = as_strip(parts[0] + 6);
+  }
   if (n < 0) {
     return as_fail(a, "invalid operand list");
   }
@@ -888,8 +908,11 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   if (!a->intel && !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
-  if (branch && v[0].kind == IMM && !v[0].symbol) {
-    return as_fail(a, "expected branch label");
+  if (branch && n == 1 && v[0].kind == IMM) {
+    return as_relative(a, op, v[0], data, address_prefix, force_short);
+  }
+  if (data || address_prefix || force_short) {
+    return as_fail(a, "expected direct branch after prefix");
   }
   unsigned char bytes[16];
   int disp = -1, imm = -1;

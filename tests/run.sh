@@ -9,7 +9,7 @@ for name in encoding expand x87 evex; do
   "$cc" "$@" "tests/$name.c" -o "$tmp/$name"
   "$tmp/$name"
 done
-for name in xop mvex seh; do
+for name in xop mvex seh branch; do
   "$cc" "$@" "tests/$name.c" ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/$name"
   "$tmp/$name"
 done

@@ -51,9 +51,11 @@ MVEX swizzles and conversion decorators are unsupported.
 
 `.code16`, `.code32` and `.code64` select instruction defaults within the same
 ELF64 object. Code starts in 64-bit mode. The assembler derives address-size
-and operand-size overrides from the registers and explicit data widths. Local
-branches use rel16 in 16-bit code and rel32 otherwise, including forward and
-backward numeric labels.
+and operand-size overrides from the registers and explicit data widths. Branch targets can be labels or numeric offsets from the section start.
+Symbolic jumps use rel16 in 16-bit code and rel32 otherwise. Intel `short`,
+`loop` and counter-zero branches use checked rel8 fixups. Numeric jumps use
+the shortest fitting displacement. `data16`, `data32`, `addr16` and `addr32`
+select branch operand or counter widths, subject to the current mode.
 Cross-section and external references use explicit ELF RELA addends. Directives
 cover macros, repetition, conditionals, integer and floating-point data, strings,
 section stacks, alignment, COMDAT groups, symbol metadata and x86-64 call frame
