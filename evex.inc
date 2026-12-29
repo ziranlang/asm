@@ -31,7 +31,7 @@ static int evex_address(X86Output *o, Operand reg, Operand rm, int tuple) {
  * extension bits (including V') are inverted on the wire. */
 static int evex_emit(X86Output *o, unsigned prefix, unsigned code, int w, int width,
                      int v, Operand reg, Operand rm, Operand dst, int tuple) {
-  int map = code < 256 ? 1 : code >> 8 == 0x38 ? 2 : 3;
+  int map = code < 256 ? 1 : code >> 8 == 0x38 ? 2 : code >> 8 == 0x3a ? 3 : code >> 8;
   int pp = prefix == 0x66 ? 1 : prefix == 0xf3 ? 2 : prefix == 0xf2 ? 3 : 0;
   int ll = width == 512 ? 2 : width == 256 ? 1 : 0;
   int b = rm.kind == MEM ? rm.base >= 8 && rm.base < 16 : !!(rm.reg & 8);
@@ -185,9 +185,80 @@ static int evex_shared(X86VectorForm *f) {
       {"extract" #type "64x4", 0x66, code + 3,                                         \
        E_512 | V_IMM | E_REVERSE | E_LANE | V_W, 256}
 
-enum { E_REVERSE = 1 << 16, E_LANE = 1 << 17, E_ELEMENT = 1 << 18, E_KSRC = 1 << 19 };
+enum {
+  E_REVERSE = 1 << 16,
+  E_LANE = 1 << 17,
+  E_ELEMENT = 1 << 18,
+  E_KSRC = 1 << 19,
+  E_HALF = 1 << 20, /* The smaller element is 16 bits, including 4:1 narrowing. */
+  E_COMPLEX = 1 << 21
+};
+
+/* FP16 map 5/6 opcodes use the map number in the high byte. Packed
+ * arithmetic broadcasts one half, complex arithmetic a pair of halves. */
+#define H_PAIR(name, pp, packed, scalar, flags)                                        \
+  {#name "ph", pp, packed, E_HALF | E_BCAST | (flags), 0},                             \
+      {#name "sh", pp, scalar, V_SRC | V_128 | (flags), 16}
+#define H_ARITH(name, code, flags)                                                     \
+  {#name "ph", 0, code, E_HALF | E_BCAST | (flags), 0},                                \
+      {#name "sh", 0xf3, code, V_SRC | V_128 | (flags), 16}
+#define H_COMPLEX(name, pp, code)                                                      \
+  {#name "ph", pp, code, E_COMPLEX | V_SRC | E_BCAST, 0},                              \
+      {#name "sh", pp, code + 1, E_COMPLEX | V_SRC | V_128, 32}
+#define H_WIDEN(name, pp, code, bits)                                                  \
+  {#name, pp, code, E_HALF | E_BCAST | V_WIDEN, bits}
+#define H_WORD(name, pp, code) {#name, pp, code, E_HALF | E_BCAST, 0}
 
 static const X86VectorForm evex_forms[] = {
+    H_ARITH(add, 0x558, V_SRC),
+    H_ARITH(sub, 0x55c, V_SRC),
+    H_ARITH(mul, 0x559, V_SRC),
+    H_ARITH(div, 0x55e, V_SRC),
+    H_ARITH(min, 0x55d, V_SRC),
+    H_ARITH(max, 0x55f, V_SRC),
+    H_ARITH(sqrt, 0x551, 0),
+    H_ARITH(cmp, 0x3ac2, V_SRC | E_MASK_RESULT | V_IMM),
+    H_PAIR(getexp, 0x66, 0x642, 0x643, 0),
+    H_PAIR(rcp, 0x66, 0x64c, 0x64d, 0),
+    H_PAIR(rsqrt, 0x66, 0x64e, 0x64f, 0),
+    H_PAIR(scalef, 0x66, 0x62c, 0x62d, V_SRC),
+    H_PAIR(getmant, 0, 0x3a26, 0x3a27, V_IMM),
+    H_PAIR(reduce, 0, 0x3a56, 0x3a57, V_IMM),
+    H_PAIR(rndscale, 0, 0x3a08, 0x3a0a, V_IMM),
+    H_COMPLEX(fmaddc, 0xf3, 0x656),
+    H_COMPLEX(fcmaddc, 0xf2, 0x656),
+    H_COMPLEX(fmulc, 0xf3, 0x6d6),
+    H_COMPLEX(fcmulc, 0xf2, 0x6d6),
+    {"fpclassph", 0, 0x3a66, E_HALF | E_BCAST | E_MASK_RESULT | V_IMM, 0},
+    {"fpclasssh", 0, 0x3a67, V_128 | E_MASK_RESULT | V_IMM, 16},
+    {"comish", 0, 0x52f, V_128 | E_NO_MASK, 16},
+    {"ucomish", 0, 0x52e, V_128 | E_NO_MASK, 16},
+    {"cvtsd2sh", 0xf2, 0x55a, V_SRC | V_128 | V_W, 64},
+    {"cvtsh2sd", 0xf3, 0x55a, V_SRC | V_128, 16},
+    {"cvtss2sh", 0, 0x51d, V_SRC | V_128, 32},
+    {"cvtsh2ss", 0, 0x613, V_SRC | V_128, 16},
+    H_WIDEN(cvtph2psx, 0x66, 0x613, 64),
+    H_WIDEN(cvtph2pd, 0, 0x55a, 32),
+    H_WIDEN(cvtph2dq, 0x66, 0x55b, 64),
+    H_WIDEN(cvttph2dq, 0xf3, 0x55b, 64),
+    H_WIDEN(cvtph2udq, 0, 0x579, 64),
+    H_WIDEN(cvttph2udq, 0, 0x578, 64),
+    H_WIDEN(cvtph2qq, 0x66, 0x57b, 32),
+    H_WIDEN(cvttph2qq, 0x66, 0x57a, 32),
+    H_WIDEN(cvtph2uqq, 0x66, 0x579, 32),
+    H_WIDEN(cvttph2uqq, 0x66, 0x578, 32),
+    H_WORD(cvtph2w, 0x66, 0x57d),
+    H_WORD(cvtph2uw, 0, 0x57d),
+    H_WORD(cvttph2w, 0x66, 0x57c),
+    H_WORD(cvttph2uw, 0, 0x57c),
+    H_WORD(cvtw2ph, 0xf3, 0x57d),
+    H_WORD(cvtuw2ph, 0xf2, 0x57d),
+    {"cvtdq2ph", 0, 0x55b, E_BCAST | V_NARROW, 0},
+    {"cvtudq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW, 0},
+    {"cvtps2phx", 0x66, 0x51d, E_BCAST | V_NARROW, 0},
+    {"cvtpd2ph", 0x66, 0x55a, E_BCAST | V_NARROW | V_W | E_HALF, 0},
+    {"cvtqq2ph", 0, 0x55b, E_BCAST | V_NARROW | V_W | E_HALF, 0},
+    {"cvtuqq2ph", 0xf2, 0x57a, E_BCAST | V_NARROW | V_W | E_HALF, 0},
     {"cvtps2udq", 0, 0x79, E_BCAST, 0},
     {"cvttps2udq", 0, 0x78, E_BCAST, 0},
     {"cvtpd2udq", 0, 0x79, E_BCAST | V_W | V_NARROW, 0},
@@ -309,6 +380,11 @@ static const X86VectorForm evex_forms[] = {
     {"pmovm2q", 0xf3, 0x3838, E_KSRC | E_NO_MASK | V_W, 0},
     {"pbroadcastmb2q", 0xf3, 0x382a, E_KSRC | E_NO_MASK | V_W, 0},
     {"pbroadcastmw2d", 0xf3, 0x383a, E_KSRC | E_NO_MASK, 0}};
+#undef H_PAIR
+#undef H_ARITH
+#undef H_COMPLEX
+#undef H_WIDEN
+#undef H_WORD
 #undef E_FORM
 #undef E_PAIR
 #undef E_WORD
@@ -326,6 +402,10 @@ static int evex_form(X86Output *o, X86VectorForm f, Operand d, Operand s, Operan
       ((flags & E_NO_MASK) && d.mask)) {
     return 0;
   }
+  if ((flags & E_COMPLEX) && (d.reg == s.reg || (rm.kind == XMM && d.reg == rm.reg))) {
+    return 0;
+  }
+  int element = w ? 64 : (flags & E_HALF) ? 16 : 32;
   int width = reg.width;
   if (flags & E_MASK_RESULT) {
     if (d.kind != KREG) {
@@ -336,17 +416,17 @@ static int evex_form(X86Output *o, X86VectorForm f, Operand d, Operand s, Operan
       width = 128;
     }
     if (!merge && rm.broadcast) {
-      width = rm.broadcast * (w ? 64 : 32);
+      width = rm.broadcast * element;
     }
   } else if (reg.kind != XMM) {
     return 0;
   }
   if (flags & V_NARROW) {
-    width = rm.broadcast ? rm.broadcast * 64 : rm.width;
-    if (!width && d.width == 256) {
+    width = rm.broadcast ? rm.broadcast * element : rm.width;
+    if (width <= 0 && d.width == 256) {
       width = 512;
     }
-    if (d.width != (width == 512 ? 256 : 128)) {
+    if (d.width != (width == 512 && !(flags & E_HALF) ? 256 : 128)) {
       return 0;
     }
   }
@@ -370,10 +450,10 @@ static int evex_form(X86Output *o, X86VectorForm f, Operand d, Operand s, Operan
     source = 128;
   }
   if (rm.broadcast) {
-    if (!(flags & E_BCAST) || rm.kind != MEM || rm.broadcast != bits / (w ? 64 : 32)) {
+    if (!(flags & E_BCAST) || rm.kind != MEM || rm.broadcast != bits / element) {
       return 0;
     }
-    bits = w ? 64 : 32;
+    bits = element;
   }
   if (flags & E_KSRC) {
     if (rm.kind != KREG) {
@@ -459,12 +539,12 @@ static int evex_shift(X86Output *o, const EvexShift *form, Operand d, Operand s,
          x86_immediate(o, t, 1, 8);
 }
 
-static int evex_fma(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+static int evex_fma_form(const char *op, X86VectorForm *form) {
   static const struct {
     const char *name;
     unsigned code;
-  } families[] = {{"fmaddsub", 0x3896}, {"fmsubadd", 0x3897}, {"fmadd", 0x3898},
-                  {"fmsub", 0x389a},    {"fnmadd", 0x389c},   {"fnmsub", 0x389e}};
+  } families[] = {{"fmaddsub", 0x96}, {"fmsubadd", 0x97}, {"fmadd", 0x98},
+                  {"fmsub", 0x9a},    {"fnmadd", 0x9c},   {"fnmsub", 0x9e}};
 
   for (size_t i = 0; i < sizeof families / sizeof *families; i++) {
     size_t n = strlen(families[i].name);
@@ -477,14 +557,18 @@ static int evex_fma(X86Output *o, const char *op, Operand d, Operand s, Operand 
                 : !strncmp(suffix, "231", 3) ? 32
                                              : -1;
     int scalar = suffix[3] == 's', w = suffix[4] == 'd';
-    if (order < 0 || (!w && suffix[4] != 's') || (!scalar && suffix[3] != 'p') ||
-        (scalar && families[i].code < 0x3898)) {
+    int half = suffix[4] == 'h';
+    if (order < 0 || (!w && !half && suffix[4] != 's') ||
+        (!scalar && suffix[3] != 'p') || (scalar && families[i].code < 0x98)) {
       return 0;
     }
-    X86VectorForm f = {op, 0x66, families[i].code + order + scalar,
-                       V_SRC | (w ? V_W : 0) | (scalar ? V_128 : E_BCAST),
-                       scalar ? (w ? 64 : 32) : 0};
-    return evex_form(o, f, d, s, t, (Operand){0});
+    unsigned map = half ? 0x600 : 0x3800;
+    unsigned bits = half ? 16 : w ? 64 : 32;
+    *form = (X86VectorForm){op, 0x66, map + families[i].code + order + scalar,
+                            V_SRC | (w ? V_W : 0) | (half ? E_HALF : 0) |
+                                (scalar ? V_128 : E_BCAST),
+                            scalar ? bits : 0};
+    return 1;
   }
   return 0;
 }
@@ -496,6 +580,23 @@ static const X86VectorForm *evex_find(const char *name) {
     }
   }
   return NULL;
+}
+
+/* Scalar integer conversions use W for the integer, independently of
+ * the two-byte half memory tuple on conversions to a GPR. */
+static int evex_half_integer(const char *op) {
+  static const struct {
+    const char *name;
+    int code;
+  } forms[] = {{"cvtsi2sh", 0x52a},  {"cvtusi2sh", 0x57b}, {"cvtsh2si", 0x52d},
+               {"cvtsh2usi", 0x579}, {"cvttsh2si", 0x52c}, {"cvttsh2usi", 0x578}};
+
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) {
+    if (!strcmp(op, forms[i].name)) {
+      return forms[i].code;
+    }
+  }
+  return 0;
 }
 
 static int x86_evex_only(const char *op) {
@@ -514,6 +615,11 @@ static int x86_evex_only(const char *op) {
   /* Low, unmasked operands also have VEX encodings for these forms. */
   if (!strncmp(op, "pdp", 3) || !strncmp(op, "pmadd52", 7)) {
     return 0;
+  }
+  X86VectorForm f;
+  if (!strcmp(op, "movsh") || !strcmp(op, "movw") || evex_half_integer(op) ||
+      (*op == 'f' && evex_fma_form(op, &f) && (f.flags & E_HALF))) {
+    return 1;
   }
   return evex_find(op) != NULL || !strcmp(op, "psraq") || !strcmp(op, "prord") ||
          !strcmp(op, "prorq") || !strcmp(op, "prold") || !strcmp(op, "prolq");
@@ -564,9 +670,35 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
     }
   }
   if (u.kind == NONE) {
-    if (!strcmp(op, "movss") || !strcmp(op, "movsd")) {
+    int code = evex_half_integer(op);
+    if (code) {
+      int to_half = code == 0x52a || code == 0x57b;
+      int bits = to_half ? t.width : d.width;
+      if (d.mask || (bits != 32 && !(bits == 64 && o->mode == 64))) {
+        return 0;
+      }
+      if (to_half) {
+        return x86_vec(d, 128) && x86_vec(s, 128) && x86_rm(t, bits) && !t.broadcast &&
+               evex_emit(o, 0xf3, code, bits == 64, 128, s.reg, d, t, d, bits / 8);
+      }
+      return d.kind == REG && t.kind == NONE && !s.broadcast &&
+             (x86_vec(s, 128) || x86_mem(s, 16)) &&
+             evex_emit(o, 0xf3, code, bits == 64, 128, 0, d, s, d, 2);
+    }
+    if (!strcmp(op, "movw") && t.kind == NONE) {
+      int store = s.kind == XMM;
+      Operand reg = store ? s : d, rm = store ? d : s;
+      return !d.mask && !rm.broadcast && x86_vec(reg, 128) &&
+             (x86_mem(rm, 16) ||
+              (rm.kind == REG && (rm.width == 32 || rm.width == 64))) &&
+             evex_emit(o, 0x66, store ? 0x57e : 0x56e, rm.kind == REG && rm.width == 64,
+                       128, 0, reg, rm, d, 2);
+    }
+    if (!strcmp(op, "movss") || !strcmp(op, "movsd") || !strcmp(op, "movsh")) {
+      int half = op[4] == 'h';
       int w = op[4] == 'd', store = d.kind == MEM;
       Operand reg = store ? s : d, rm = store ? d : s;
+      int bits = half ? 16 : w ? 64 : 32;
       int v = 0;
       if (t.kind != NONE) {
         if (!x86_vec(s, 128) || !x86_vec(t, 128) || store) {
@@ -574,11 +706,12 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
         }
         v = s.reg;
         rm = t;
-      } else if (!x86_mem(rm, w ? 64 : 32) || rm.broadcast) {
+      } else if (!x86_mem(rm, bits) || rm.broadcast) {
         return 0;
       }
-      return x86_vec(reg, 128) && evex_emit(o, w ? 0xf2 : 0xf3, store ? 0x11 : 0x10, w,
-                                            128, v, reg, rm, d, w ? 8 : 4);
+      return x86_vec(reg, 128) &&
+             evex_emit(o, w ? 0xf2 : 0xf3, (half ? 0x510 : 0x10) + store, w, 128, v,
+                       reg, rm, d, bits / 8);
     }
     for (size_t i = 0; i < sizeof evex_shifts / sizeof *evex_shifts; i++) {
       if (!strcmp(op, evex_shifts[i].name)) {
@@ -607,6 +740,7 @@ static int x86_evex(X86Output *o, const char *op, Operand d, Operand s, Operand 
     }
     return evex_form(o, f, d, s, t, u);
   }
-  return *op == 'f' && u.kind == NONE && evex_fma(o, op, d, s, t);
+  X86VectorForm f;
+  return *op == 'f' && evex_fma_form(op, &f) && evex_form(o, f, d, s, t, u);
 }
 #endif
