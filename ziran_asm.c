@@ -11,6 +11,7 @@
 
 #include "expand.inc"
 #include "encoding.inc"
+#include "coff.inc"
 
 /* Symbols and sections use one-based indices throughout. Never retain pointers
  * into growable tables across calls that can intern a name. */
@@ -33,6 +34,12 @@ typedef struct {
 } AsmCFI;
 
 typedef struct {
+  unsigned text, symbol, slots, prologue, frame, ended;
+  size_t start;
+  unsigned char codes[510];
+} AsmSEH;
+
+typedef struct {
   ziran_elf_section sections[ASM_SECTIONS];
   size_t capacities[ASM_SECTIONS], total;
   unsigned section, count, stack[ASM_NEST], depth;
@@ -41,7 +48,8 @@ typedef struct {
   size_t nsym, nrel, symcap, relcap;
   unsigned numbers[10];
   AsmCFI cfi;
-  int intel, mode;
+  AsmSEH seh;
+  int intel, mode, coff;
   const char *reason;
 } Assembler;
 
@@ -310,6 +318,9 @@ static int as_value(Assembler *a, char *s, Operand *v, int branch) {
 }
 
 static int as_finish(Assembler *a) {
+  if (a->seh.text) {
+    return as_fail(a, "missing .seh_endproc");
+  }
   if (a->cfi.text) {
     return as_fail(a, "missing .cfi_endproc");
   }
@@ -1176,9 +1187,20 @@ static int as_data(Assembler *a, char **p, int n, int width) {
   return n > 0;
 }
 
+#include "seh.inc"
+
 static int as_directive(Assembler *a, char *op, char *args) {
+  if (!strncmp(op, ".seh_", 5)) {
+    return as_seh(a, op, args);
+  }
+  if (a->seh.text && (!strcmp(op, ".text") || !strcmp(op, ".data") ||
+                      !strcmp(op, ".bss") || !strcmp(op, ".rodata") ||
+                      !strcmp(op, ".section") || !strcmp(op, ".pushsection") ||
+                      !strcmp(op, ".popsection"))) {
+    return as_fail(a, "section switch inside SEH procedure");
+  }
   if (!strcmp(op, ".code16") || !strcmp(op, ".code32") || !strcmp(op, ".code64")) {
-    if (*args || a->cfi.text) {
+    if (*args || a->cfi.text || a->seh.text) {
       return as_fail(a, "invalid code mode switch");
     }
     a->mode = op[5] == '1' ? 16 : op[5] == '3' ? 32 : 64;
@@ -1193,6 +1215,9 @@ static int as_directive(Assembler *a, char *op, char *args) {
     return !*args || !strcmp(args, "prefix");
   }
   if (!strncmp(op, ".cfi_", 5)) {
+    if (a->coff) {
+      return as_fail(a, "CFI requires ELF output");
+    }
     if (a->mode != 64) {
       return as_fail(a, "call frame information requires .code64");
     }
@@ -1380,9 +1405,8 @@ static int as_statement(Assembler *a, char *line) {
   return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
 }
 
-ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
-                                   unsigned char **object, size_t *size, char *error,
-                                   size_t capacity) {
+static int as_assemble(const char *source, size_t length, unsigned char **object,
+                       size_t *size, char *error, size_t capacity, int coff) {
   if (object) {
     *object = NULL;
   }
@@ -1401,6 +1425,7 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
   }
   Assembler a = {0};
   a.mode = 64;
+  a.coff = coff;
   a.section = as_section(&a, ".text", 6, 1);
   unsigned line = 0;
   int ok = a.section != 0;
@@ -1424,7 +1449,8 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
   if (ok) {
     ziran_elf_object model = {a.sections, a.count, a.symbols, a.nsym,
                               a.relocs,   a.nrel,  0};
-    ok = ziran_elf_write(&model, object, size, error, capacity);
+    ok = coff ? as_coff_write(&model, object, size, error, capacity)
+              : ziran_elf_write(&model, object, size, error, capacity);
   } else if (error && capacity) {
     snprintf(error, capacity, "expanded line %u: %s: %s", line,
              a.reason ? a.reason : "invalid statement", original);
@@ -1440,4 +1466,16 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
   free(a.relocs);
   free(lines);
   return ok;
+}
+
+ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
+                                   unsigned char **object, size_t *size, char *error,
+                                   size_t capacity) {
+  return as_assemble(source, length, object, size, error, capacity, 0);
+}
+
+ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
+                                   unsigned char **object, size_t *size, char *error,
+                                   size_t capacity) {
+  return as_assemble(source, length, object, size, error, capacity, 1);
 }

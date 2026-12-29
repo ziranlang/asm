@@ -15,4 +15,9 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
                                    unsigned char **object, size_t *size, char *error,
                                    size_t capacity);
 
+/* Same ownership contract for Windows AMD64 COFF and x64 SEH records. */
+ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
+                                   unsigned char **object, size_t *size, char *error,
+                                   size_t capacity);
+
 #endif

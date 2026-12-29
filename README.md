@@ -12,6 +12,16 @@ with `free`. Failure clears the outputs and supplies a bounded diagnostic. A
 compiler driver can preprocess `.S` with `ziran/cpp` first. An in-memory code
 generator can pass text directly. The assembler performs no file or process I/O.
 
+Use `assembleCoff(source)` or `ziran_asm_coff_x86_64` for a Windows AMD64
+COFF object. The same parser, encoder and symbol tables feed both writers.
+The COFF writer stores addends in the section data. For Windows stack unwinding,
+start `.seh_proc name` at the matching label, describe the prologue with
+`.seh_pushreg`, `.seh_setframe`, `.seh_stackalloc`, `.seh_savereg` and
+`.seh_savexmm`, then mark `.seh_endprologue` and `.seh_endproc`. The assembler
+writes version 1 [x64 unwind information](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)
+in `.xdata` with image-relative references in `.pdata`. Exception handlers,
+chained unwind records and ELF call-frame directives in COFF are unsupported.
+
 ## Scope
 
 The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
@@ -48,13 +58,14 @@ Cross-section and external references use explicit ELF RELA addends. Directives
 cover macros, repetition, conditionals, integer and floating-point data, strings,
 section stacks, alignment, COMDAT groups, symbol metadata and x86-64 call frame
 information. The implementation caps expansion and emitted section data at
-64 MiB each. It does not implement all GNU as syntax, other architectures,
-Windows SEH, or Rust `global_asm!` argument substitution. Supply the caller's
+64 MiB each. It does not implement all GNU as syntax, other architectures
+or Rust `global_asm!` argument substitution. Supply the caller's
 syntax directive and resolved template constants before assembling.
 
 Run `tests/run.sh` in an x86-64 Linux SDK checkout. It exercises instruction bytes,
 macro expansion, errors, relocations and unwind records, then links and runs a
-function that reads data, branches locally and calls a C function.
+function that reads data, branches locally and calls a C function. Run
+`sh tests/coff.sh` with MinGW binutils for COFF linker checks.
 
 ## Reuse decision
 
