@@ -4,7 +4,7 @@
 
 static void expect(const char *input, const char *expected) {
   char error[128];
-  char *actual = asm_expand(input, strlen(input), error, sizeof error);
+  char *actual = asm_expand(input, strlen(input), 0, error, sizeof error);
   if (!actual || strcmp(actual, expected)) {
     fprintf(stderr, "input:\n%s\nexpected:\n%s\ngot:\n%s\n", input, expected,
             actual ? actual : error);
@@ -16,7 +16,7 @@ static void expect(const char *input, const char *expected) {
 
 static void invalid(const char *input) {
   char error[12];
-  assert(!asm_expand(input, strlen(input), error, sizeof error));
+  assert(!asm_expand(input, strlen(input), 0, error, sizeof error));
   assert(error[0] && memchr(error, 0, sizeof error));
 }
 
@@ -66,10 +66,10 @@ int main(void) {
   expect(".size f, .-f\n.org .Lbase+12\n.byte i",
          ".size f, .-f\n.org .Lbase+12\n.byte i\n");
   const char raw[] = {'r', 'e', 't'};
-  char *out = asm_expand(raw, sizeof raw, NULL, 0);
+  char *out = asm_expand(raw, sizeof raw, 0, NULL, 0);
   assert(out && !strcmp(out, "ret\n"));
   free(out);
-  assert(!asm_expand("a\0b", 3, NULL, 0));
+  assert(!asm_expand("a\0b", 3, 0, NULL, 0));
   invalid("/* open");
   invalid(".ascii \"open");
   invalid(".set A,1/0");

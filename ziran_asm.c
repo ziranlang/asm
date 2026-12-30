@@ -50,7 +50,8 @@ typedef struct {
   unsigned numbers[10];
   AsmCFI cfi;
   AsmSEH seh;
-  int intel, mode, coff;
+  int intel, mode, coff, nasm;
+  const char *scope;
   struct Portable *portable;
   const char *reason;
 } Assembler;
@@ -277,7 +278,26 @@ static unsigned as_label(Assembler *a, const char *name, int defining) {
     snprintf(local, sizeof(local), ".L$number$%u$%u", digit, id);
     name = local;
   }
-  unsigned id = as_symbol(a, name);
+  unsigned id;
+  if (a->nasm && name[0] == '.' && name[1] != '.' && a->scope) {
+    size_t prefix = strlen(a->scope), suffix = strlen(name);
+    if (prefix + suffix >= ASM_LIMIT) {
+      return as_fail(a, "local label too long");
+    }
+    char *qualified = malloc(prefix + suffix + 1);
+    if (!qualified) {
+      return as_fail(a, "out of memory qualifying local label");
+    }
+    memcpy(qualified, a->scope, prefix);
+    memcpy(qualified + prefix, name, suffix + 1);
+    id = as_symbol(a, qualified);
+    free(qualified);
+  } else {
+    id = as_symbol(a, name);
+    if (id && a->nasm && defining && *name != '.') {
+      a->scope = a->symbols[id - 1].name;
+    }
+  }
   if (id && defining) {
     ziran_elf_symbol *sym = &a->symbols[id - 1];
     if (sym->section) {
@@ -1577,6 +1597,20 @@ static int as_statement(Assembler *a, char *line) {
     *s++ = 0;
   }
   s = as_strip(s);
+  if (a->nasm) {
+    for (char *p = op; *p; ++p) {
+      *p = (char)tolower((unsigned char)*p);
+    }
+    if (!strcmp(op, "section") && !strcmp(s, ".text")) {
+      return as_directive(a, ".text", s + strlen(s));
+    }
+    if (!strcmp(op, "global") || !strcmp(op, "extern")) {
+      return as_directive(a, *op == 'g' ? ".global" : ".extern", s);
+    }
+    if (!strcmp(op, "bits") && !strcmp(s, "64")) {
+      return 1;
+    }
+  }
   if (a->portable && *op == '.' && strcmp(op, ".text") && strcmp(op, ".globl") &&
       strcmp(op, ".global") && strcmp(op, ".type") && strcmp(op, ".size") &&
       strcmp(op, ".intel_syntax") && strcmp(op, ".att_syntax") &&
@@ -1584,6 +1618,38 @@ static int as_statement(Assembler *a, char *line) {
     return as_fail(a, "unsupported directive in ZX assembly");
   }
   return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
+}
+
+/* GNU Intel input uses semicolons between instructions. Only opt into NASM
+ * comments and dot-label scopes for an explicit NASM directive prologue. */
+static int nasm_prologue(const char *source, size_t length) {
+  size_t i = 0;
+  while (i < length) {
+    if (source[i] == ';') {
+      while (i < length && source[i] != '\n') {
+        ++i;
+      }
+    } else if (isspace((unsigned char)source[i])) {
+      ++i;
+    } else {
+      break;
+    }
+  }
+  static const char *const directives[] = {"section", "global", "extern", "bits"};
+  for (size_t k = 0; k < sizeof directives / sizeof *directives; ++k) {
+    size_t n = strlen(directives[k]);
+    if (length - i <= n || !isspace((unsigned char)source[i + n])) {
+      continue;
+    }
+    size_t j = 0;
+    while (j < n && tolower((unsigned char)source[i + j]) == directives[k][j]) {
+      ++j;
+    }
+    if (j == n) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static int as_assemble(const char *source, size_t length, unsigned char **object,
@@ -1601,7 +1667,8 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     }
     return 0;
   }
-  char *lines = asm_expand(source, length, error, capacity);
+  int nasm = intel && source && length < GAS_BYTES && nasm_prologue(source, length);
+  char *lines = asm_expand(source, length, nasm, error, capacity);
   if (!lines) {
     return 0;
   }
@@ -1609,6 +1676,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   a.mode = 64;
   a.coff = coff;
   a.intel = intel;
+  a.nasm = nasm;
   a.section = as_section(&a, ".text", 6, 1);
   unsigned line = 0;
   int ok = a.section != 0;

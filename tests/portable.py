@@ -95,6 +95,20 @@ def main():
             actual = run(RUNNER, image)
             assert (actual.returncode, actual.stdout, actual.stderr) == (
                 expected.returncode, expected.stdout, b''), (name, expected, actual)
+        # NASM comments and scoped labels must coexist with GNU Intel's
+        # semicolon-separated instructions in other .asm files.
+        for prologue, body, expected in [
+            ('; heading\nBITS 64\nsection .text\nglobal main\nextern putchar',
+             "main: mov eax, ';' ; comment\ncall helper\njmp .done\n.done: ret\n"
+             'helper: jmp .done\n.done: inc eax\nret', 60),
+            ('.text\n.globl main', 'main: mov eax, 5; add eax, 7; ret', 12),
+        ]:
+            src = Path(tmp) / 'dialect.asm'
+            src.write_text(prologue + '\n' + body + '\n')
+            image = src.with_suffix('.zx')
+            run(COMPILER, 'build', src, '--target', 'zx', '-o', image, check=True)
+            result = run(RUNNER, image)
+            assert result.returncode == expected and not result.stderr, result
         for divisor in (0, 2):
             src = Path(tmp) / 'divide-error.s'
             src.write_text('.text\n.globl main\nmain:\nmov $2,%edx\nxor %eax,%eax\n'

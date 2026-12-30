@@ -28,6 +28,12 @@ chained unwind records and ELF call-frame directives in COFF are unsupported.
 for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
 The x86-64 `main` label is the entry point. Return the status in `%eax`.
 
+For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
+`global` or `extern`. A semicolon then starts a line comment, and each
+non-local label gives following dot labels their own scope. GNU Intel input
+starting with `.text` retains semicolon statement separators. NASM macros,
+object formats and arbitrary external functions are outside this subset.
+
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
 register numbers, condition codes and local symbol resolution. The SDK lowers

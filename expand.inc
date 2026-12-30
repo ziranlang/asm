@@ -274,7 +274,7 @@ static int gas_append(GasBuffer *b, const char *text, size_t n) {
 }
 
 /* Write NUL-terminated statements. Labels become statements too. */
-static char *gas_split(GasState *s, const char *input, size_t length, char *dst) {
+static char *gas_split(GasState *s, const char *input, size_t length, char *dst, int nasm) {
   char *begin = dst;
   int block = 0, quote = 0, first = 1;
   const char *end = input + length;
@@ -303,7 +303,7 @@ static char *gas_split(GasState *s, const char *input, size_t length, char *dst)
       continue;
     } else if (c == '\'' || c == '"') {
       quote = c;
-    } else if (c == '#' || (c == '/' && next == '/')) {
+    } else if ((nasm && c == ';') || c == '#' || (c == '/' && next == '/')) {
       while (end - p > 1 && p[1] != '\n') {
         ++p;
       }
@@ -849,7 +849,7 @@ done:
   return ok;
 }
 
-static char *asm_expand(const char *source, size_t length, char *error,
+static char *asm_expand(const char *source, size_t length, int nasm, char *error,
                         size_t capacity) {
   if (error && capacity) {
     error[0] = 0;
@@ -872,7 +872,7 @@ static char *asm_expand(const char *source, size_t length, char *error,
   }
   s->error = error;
   s->capacity = capacity;
-  const char *end = gas_split(s, source, length, lines);
+  const char *end = gas_split(s, source, length, lines, nasm);
   char *result;
   if (!end || !gas_run(s, lines, end, NULL, 0)) {
     free(s->output.data);
