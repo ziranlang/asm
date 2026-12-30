@@ -34,6 +34,8 @@ register numbers, condition codes and local symbol resolution. The SDK lowers
 that input in memory through its typed C99 frontend. No assembler, native object
 loader or x86 interpreter is needed on the target. The portable subset covers
 register and immediate integer arithmetic, comparisons, branches, shifts,
+rotates with and without carry, register bit tests and updates, bit scans,
+leading and trailing zero counts, population counts, 32/64-bit byte swaps,
 address calculation, local calls, aligned 64-bit push/pop and a checked 32 KiB
 stack. Calls to `putchar` and `getchar` use the SDK console and System V registers.
 Use `main` without parameters. There is no general memory addressing, SIMD,

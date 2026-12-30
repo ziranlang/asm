@@ -23,6 +23,12 @@ CASES = {
     'sbb_signed': ('mov $-32768,%ax; clc; cmc; sbb $0,%ax; seto %al; movzbl %al,%eax; ret'),
     'adc_chain': ('mov $-1,%eax; mov $0,%edx; clc; adc $1,%eax; inc %edx; '
                   'adc %edx,%eax; ret'),
+    'rotate_high': 'mov $1,%rax; stc; rcr $1,%rax; seto %dl; rcl $1,%rax; add %dl,%al; ret',
+    'rotate_zero': 'mov $32,%ecx; mov $17,%eax; stc; rol %cl,%eax; adc $0,%eax; ret',
+    'rotate_turn': 'mov $37,%eax; clc; rol $8,%al; adc $0,%eax; ret',
+    'test_bit': 'mov $1,%rax; btc $64,%rax; setc %al; ret',
+    'scan_zero': 'mov $0,%eax; bsr %eax,%ecx; setz %al; ret',
+    'swap': 'mov $0x27000000,%eax; bswap %eax; ret',
     'loop': 'mov $2,%ecx; mov $4,%eax; 1: shll $1,%eax; dec %ecx; jnz 1b; ret',
     'overflow': 'mov $2147483647,%eax; add $1,%eax; seto %al; movzbl %al,%eax; ret',
     'compare': 'mov $37,%ecx; mov $99,%eax; cmp %eax,%ecx; cmovl %ecx,%eax; ret',

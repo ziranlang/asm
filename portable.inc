@@ -129,9 +129,78 @@ static int lower_shift(Assembler *a, Operand d, int digit, int n) {
   return lower_status(a, w, 0) && lower_emit(a, "}") && lower_write(a, d, "t");
 }
 
+/* Step at most 63 times so a 65-bit carry ring needs no extended C type.
+ * Full byte/word turns still replace CF for ROL/ROR. Only a masked count
+ * of one defines a new OF. Other status flags are untouched. */
+static int lower_rotate(Assembler *a, Operand d, int digit, int n) {
+  int w = d.width, right = digit & 1;
+  const char *incoming = digit >= 2 ? "cf" : "u";
+  if (!lower_emit(a, "v=%s&%d;y=v;t=x;while(y){", n == 1 ? "1" : "y",
+                  w == 64 ? 63 : 31)) {
+    return 0;
+  }
+  if (right) {
+    if (!lower_emit(a, "u=t&1;t=(t>>1)|((unsigned long long)%s<<%d);", incoming,
+                    w - 1)) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "u=t>>%d;t=(%s)((t<<1)|%s);", w - 1, lower_type(w),
+                         incoming)) {
+    return 0;
+  }
+  return lower_emit(a, "cf=u;--y;}if(v==1)of=(t>>%d)^", w - 1) &&
+         (right ? lower_emit(a, "((t>>%d)&1);", w - 2) : lower_emit(a, "cf;")) &&
+         lower_write(a, d, "t");
+}
+
+static int lower_bits(Assembler *a, const char *op, Operand d) {
+  int w = d.width;
+  if (w >= 32 && !strcmp(op, "bswap")) {
+    return lower_emit(a, "t=0;y=%d;while(y){t=(t<<8)|(x&255);x>>=8;--y;}", w / 8) &&
+           lower_write(a, d, "t");
+  }
+  if (!strcmp(op, "bt") || !strcmp(op, "bts") || !strcmp(op, "btr") ||
+      !strcmp(op, "btc")) {
+    if (!lower_emit(a, "u=1ULL<<(y&%d);cf=(x&u)!=0;", w - 1)) {
+      return 0;
+    }
+    return !op[2] || lower_write(a, d,
+                                 op[2] == 's'   ? "x|u"
+                                 : op[2] == 'r' ? "x&~u"
+                                                : "x^u");
+  }
+  if (!strcmp(op, "popcnt")) {
+    return lower_emit(a, "zf=y==0;cf=of=sf=pf=0;t=0;while(y){y&=y-1;++t;}") &&
+           lower_write(a, d, "t");
+  }
+  int scan = !strcmp(op, "bsf") || !strcmp(op, "bsr");
+  int reverse = !strcmp(op, "bsr") || !strcmp(op, "lzcnt");
+  if (!scan && !reverse && strcmp(op, "tzcnt")) {
+    return as_fail(a, "unsupported integer instruction in ZX assembly");
+  }
+  if (!lower_emit(a, "t=%d;if(y){t=0;", w)) {
+    return 0;
+  }
+  if (reverse) {
+    if (!lower_emit(a, "while(!(y&(1ULL<<%d))){y<<=1;++t;}", w - 1)) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "while(!(y&1)){y>>=1;++t;}")) {
+    return 0;
+  }
+  if (scan) {
+    return (!reverse || lower_emit(a, "t=%d-t;", w - 1)) &&
+           lower_emit(a, "}else t=x;zf=y==0;") && lower_write(a, d, "t");
+  }
+  return lower_emit(a, "}cf=y==0;zf=t==0;") && lower_write(a, d, "t");
+}
+
 static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
   int w = d.width;
   int digit = x86_shift_digit(op);
+  if (digit >= 0 && digit < 4) {
+    return lower_rotate(a, d, digit, n);
+  }
   if (digit >= 4) {
     return lower_shift(a, d, digit, n);
   }
@@ -169,7 +238,9 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
     /* With carry in, equality also indicates wrap. Avoid forming y+1,
      * which itself wraps at UINT64_MAX. INC and DEC leave CF unchanged. */
     const char *flag = subtract ? "x<y" : "t<x";
-    if (carry) flag = subtract ? "(x<y)|((x==y)&cf)" : "(t<x)|((t==x)&cf)";
+    if (carry) {
+      flag = subtract ? "(x<y)|((x==y)&cf)" : "(t<x)|((t==x)&cf)";
+    }
     if (!increment && !lower_emit(a, "cf=%s;", flag)) {
       return 0;
     }
@@ -179,7 +250,7 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
                             : !strcmp(op, "xor")                      ? "^"
                                                                       : NULL;
     if (!operation) {
-      return as_fail(a, "unsupported integer instruction in ZX assembly");
+      return lower_bits(a, op, d);
     }
     if (!lower_emit(a, "t=x%sy;cf=of=0;", operation)) {
       return 0;
