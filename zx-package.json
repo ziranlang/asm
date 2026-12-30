@@ -10,6 +10,6 @@
   "entries": {
     "asm": {"source": "asm.c", "kind": "library"}
   },
-  "hosts": {"include": ["ziran_asm.h", "ziran_asm.c", "encoding.h", "encoding.inc", "vector.inc", "xop.inc", "x87.inc", "evex.inc", "expand.inc", "mvex.inc", "vsib.inc", "coff.inc", "seh.inc", "branch.inc", "system.inc", "amx.inc", "mpx.inc", "special.inc", "hints.inc", "legacy.inc", "implicit.inc", "knc.inc"]},
+  "hosts": {"include": ["ziran_asm.h", "ziran_asm.c", "encoding.h", "encoding.inc", "portable.inc", "vector.inc", "xop.inc", "x87.inc", "evex.inc", "expand.inc", "mvex.inc", "vsib.inc", "coff.inc", "seh.inc", "branch.inc", "system.inc", "amx.inc", "mpx.inc", "special.inc", "hints.inc", "legacy.inc", "implicit.inc", "knc.inc"]},
   "assets": ["LICENSE"]
 }

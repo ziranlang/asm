@@ -1,0 +1,320 @@
+/* Translate normalized scalar instructions to the compiler's typed C99 input.
+ * Only numeric IDs, literals and compiler-owned spellings enter the output.
+ * The saved program has ordinary integer locals and direct control flow. */
+#include <stdarg.h>
+
+typedef struct Portable {
+  GasBuffer code;
+  unsigned entry, calls;
+  int terminal, stack;
+} Portable;
+
+static int lower_emit(Assembler *a, const char *format, ...) {
+  char line[512];
+  va_list args;
+  va_start(args, format);
+  int n = vsnprintf(line, sizeof line, format, args);
+  va_end(args);
+  if (n < 0 || (size_t)n >= sizeof line ||
+      !gas_append(&a->portable->code, line, (size_t)n)) {
+    return as_fail(a, "portable assembly output limit exceeded");
+  }
+  return 1;
+}
+
+static const char *lower_condition(int cc) {
+  static const char *const conditions[] = {
+      "of", "!of", "cf", "!cf", "zf",     "!zf",    "cf||zf",     "!cf&&!zf",
+      "sf", "!sf", "pf", "!pf", "sf!=of", "sf==of", "zf||sf!=of", "!zf&&sf==of"};
+  return conditions[cc];
+}
+
+static int lower_label(Assembler *a, unsigned id) {
+  a->portable->terminal = 0;
+  return lower_emit(a, "L%u:;\n", id);
+}
+
+static int lower_branch(Assembler *a, const char *op, Operand target) {
+  if (!target.symbol || target.value || target.width == 16) {
+    return as_fail(a, "ZX branches require a local label without an offset");
+  }
+  unsigned id = as_symbol(a, target.symbol);
+  int cc = *op == 'j' ? x86_condition(op + 1) : -1;
+  Portable *p = a->portable;
+  p->terminal = !strcmp(op, "jmp");
+  if (p->terminal) {
+    return lower_emit(a, "goto L%u;\n", id);
+  }
+  if (cc >= 0) {
+    return lower_emit(a, "if(%s)goto L%u;\n", lower_condition(cc), id);
+  }
+  if (!strcmp(op, "jrcxz") || !strcmp(op, "jecxz")) {
+    return lower_emit(a, "if(!(%sr1))goto L%u;\n", op[1] == 'e' ? "(unsigned)" : "",
+                      id);
+  }
+  if (!strcmp(op, "loop")) {
+    return lower_emit(a, "if(--r1)goto L%u;\n", id);
+  }
+  if (!strcmp(op, "call")) {
+    unsigned site = ++p->calls;
+    p->stack = 1;
+    return lower_emit(a,
+                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
+                      "stack[r4>>3]=%u;goto L%u;C%u:;\n",
+                      site, id, site);
+  }
+  return as_fail(a, "unsupported branch in ZX assembly");
+}
+
+static const char *lower_type(int width) {
+  return width == 8    ? "unsigned char"
+         : width == 16 ? "unsigned short"
+         : width == 32 ? "unsigned"
+                       : "unsigned long long";
+}
+
+static int lower_read(Assembler *a, const char *name, Operand v, int width) {
+  if (v.kind == IMM && !v.symbol) {
+    return lower_emit(a, "%s=(%s)%lluULL;", name, lower_type(width),
+                      (unsigned long long)v.value);
+  }
+  if (v.kind != REG) {
+    return as_fail(a, "ZX assembly requires an integer register or constant");
+  }
+  return lower_emit(a, "%s=(%s)(r%d%s);", name, lower_type(v.width), v.reg & 15,
+                    v.reg >= 16 ? ">>8" : "");
+}
+
+/* A 32-bit write clears the upper half. Narrow writes preserve every other bit. */
+static int lower_write(Assembler *a, Operand d, const char *value) {
+  if (d.width >= 32) {
+    return lower_emit(a, "r%d=(%s)(%s);\n", d.reg, lower_type(d.width), value);
+  }
+  int shift = d.reg >= 16 ? 8 : 0, reg = d.reg & 15;
+  unsigned mask = d.width == 16 ? 65535 : 255;
+  return lower_emit(a, "r%d=(r%d&~%uULL)|(((%s)&%uULL)<<%d);\n", reg, reg,
+                    mask << shift, value, mask, shift);
+}
+
+static int lower_status(Assembler *a, int w) {
+  return lower_emit(a, "zf=t==0;sf=t>>%d;pf=(0x9669u>>((t^(t>>4))&15))&1;\n", w - 1);
+}
+
+static int lower_shift(Assembler *a, Operand d, int digit, int n) {
+  int w = d.width;
+  if (n == 1 && !lower_emit(a, "y=1;")) {
+    return 0;
+  }
+  if (!lower_emit(a, "y&=%d;t=x;if(y){", w == 64 ? 63 : 31)) {
+    return 0;
+  }
+  if (digit == 4 || digit == 6) {
+    if (!lower_emit(a, "cf=y<=%d&&((x>>(%d-y))&1);t=(%s)(x<<y);of=(t>>%d)^cf;", w, w,
+                    lower_type(w), w - 1)) {
+      return 0;
+    }
+  } else {
+    if (!lower_emit(a, "cf=(x>>(y-1))&1;of=x>>%d;t=x>>y;", w - 1)) {
+      return 0;
+    }
+    if (digit == 7 && !lower_emit(a, "if(of)t=(%s)(~((~x&(~0ULL>>%d))>>y));of=0;",
+                                  lower_type(w), 64 - w)) {
+      return 0;
+    }
+  }
+  return lower_status(a, w) && lower_emit(a, "}") && lower_write(a, d, "t");
+}
+
+static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
+  int w = d.width;
+  int digit = x86_shift_digit(op);
+  if (digit >= 4) {
+    return lower_shift(a, d, digit, n);
+  }
+  int increment = !strcmp(op, "inc") || !strcmp(op, "dec");
+  int subtract = !strcmp(op, "sub") || !strcmp(op, "cmp") || !strcmp(op, "dec") ||
+                 !strcmp(op, "neg");
+  int compare = !strcmp(op, "cmp") || !strcmp(op, "test");
+  if (increment && !lower_emit(a, "y=1;")) {
+    return 0;
+  }
+  if (!strcmp(op, "neg") && !lower_emit(a, "y=x;x=0;")) {
+    return 0;
+  }
+  if (!strcmp(op, "not")) {
+    return lower_write(a, d, "~x");
+  }
+  if (!strcmp(op, "imul") && n >= 2) {
+    /* Compute low bits unsigned. Magnitudes give the exact signed overflow
+     * predicate, including MIN * -1, without a wider integer type. */
+    return lower_emit(a,
+                      "t=(%s)(x*y);u=x>>%d;v=y>>%d;if(u)x=(%s)(0ULL-x);"
+                      "if(v)y=(%s)(0ULL-y);cf=of=y&&x>((1ULL<<%d)-(u==v))/y;\n",
+                      lower_type(w), w - 1, w - 1, lower_type(w), lower_type(w),
+                      w - 1) &&
+           lower_write(a, d, "t");
+  }
+  if (subtract || increment || !strcmp(op, "add")) {
+    if (!lower_emit(a, "t=(%s)(x%sy);of=((%s(x^y)&(x^t))>>%d)&1;", lower_type(w),
+                    subtract ? "-" : "+", subtract ? "" : "~", w - 1)) {
+      return 0;
+    }
+    if (!increment && !lower_emit(a, "cf=%s;", subtract ? "x<y" : "t<x")) {
+      return 0;
+    }
+  } else {
+    const char *operation = !strcmp(op, "and") || !strcmp(op, "test") ? "&"
+                            : !strcmp(op, "or")                       ? "|"
+                            : !strcmp(op, "xor")                      ? "^"
+                                                                      : NULL;
+    if (!operation) {
+      return as_fail(a, "unsupported integer instruction in ZX assembly");
+    }
+    if (!lower_emit(a, "t=x%sy;cf=of=0;", operation)) {
+      return 0;
+    }
+  }
+  return lower_status(a, w) && (compare || lower_write(a, d, "t"));
+}
+
+static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
+  Portable *p = a->portable;
+  Operand d = v[0], s = v[1];
+  p->terminal = 0;
+  if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
+    p->terminal = 1;
+    return lower_emit(a, "goto done;\n");
+  }
+  if (!strcmp(op, "nop") || !strcmp(op, "endbr64")) {
+    return 1;
+  }
+  if (!strcmp(op, "leave") || !strcmp(op, "leaveq")) {
+    if (!lower_emit(a, "r4=r5;")) {
+      return 0;
+    }
+    d = (Operand){.kind = REG, .width = 64, .reg = 5};
+    op = "pop";
+  }
+  if (!strcmp(op, "push") &&
+      (d.kind == REG ? d.width == 64 : d.kind == IMM && d.width != 16)) {
+    p->stack = 1;
+    return lower_read(a, "x", d, 64) &&
+           lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;stack[r4>>3]=x;\n");
+  }
+  if (d.kind != REG) {
+    return as_fail(a, "unsupported destination in ZX assembly");
+  }
+  if (!strcmp(op, "pop") && d.width == 64) {
+    p->stack = 1;
+    return lower_emit(a, "if(r4>=32768||(r4&7))abort();x=stack[r4>>3];r4+=8;\n") &&
+           lower_write(a, d, "x");
+  }
+  if (!strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
+    return lower_write(a, d, lower_condition(x86_condition(op + 3)));
+  }
+  if (!strcmp(op, "lea") && s.kind == MEM && !s.symbol && s.base < 16 && s.index < 16) {
+    if (!lower_emit(a, "t=%lluULL;", (unsigned long long)s.value)) {
+      return 0;
+    }
+    if (s.base >= 0 && !lower_emit(a, "t+=r%d;", s.base)) {
+      return 0;
+    }
+    if (s.index >= 0 && !lower_emit(a, "t+=r%d*%d;", s.index, s.scale)) {
+      return 0;
+    }
+    return lower_write(a, d, s.address == 32 ? "(unsigned)t" : "t");
+  }
+  if (n == 3 && !strcmp(op, "imul")) {
+    if (!lower_read(a, "x", s, d.width) || !lower_read(a, "y", v[2], d.width)) {
+      return 0;
+    }
+  } else {
+    if (n > 2 || !lower_read(a, "x", d, d.width)) {
+      return 0;
+    }
+    if (n == 2 && !lower_read(a, "y", s, d.width)) {
+      return 0;
+    }
+  }
+  if (!strcmp(op, "mov") || !strcmp(op, "movabs") || !strcmp(op, "movzx")) {
+    return lower_write(a, d, "y");
+  }
+  if (!strcmp(op, "movsx") || !strcmp(op, "movsxd")) {
+    return lower_emit(a, "y=(y^(1ULL<<%d))-(1ULL<<%d);", s.width - 1, s.width - 1) &&
+           lower_write(a, d, "y");
+  }
+  if (!strncmp(op, "cmov", 4) && x86_condition(op + 4) >= 0) {
+    return lower_emit(a, "if(%s)x=y;", lower_condition(x86_condition(op + 4))) &&
+           lower_write(a, d, "x");
+  }
+  if (!strcmp(op, "xchg")) {
+    return lower_write(a, d, "y") && lower_write(a, s, "x");
+  }
+  return lower_arithmetic(a, op, d, n);
+}
+
+static int lower_finish(Assembler *a, char **program) {
+  Portable *p = a->portable;
+  if (!a->symbols[p->entry - 1].section) {
+    return as_fail(a, "ZX assembly requires a main label");
+  }
+  if (!p->terminal) {
+    return as_fail(a, "ZX assembly may fall through the end of the text section");
+  }
+  /* Resolve local definitions first. Unresolved console calls use the same
+   * C99 stdio implementation as other programs, with the System V argument. */
+  int console = 0;
+  for (size_t i = 0; i < a->nsym; i++) {
+    if (a->symbols[i].section) {
+      continue;
+    }
+    const char *name = a->symbols[i].name;
+    const char *call = !strcmp(name, "putchar")   ? "putchar((int)r7)"
+                       : !strcmp(name, "getchar") ? "getchar()"
+                                                  : NULL;
+    if (!call) {
+      return as_fail(a, "undefined symbol in ZX assembly");
+    }
+    console = 1;
+    if (!lower_emit(a, "L%u:r0=(unsigned)%s;goto done;\n", (unsigned)i + 1, call)) {
+      return 0;
+    }
+  }
+  if (!lower_emit(a, "done:;\n")) {
+    return 0;
+  }
+  if (p->stack) {
+    if (!lower_emit(
+            a, "if(r4!=32768){if(r4>32768||(r4&7))abort();x=stack[r4>>3];r4+=8;\n")) {
+      return 0;
+    }
+    for (unsigned i = 1; i <= p->calls; i++) {
+      if (!lower_emit(a, "if(x==%u)goto C%u;\n", i, i)) {
+        return 0;
+      }
+    }
+    if (!lower_emit(a, "abort();}\n")) {
+      return 0;
+    }
+  }
+  if (!lower_emit(a, "return (int)r0;}\n")) {
+    return 0;
+  }
+  GasBuffer body = p->code;
+  p->code = (GasBuffer){0};
+  int ok =
+      lower_emit(a,
+                 "%s%sint main(void){\n"
+                 "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
+                 "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v;\n"
+                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%sgoto L%u;\n",
+                 console ? "#include <stdio.h>\n" : "",
+                 p->stack ? "#include <stdlib.h>\n" : "",
+                 p->stack ? "static unsigned long long stack[4096];" : "", p->entry) &&
+      gas_append(&p->code, body.data, body.len);
+  free(body.data);
+  if (ok) {
+    *program = p->code.data;
+  }
+  return ok;
+}

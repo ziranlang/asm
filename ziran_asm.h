@@ -17,7 +17,12 @@ ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
 
 /* Same ownership contract for Windows AMD64 COFF and x64 SEH records. */
 ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
-                                   unsigned char **object, size_t *size, char *error,
-                                   size_t capacity);
+                                        unsigned char **object, size_t *size,
+                                        char *error, size_t capacity);
+
+/* Lower a scalar x86-64 main routine to owned C99 compiler input. Free the
+ * returned string with free(). Unsupported instructions fail during parsing. */
+ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,
+                                         char **program, char *error, size_t capacity);
 
 #endif

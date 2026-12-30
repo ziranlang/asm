@@ -51,6 +51,7 @@ typedef struct {
   AsmCFI cfi;
   AsmSEH seh;
   int intel, mode, coff;
+  struct Portable *portable;
   const char *reason;
 } Assembler;
 
@@ -894,6 +895,7 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 }
 
 #include "branch.inc"
+#include "portable.inc"
 
 static int as_instruction(Assembler *a, char *op, char *args) {
   int data = 0, address_prefix = 0, force_short = 0;
@@ -1022,6 +1024,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
+  if (mask_branch && a->portable) {
+    return as_fail(a, "unsupported ZX mask branch");
+  }
   if (mask_branch) {
     return n == 2 && !data && !address_prefix &&
            as_mask_branch(a, op[2] == 'n', v[0], v[1], force_short);
@@ -1032,7 +1037,11 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     branch = data = 0;
   }
   if (branch && n == 1 && v[0].kind == IMM) {
-    return as_relative(a, op, v[0], data, address_prefix, force_short);
+    if (a->portable && (data || address_prefix)) {
+      return as_fail(a, "unsupported ZX branch prefix");
+    }
+    return as_relative(a, op, v[0], data, address_prefix, force_short) &&
+           (!a->portable || lower_branch(a, op, v[0]));
   }
   if (address_prefix && !n) {
     v[0].address = address_prefix;
@@ -1053,6 +1062,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
                                 v[4], bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
+  }
+  if (a->portable && !lower_instruction(a, op, v, n)) {
+    return 0;
   }
   for (int i = 0; i < n; ++i) {
     if (!v[i].symbol) {
@@ -1543,7 +1555,8 @@ static int as_statement(Assembler *a, char *line) {
   }
   if (*s == ':') {
     *s++ = 0;
-    if (!as_label(a, op, 1)) {
+    unsigned id = as_label(a, op, 1);
+    if (!id || (a->portable && !lower_label(a, id))) {
       return 0;
     }
     op = as_strip(s);
@@ -1559,18 +1572,25 @@ static int as_statement(Assembler *a, char *line) {
     *s++ = 0;
   }
   s = as_strip(s);
+  if (a->portable && *op == '.' && strcmp(op, ".text") && strcmp(op, ".globl") &&
+      strcmp(op, ".global") && strcmp(op, ".type") && strcmp(op, ".size") &&
+      strcmp(op, ".intel_syntax") && strcmp(op, ".att_syntax") &&
+      strcmp(op, ".code64")) {
+    return as_fail(a, "unsupported directive in ZX assembly");
+  }
   return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
 }
 
 static int as_assemble(const char *source, size_t length, unsigned char **object,
-                       size_t *size, char *error, size_t capacity, int coff) {
+                       size_t *size, char *error, size_t capacity, int coff,
+                       char **program, int intel) {
   if (object) {
     *object = NULL;
   }
   if (size) {
     *size = 0;
   }
-  if (!object || !size) {
+  if (!program && (!object || !size)) {
     if (error && capacity) {
       snprintf(error, capacity, "missing object output");
     }
@@ -1583,9 +1603,16 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   Assembler a = {0};
   a.mode = 64;
   a.coff = coff;
+  a.intel = intel;
   a.section = as_section(&a, ".text", 6, 1);
   unsigned line = 0;
   int ok = a.section != 0;
+  Portable portable = {0};
+  if (ok && program) {
+    a.portable = &portable;
+    portable.entry = as_symbol(&a, "main");
+    ok = portable.entry != 0;
+  }
   char original[160] = {0};
   for (char *s = lines; ok && *s;) {
     char *next = strchr(s, '\n');
@@ -1603,12 +1630,15 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   if (ok) {
     ok = as_finish(&a);
   }
-  if (ok) {
+  if (ok && program) {
+    ok = lower_finish(&a, program);
+  }
+  if (ok && !program) {
     ziran_elf_object model = {a.sections, a.count, a.symbols, a.nsym,
                               a.relocs,   a.nrel,  0};
     ok = coff ? as_coff_write(&model, object, size, error, capacity)
               : ziran_elf_write(&model, object, size, error, capacity);
-  } else if (error && capacity) {
+  } else if (!ok && error && capacity) {
     snprintf(error, capacity, "expanded line %u: %s: %s", line,
              a.reason ? a.reason : "invalid statement", original);
   }
@@ -1619,6 +1649,9 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   for (size_t i = 0; i < a.nsym; ++i) {
     free((void *)a.symbols[i].name);
   }
+  if (!ok) {
+    free(portable.code.data);
+  }
   free(a.symbols);
   free(a.relocs);
   free(lines);
@@ -1628,11 +1661,20 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
 ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
                                    unsigned char **object, size_t *size, char *error,
                                    size_t capacity) {
-  return as_assemble(source, length, object, size, error, capacity, 0);
+  return as_assemble(source, length, object, size, error, capacity, 0, NULL, 0);
 }
 
 ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
-                                   unsigned char **object, size_t *size, char *error,
-                                   size_t capacity) {
-  return as_assemble(source, length, object, size, error, capacity, 1);
+                                        unsigned char **object, size_t *size,
+                                        char *error, size_t capacity) {
+  return as_assemble(source, length, object, size, error, capacity, 1, NULL, 0);
+}
+
+ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,
+                                         char **program, char *error, size_t capacity) {
+  if (!program) {
+    return 0;
+  }
+  *program = NULL;
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, program, intel);
 }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Compile scalar x86-64 main routines in AT&T and Intel syntax to portable ZX through the SDK.
 - Assemble EVEX embedded rounding and exception suppression in AT&T and Intel syntax.
 - Assemble Knights Corner mask branches and prefetches, VIA and Cyrix opcodes, absolute moves, legacy integer and atomic update instructions.
 - Encode far transfers, ENTER and interrupt returns, and choose alternate NOP, fence, shift and SIMD encodings.

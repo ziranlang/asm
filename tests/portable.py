@@ -1,0 +1,66 @@
+"""Compare saved ZX execution with GNU x86-64 programs in an SDK checkout."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+COMPILER = ROOT / 'build/ziran-compile'
+RUNNER = ROOT / 'build/ziran-run'
+READER = ROOT / 'spec/zx-spec/build/zx01-check'
+CASES = {
+    'calls': 'mov $5,%eax; call twice; call twice; ret; twice: add %eax,%eax; ret',
+    'frame': ('push %rbp; mov %rsp,%rbp; movq $33,%rax; push %rax; pop %rcx; '
+              'leal 1(%rcx,%rcx,2),%eax; leave; ret'),
+    'sign': 'mov $-128,%eax; movsbl %al,%eax; sar $3,%eax; neg %eax; ret',
+    'narrow': 'mov $0,%eax; mov $31,%ah; mov %ah,%al; ret',
+    'carry': 'mov $255,%al; add $1,%al; setc %al; movzbl %al,%eax; ret',
+    'loop': 'mov $2,%ecx; mov $4,%eax; 1: shll $1,%eax; dec %ecx; jnz 1b; ret',
+    'overflow': 'mov $2147483647,%eax; add $1,%eax; seto %al; movzbl %al,%eax; ret',
+    'compare': 'mov $37,%ecx; mov $99,%eax; cmp %eax,%ecx; cmovl %ecx,%eax; ret',
+    'multiply': 'mov $2147483647,%eax; imul $2,%eax; seto %al; movzbl %al,%eax; ret',
+    'intel': 'mov eax, 12; imul eax, eax, 6; ret',
+    'console': ('push %rbp; mov %rsp,%rbp; mov $6,%edi; imul $15,%edi; call putchar; '
+                'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
+}
+REJECT = ('syscall', 'call missing', 'mov 4(%rax),%eax', 'jmp *%rsi', 'ud2', '.code32',
+          'jmp 3f', 'movdqa %xmm0,%xmm1', '.byte 0x90')
+
+
+def run(*args, **options):
+    return subprocess.run(args, cwd=ROOT, timeout=30, capture_output=True,
+                          env=dict(os.environ, ZIRAN_ROOT=str(ROOT)), **options)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='asm-zx-') as tmp:
+        reference = Path(tmp) / 'reference'
+        for name, body in CASES.items():
+            intel = name == 'intel'
+            src = Path(tmp) / (name + ('.asm' if intel else '.s'))
+            image = src.with_suffix('.zx')
+            source = '.text\n.globl main\nmain:\n' + body.replace('; ', '\n') + '\n'
+            src.write_text(source)
+            prefix = '.intel_syntax noprefix\n' if intel else ''
+            run('cc', '-x', 'assembler', '-', '-Wl,-z,noexecstack', '-o', reference,
+                input=(prefix + source).encode(), check=True)
+            expected = run(reference)
+            assert expected.returncode >= 0 and not expected.stderr, name
+            run(COMPILER, 'build', src, '--target', 'zx', '-o', image, check=True)
+            src.unlink()
+            run(READER, image, check=True)
+            actual = run(RUNNER, image)
+            assert (actual.returncode, actual.stdout, actual.stderr) == (
+                expected.returncode, expected.stdout, b''), (name, expected, actual)
+        for body in REJECT:
+            src = Path(tmp) / 'invalid.s'
+            src.write_text('main:\n' + body + '\nret\n')
+            image = src.with_suffix('.zx')
+            result = run(COMPILER, 'build', src, '-o', image)
+            assert result.returncode > 0 and b'invalid.s' in result.stderr, (body, result)
+            assert not image.exists(), body
+    print(f'{len(CASES)} saved images match GNU x86-64, {len(REJECT)} unsupported cases rejected')
+
+
+if __name__ == '__main__':
+    main()

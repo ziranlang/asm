@@ -22,6 +22,28 @@ writes version 1 [x64 unwind information](https://learn.microsoft.com/en-us/cpp/
 in `.xdata` with image-relative references in `.pdata`. Exception handlers,
 chained unwind records and ELF call-frame directives in COFF are unsupported.
 
+## Portable ZX programs
+
+`ziran build main.s -o main.zx` reads AT&T syntax. Use `.intel_syntax noprefix`
+for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
+The x86-64 `main` label is the entry point. Return the status in `%eax`.
+
+The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
+It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
+register numbers, condition codes and local symbol resolution. The SDK lowers
+that input in memory through its typed C99 frontend. No assembler, native object
+loader or x86 interpreter is needed on the target. The portable subset covers
+register and immediate integer arithmetic, comparisons, branches, shifts,
+address calculation, local calls, aligned 64-bit push/pop and a checked 32 KiB
+stack. Calls to `putchar` and `getchar` use the SDK console and System V registers.
+Use `main` without parameters. There is no general memory addressing, SIMD,
+operating system syscall interface or arbitrary external linkage in this subset.
+Unsupported forms produce a compile error. Native object support is described below.
+
+In the SDK checkout, build `build/ziran-compile`, `build/ziran-run` and the
+independent ZX reader, then run `python3 -B modules/asm/tests/portable.py`.
+The test executes the same programs with the GNU toolchain as a reference.
+
 ## Scope
 
 The default syntax is GNU AT&T. `.intel_syntax noprefix` selects Intel operand
