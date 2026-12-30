@@ -136,8 +136,10 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
     return lower_shift(a, d, digit, n);
   }
   int increment = !strcmp(op, "inc") || !strcmp(op, "dec");
+  int borrow = !strcmp(op, "sbb");
+  int carry = borrow || !strcmp(op, "adc");
   int subtract = !strcmp(op, "sub") || !strcmp(op, "cmp") || !strcmp(op, "dec") ||
-                 !strcmp(op, "neg");
+                 !strcmp(op, "neg") || borrow;
   int compare = !strcmp(op, "cmp") || !strcmp(op, "test");
   if (increment && !lower_emit(a, "y=1;")) {
     return 0;
@@ -158,12 +160,17 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
                       w - 1) &&
            lower_write(a, d, "t");
   }
-  if (subtract || increment || !strcmp(op, "add")) {
-    if (!lower_emit(a, "t=(%s)(x%sy);of=((%s(x^y)&(x^t))>>%d)&1;", lower_type(w),
-                    subtract ? "-" : "+", subtract ? "" : "~", w - 1)) {
+  if (subtract || increment || carry || !strcmp(op, "add")) {
+    const char *extra = carry ? (subtract ? "-cf" : "+cf") : "";
+    if (!lower_emit(a, "t=(%s)(x%sy%s);of=((%s(x^y)&(x^t))>>%d)&1;", lower_type(w),
+                    subtract ? "-" : "+", extra, subtract ? "" : "~", w - 1)) {
       return 0;
     }
-    if (!increment && !lower_emit(a, "cf=%s;", subtract ? "x<y" : "t<x")) {
+    /* With carry in, equality also indicates wrap. Avoid forming y+1,
+     * which itself wraps at UINT64_MAX. INC and DEC leave CF unchanged. */
+    const char *flag = subtract ? "x<y" : "t<x";
+    if (carry) flag = subtract ? "(x<y)|((x==y)&cf)" : "(t<x)|((t==x)&cf)";
+    if (!increment && !lower_emit(a, "cf=%s;", flag)) {
       return 0;
     }
   } else {
@@ -191,6 +198,9 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (!strcmp(op, "nop") || !strcmp(op, "endbr64") || (!n && !strcmp(op, "nopq"))) {
     return 1;
+  }
+  if (!n && (!strcmp(op, "stc") || !strcmp(op, "clc") || !strcmp(op, "cmc"))) {
+    return lower_emit(a, "cf=%s;\n", *op == 's' ? "1" : op[1] == 'l' ? "0" : "!cf");
   }
   if (!strcmp(op, "leave") || !strcmp(op, "leaveq")) {
     if (!lower_emit(a, "r4=r5;")) {

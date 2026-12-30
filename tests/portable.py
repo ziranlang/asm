@@ -16,6 +16,13 @@ CASES = {
     'sign': 'mov $-128,%eax; movsbl %al,%eax; sar $3,%eax; neg %eax; ret',
     'narrow': 'mov $0,%eax; mov $31,%ah; mov %ah,%al; ret',
     'carry': 'mov $255,%al; add $1,%al; setc %al; movzbl %al,%eax; ret',
+    'adc_wrap': 'mov $42,%rax; stc; adc $-1,%rax; adc $0,%eax; ret',
+    'sbb_wrap': 'mov $42,%rax; stc; sbb %rax,%rax; sbb $0,%eax; movzbl %al,%eax; ret',
+    'adc_signed': ('mov $127,%al; stc; adc $0,%al; seto %dl; sets %cl; '
+                   'and %dl,%cl; movzbl %cl,%eax; ret'),
+    'sbb_signed': ('mov $-32768,%ax; clc; cmc; sbb $0,%ax; seto %al; movzbl %al,%eax; ret'),
+    'adc_chain': ('mov $-1,%eax; mov $0,%edx; clc; adc $1,%eax; inc %edx; '
+                  'adc %edx,%eax; ret'),
     'loop': 'mov $2,%ecx; mov $4,%eax; 1: shll $1,%eax; dec %ecx; jnz 1b; ret',
     'overflow': 'mov $2147483647,%eax; add $1,%eax; seto %al; movzbl %al,%eax; ret',
     'compare': 'mov $37,%ecx; mov $99,%eax; cmp %eax,%ecx; cmovl %ecx,%eax; ret',

@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Preserve carry and borrow across `adc`, `sbb`, `stc`, `clc` and `cmc` in ZX programs.
 - Honor GNU `{load}` integer opcodes and `rex.W nop` in AT&T and Intel syntax.
 - Compile scalar x86-64 main routines in AT&T and Intel syntax to portable ZX through the SDK.
 - Assemble EVEX embedded rounding and exception suppression in AT&T and Intel syntax.
