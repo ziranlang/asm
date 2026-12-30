@@ -6,7 +6,7 @@
 typedef struct Portable {
   GasBuffer code;
   unsigned entry, calls;
-  int terminal, stack, vectors, floating;
+  int terminal, stack, vectors, floating, division;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -259,6 +259,29 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
   return lower_status(a, w, compare && subtract) && (compare || lower_write(a, d, "t"));
 }
 
+/* DIV reads the divisor before writing either implicit result. A high half
+ * at least as large as the divisor means quotient overflow (or division by
+ * zero). For RDX:RAX, shift one dividend bit at a time without a C99 u128. */
+static int lower_div(Assembler *a, Operand divisor) {
+  int w = divisor.width;
+  Operand quotient = {.kind = REG, .width = w, .reg = 0};
+  Operand remainder = {.kind = REG, .width = w, .reg = w == 8 ? 16 : 2};
+  a->portable->division = 1;
+  if (!lower_read(a, "x", divisor, w) || !lower_read(a, "y", remainder, w) ||
+      !lower_read(a, "t", quotient, w) || !lower_emit(a, "if(y>=x)abort();")) {
+    return 0;
+  }
+  if (w == 64) {
+    if (!lower_emit(a, "if(!y){y=t%%x;t/=x;}else{for(u=64;u;--u){v=y>>63;"
+                       "y=(y<<1)|(t>>63);t<<=1;if(v||y>=x){y-=x;t|=1;}}}")) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "u=(y<<%d)|t;t=u/x;y=u%%x;", w)) {
+    return 0;
+  }
+  return lower_write(a, quotient, "t") && lower_write(a, remainder, "y");
+}
+
 #include "portable_vector.inc"
 
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
@@ -296,6 +319,9 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (d.kind != REG) {
     return as_fail(a, "unsupported destination in ZX assembly");
+  }
+  if (n == 1 && !strcmp(op, "div")) {
+    return lower_div(a, d);
   }
   if (!strcmp(op, "pop") && d.width == 64) {
     p->stack = 1;
@@ -407,7 +433,7 @@ static int lower_finish(Assembler *a, char **program) {
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v;\n"
                  "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
-                 p->stack ? "#include <stdlib.h>\n" : "",
+                 p->stack || p->division ? "#include <stdlib.h>\n" : "",
                  p->stack ? "static unsigned long long stack[4096];" : "",
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "", p->entry) &&
       gas_append(&p->code, body.data, body.len);

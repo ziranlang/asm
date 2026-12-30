@@ -114,6 +114,18 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
       return as_fail(a, "unsupported ZX vector decorator");
     }
   }
+  if (n == 2 + vex && (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss"))) {
+    return scalar_from_int(a, d, vex ? s : d, v[n - 1], op[7] == 'd' ? 64 : 32, vex);
+  }
+  if (n == 2 && (!strcmp(op, "cvttsd2si") || !strcmp(op, "cvttss2si") ||
+                 !strcmp(op, "cvtsd2si") || !strcmp(op, "cvtss2si"))) {
+    int chop = op[3] == 't';
+    return scalar_to_int(a, d, s, op[4 + chop] == 'd' ? 64 : 32, chop);
+  }
+  if (n == 2 && (!strcmp(op, "ucomisd") || !strcmp(op, "ucomiss") ||
+                 !strcmp(op, "comisd") || !strcmp(op, "comiss"))) {
+    return scalar_compare(a, d, s, op[strlen(op) - 1] == 'd' ? 64 : 32);
+  }
   if (n == 2 && !strncmp(op, "cvt", 3)) {
     return vector_convert(a, op, d, s, vex);
   }

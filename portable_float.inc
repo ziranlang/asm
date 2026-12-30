@@ -68,6 +68,51 @@ static int vector_float(Assembler *a, const char *op, Operand *v, int n, int vex
          vector_result(a, d, vex, w, d.width);
 }
 
+/* Scalar conversion preserves the inactive XMM lanes of the merge source.
+ * Convert the unsigned magnitude directly at the target precision, avoiding
+ * double rounding for a 64-bit integer converted to single precision. */
+static int scalar_from_int(Assembler *a, Operand d, Operand merge, Operand src,
+                           int bits, int vex) {
+  if (src.kind != REG || merge.kind != XMM || d.kind != XMM) {
+    return as_fail(a, "expected scalar conversion registers");
+  }
+  a->portable->floating = 1;
+  const char *type = bits == 32 ? "float" : "double";
+  return lower_read(a, "x", src, src.width) &&
+         lower_emit(a,
+                    "h=1ULL<<%d;t=real_bits((x&h)?-(%s)(h-(x^h)):(%s)x,%d);"
+                    "z[%d]=z[%d];z[%d]=(z[%d]&%s)|t;\n",
+                    src.width - 1, type, type, bits, vector_base(d) + 1,
+                    vector_base(merge) + 1, vector_base(d), vector_base(merge),
+                    bits == 32 ? "0xffffffff00000000ULL" : "0ULL") &&
+         vector_clear_upper(a, d, vex);
+}
+
+static int scalar_to_int(Assembler *a, Operand d, Operand src, int bits, int chop) {
+  if (d.kind != REG || src.kind != XMM) {
+    return as_fail(a, "expected scalar conversion registers");
+  }
+  a->portable->floating = 1;
+  return lower_emit(a,
+                    "{double F=%s(real_value(z[%d],%d)),L=%s;"
+                    "t=F>=-L&&F<L?(Word)(long long)F:1ULL<<%d;}\n",
+                    chop ? "trunc" : "rint", vector_base(src), bits,
+                    d.width == 32 ? "2147483648.0" : "9223372036854775808.0",
+                    d.width - 1) &&
+         lower_write(a, d, "t");
+}
+
+static int scalar_compare(Assembler *a, Operand d, Operand src, int bits) {
+  if (d.kind != XMM || src.kind != XMM) {
+    return as_fail(a, "expected scalar comparison registers");
+  }
+  a->portable->floating = 1;
+  return lower_emit(a,
+                    "{double P=real_value(z[%d],%d),Q=real_value(z[%d],%d);"
+                    "pf=P!=P||Q!=Q;zf=pf||P==Q;cf=pf||P<Q;sf=of=0;}\n",
+                    vector_base(d), bits, vector_base(src), bits);
+}
+
 /* Width-changing packed conversions consume only the low input lanes that
  * fit the result. Out-of-range and unordered values produce the masked
  * integer indefinite value without evaluating an out-of-range C cast. */

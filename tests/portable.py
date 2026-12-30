@@ -9,6 +9,25 @@ COMPILER = ROOT / 'build/ziran-compile'
 RUNNER = ROOT / 'build/ziran-run'
 READER = ROOT / 'spec/zx-spec/build/zx01-check'
 CASES = {
+    'div_byte': 'mov $1001,%eax; mov $13,%ecx; div %cl; xor %ah,%al; ret',
+    'div_word': ('mov $0x12345678,%eax; mov $2,%edx; mov $77,%ecx; div %cx; '
+                 'xor %edx,%eax; mov %eax,%ecx; shr $16,%eax; xor %ecx,%eax; ret'),
+    'div_alias': 'mov $17,%eax; mov $5,%edx; div %eax; xor %edx,%eax; ret',
+    'div_wide': ('mov $-123,%rax; mov $-3,%rdx; mov $-2,%rcx; div %rcx; '
+                 'xor %rdx,%rax; mov %rax,%rcx; shr $56,%rax; xor %ecx,%eax; ret'),
+    'div_small': 'mov $-33,%rax; xor %edx,%edx; mov $125,%ecx; div %rcx; xor %edx,%eax; ret',
+    'scalar_negative': ('mov $-53,%eax; cvtsi2sd %eax,%xmm1; mov $2,%edx; '
+                        'cvtsi2sd %edx,%xmm0; divsd %xmm0,%xmm1; cvttsd2si %xmm1,%eax; and $255,%eax; ret'),
+    'scalar_round': ('mov $7,%rax; cvtsi2ss %rax,%xmm1; mov $2,%edx; '
+                     'cvtsi2ss %edx,%xmm0; divss %xmm0,%xmm1; cvtss2si %xmm1,%rax; ret'),
+    'scalar_merge': ('push $55; push $0; movups (%rsp),%xmm0; mov $99,%ecx; '
+                     'cvtsi2sd %ecx,%xmm0; movups %xmm0,(%rsp); pop %rcx; pop %rax; ret'),
+    'scalar_unordered': ('pxor %xmm0,%xmm0; divsd %xmm0,%xmm0; ucomisd %xmm0,%xmm0; '
+                         'setp %al; setc %cl; setz %dl; add %cl,%al; add %dl,%al; ret'),
+    'scalar_invalid': ('pxor %xmm0,%xmm0; divss %xmm0,%xmm0; cvttss2si %xmm0,%rax; '
+                       'shr $56,%rax; ret'),
+    'scalar_limit': ('mov $2147483648,%rax; cvtsi2sd %rax,%xmm0; cvttsd2si %xmm0,%eax; '
+                     'shr $24,%eax; ret'),
     'load': 'mov $45,%eax; mov $23,%edx; {load} subl %edx,%eax; rex.W nop; ret',
     'calls': 'mov $5,%eax; call twice; call twice; ret; twice: add %eax,%eax; ret',
     'frame': ('push %rbp; mov %rsp,%rbp; movq $33,%rax; push %rax; pop %rcx; '
@@ -76,6 +95,14 @@ def main():
             actual = run(RUNNER, image)
             assert (actual.returncode, actual.stdout, actual.stderr) == (
                 expected.returncode, expected.stdout, b''), (name, expected, actual)
+        for divisor in (0, 2):
+            src = Path(tmp) / 'divide-error.s'
+            src.write_text('.text\n.globl main\nmain:\nmov $2,%edx\nxor %eax,%eax\n'
+                           f'mov ${divisor},%ecx\ndiv %ecx\nret\n')
+            image = src.with_suffix('.zx')
+            run(COMPILER, 'build', src, '--target', 'zx', '-o', image, check=True)
+            fault = run(RUNNER, image)
+            assert fault.returncode != 0, (divisor, fault)
         for body in REJECT:
             src = Path(tmp) / 'invalid.s'
             src.write_text('main:\n' + body + '\nret\n')

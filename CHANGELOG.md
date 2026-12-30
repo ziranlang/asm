@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Run unsigned register division, scalar floating-point comparisons and signed integer conversions in portable ZX.
 - Run SIMD register arithmetic, conversions, shuffles, mask operations and stack transfers through portable ZX.
 - Execute register rotates, bit tests and updates, scans, counts and byte swaps in portable ZX.
 - Preserve carry and borrow across `adc`, `sbb`, `stc`, `clc` and `cmc` in ZX programs.

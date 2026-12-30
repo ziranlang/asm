@@ -42,6 +42,14 @@ Use `main` without parameters. There is no general memory addressing,
 operating system syscall interface or arbitrary external linkage in this subset.
 Unsupported forms produce a compile error. Native object support is described below.
 
+Unsigned `div` accepts 8-, 16-, 32- and 64-bit register divisors. It uses
+AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and traps on zero divisors
+and overflowing quotients. Scalar `cvtsi2ss` and `cvtsi2sd` convert signed
+integers from registers. The inverse `cvt` and `cvtt` forms use default
+rounding and truncation respectively. Invalid conversions produce the integer
+indefinite value. Register `comiss`, `comisd`, `ucomiss` and `ucomisd` update
+comparison flags, including the unordered result for NaNs.
+
 Selected MMX, SSE, VEX and EVEX operations use a fixed register file with
 shared XMM, YMM and ZMM storage. The module lowers register arithmetic,
 shuffles, shifts, conversions and mask operations to unsigned C99 lanes and
