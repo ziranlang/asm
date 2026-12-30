@@ -5,7 +5,7 @@
   "description": "Assemble GNU x86-64 instructions, directives and macros into relocatable ELF64 or AMD64 COFF objects.",
   "dependencies": {
     "ziran/bytes": "e595aefbad501c9e89b75a71a11a1c70a6c44ef6",
-    "ziran/elf": "7015fb3f28cd174e68f7a4d45976a3304c1c05bb"
+    "ziran/elf": "d66accf0a2d81342e43b50ffea483e192bed7107"
   },
   "entries": {
     "asm": {"source": "asm.c", "kind": "library"}
