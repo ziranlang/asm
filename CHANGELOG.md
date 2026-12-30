@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Run SIMD register arithmetic, conversions, shuffles, mask operations and stack transfers through portable ZX.
 - Execute register rotates, bit tests and updates, scans, counts and byte swaps in portable ZX.
 - Preserve carry and borrow across `adc`, `sbb`, `stc`, `clc` and `cmc` in ZX programs.
 - Honor GNU `{load}` integer opcodes and `rex.W nop` in AT&T and Intel syntax.

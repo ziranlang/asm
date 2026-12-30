@@ -29,6 +29,11 @@ CASES = {
     'test_bit': 'mov $1,%rax; btc $64,%rax; setc %al; ret',
     'scan_zero': 'mov $0,%eax; bsr %eax,%ecx; setz %al; ret',
     'swap': 'mov $0x27000000,%eax; bswap %eax; ret',
+    'simd': ('push $3; push $7; movdqu (%rsp),%xmm1; movdqa %xmm1,%xmm0; '
+             'paddq %xmm1,%xmm0; pshufd $78,%xmm0,%xmm2; movdqu %xmm2,(%rsp); '
+             'pop %rax; pop %rcx; sub %eax,%ecx; mov %ecx,%eax; ret'),
+    'simd_float': ('push $0; push $1065353216; movups (%rsp),%xmm1; addps %xmm1,%xmm1; '
+                   'cvtps2dq %xmm1,%xmm0; movups %xmm0,(%rsp); pop %rax; pop %rcx; ret'),
     'loop': 'mov $2,%ecx; mov $4,%eax; 1: shll $1,%eax; dec %ecx; jnz 1b; ret',
     'overflow': 'mov $2147483647,%eax; add $1,%eax; seto %al; movzbl %al,%eax; ret',
     'compare': 'mov $37,%ecx; mov $99,%eax; cmp %eax,%ecx; cmovl %ecx,%eax; ret',
@@ -42,7 +47,8 @@ CASES = {
                 'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
 }
 REJECT = ('syscall', 'call missing', 'mov 4(%rax),%eax', 'jmp *%rsi', 'ud2', '.code32',
-          'jmp 3f', 'movdqa %xmm0,%xmm1', '.byte 0x90')
+          'jmp 3f', 'movdqa 1(%rsp),%xmm1', 'vmovups (%rax),%ymm1',
+          'vpaddd %zmm0,%zmm1,%zmm2{%k3}', '.byte 0x90')
 
 
 def run(*args, **options):

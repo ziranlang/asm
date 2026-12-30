@@ -38,9 +38,24 @@ rotates with and without carry, register bit tests and updates, bit scans,
 leading and trailing zero counts, population counts, 32/64-bit byte swaps,
 address calculation, local calls, aligned 64-bit push/pop and a checked 32 KiB
 stack. Calls to `putchar` and `getchar` use the SDK console and System V registers.
-Use `main` without parameters. There is no general memory addressing, SIMD,
+Use `main` without parameters. There is no general memory addressing,
 operating system syscall interface or arbitrary external linkage in this subset.
 Unsupported forms produce a compile error. Native object support is described below.
+
+Selected MMX, SSE, VEX and EVEX operations use a fixed register file with
+shared XMM, YMM and ZMM storage. The module lowers register arithmetic,
+shuffles, shifts, conversions and mask operations to unsigned C99 lanes and
+uses the SDK math functions for floating-point arithmetic. Vector transfers
+accept 8-byte aligned slots at constant offsets from RSP. Aligned instructions
+also check the vector alignment. The model covers register results with default
+rounding. It does not emulate MXCSR exceptions, x87 state or cache hints.
+Masking is limited to explicitly supported operations such as compression,
+expansion and blending.
+
+The implementation reuses the BSD-3-Clause encoder's normalized operands and
+checks. Intel's instruction reference and SIMDe 0.8.2 (MIT) were consulted for
+lane semantics. No intrinsic headers or host SIMD libraries are linked. The
+emitted code uses bounded arrays, so the same image can run without x86 SIMD.
 
 In the SDK checkout, build `build/ziran-compile`, `build/ziran-run` and the
 independent ZX reader, then run `python3 -B modules/asm/tests/portable.py`.

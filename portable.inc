@@ -6,7 +6,7 @@
 typedef struct Portable {
   GasBuffer code;
   unsigned entry, calls;
-  int terminal, stack;
+  int terminal, stack, vectors, floating;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -259,10 +259,18 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
   return lower_status(a, w, compare && subtract) && (compare || lower_write(a, d, "t"));
 }
 
+#include "portable_vector.inc"
+
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   Operand d = v[0], s = v[1];
   p->terminal = 0;
+  if (!n && !strcmp(op, "emms")) {
+    return 1; /* No x87 state in portable programs. */
+  }
+  if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG) {
+    return lower_vector(a, op, v, n);
+  }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
     return lower_emit(a, "goto done;\n");
@@ -388,14 +396,20 @@ static int lower_finish(Assembler *a, char **program) {
   GasBuffer body = p->code;
   p->code = (GasBuffer){0};
   int ok =
+      (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
+      (!p->vectors ||
+       gas_append(&p->code, vector_pack_helpers, strlen(vector_pack_helpers))) &&
+      (!p->floating ||
+       gas_append(&p->code, vector_fp_helpers, strlen(vector_fp_helpers))) &&
       lower_emit(a,
                  "%s%sint main(void){\n"
                  "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v;\n"
-                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%sgoto L%u;\n",
+                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
                  p->stack ? "#include <stdlib.h>\n" : "",
-                 p->stack ? "static unsigned long long stack[4096];" : "", p->entry) &&
+                 p->stack ? "static unsigned long long stack[4096];" : "",
+                 p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "", p->entry) &&
       gas_append(&p->code, body.data, body.len);
   free(body.data);
   if (ok) {
