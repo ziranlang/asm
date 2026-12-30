@@ -24,7 +24,7 @@ static int lower_emit(Assembler *a, const char *format, ...) {
 
 static const char *lower_condition(int cc) {
   static const char *const conditions[] = {
-      "of", "!of", "cf", "!cf", "zf",     "!zf",    "cf||zf",     "!cf&&!zf",
+      "of", "!of", "cf", "!cf", "zf",     "!zf",    "(cf|zf)",    "!(cf|zf)",
       "sf", "!sf", "pf", "!pf", "sf!=of", "sf==of", "zf||sf!=of", "!zf&&sf==of"};
   return conditions[cc];
 }
@@ -96,8 +96,12 @@ static int lower_write(Assembler *a, Operand d, const char *value) {
                     mask << shift, value, mask, shift);
 }
 
-static int lower_status(Assembler *a, int w) {
-  return lower_emit(a, "zf=t==0;sf=t>>%d;pf=(0x9669u>>((t^(t>>4))&15))&1;\n", w - 1);
+/* A CMP compares two operands already narrowed to the same width. Keeping
+ * equality on those operands lets LLVM combine CF | ZF into a single unsigned
+ * comparison, without a second branch for the equality case. */
+static int lower_status(Assembler *a, int w, int cmp) {
+  return lower_emit(a, "zf=%s;sf=t>>%d;pf=(0x9669u>>((t^(t>>4))&15))&1;\n",
+                    cmp ? "x==y" : "t==0", w - 1);
 }
 
 static int lower_shift(Assembler *a, Operand d, int digit, int n) {
@@ -122,7 +126,7 @@ static int lower_shift(Assembler *a, Operand d, int digit, int n) {
       return 0;
     }
   }
-  return lower_status(a, w) && lower_emit(a, "}") && lower_write(a, d, "t");
+  return lower_status(a, w, 0) && lower_emit(a, "}") && lower_write(a, d, "t");
 }
 
 static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
@@ -174,7 +178,7 @@ static int lower_arithmetic(Assembler *a, const char *op, Operand d, int n) {
       return 0;
     }
   }
-  return lower_status(a, w) && (compare || lower_write(a, d, "t"));
+  return lower_status(a, w, compare && subtract) && (compare || lower_write(a, d, "t"));
 }
 
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {

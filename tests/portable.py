@@ -18,6 +18,10 @@ CASES = {
     'loop': 'mov $2,%ecx; mov $4,%eax; 1: shll $1,%eax; dec %ecx; jnz 1b; ret',
     'overflow': 'mov $2147483647,%eax; add $1,%eax; seto %al; movzbl %al,%eax; ret',
     'compare': 'mov $37,%ecx; mov $99,%eax; cmp %eax,%ecx; cmovl %ecx,%eax; ret',
+    'below_equal': ('mov $255,%al; cmp $255,%al; setbe %dl; cmp $254,%al; seta %cl; '
+                    'and %dl,%cl; movzbl %cl,%eax; ret'),
+    'compare_flags': ('mov $128,%al; cmp $127,%al; jbe 1f; setl %al; movzbl %al,%eax; '
+                      'ret; 1: xor %eax,%eax; ret'),
     'multiply': 'mov $2147483647,%eax; imul $2,%eax; seto %al; movzbl %al,%eax; ret',
     'intel': 'mov eax, 12; imul eax, eax, 6; ret',
     'console': ('push %rbp; mov %rsp,%rbp; mov $6,%edi; imul $15,%edi; call putchar; '
