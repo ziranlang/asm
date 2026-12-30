@@ -14,7 +14,12 @@ static void reject(const char *source, size_t size) {
 
 int main(int argc, char **argv) {
   assert(argc == 2);
-  const char *bad[] = {"inw %dx,%eax",
+  const char *bad[] = {"{load} addl $1,%eax",
+                       "{load} mov %eax,(%rdx)",
+                       "{load} jmp main",
+                       "{load} test %edx,%eax",
+                       "{load} xor %edx,%al",
+                       "inw %dx,%eax",
                        "inb $256,%al",
                        "outl %eax,%cx",
                        "insb %dx,(%rsi)",
@@ -125,6 +130,15 @@ int main(int argc, char **argv) {
   unsigned char *mixed = NULL;
   size_t length = 0;
   char diagnostic[256];
+  const char loads[] = "{load} addl %edx,%eax\n{load} subq %r9,%r10\nrex.W nop\n"
+                       ".intel_syntax noprefix\n{load} mov ax,dx\n{load} cmp al,dl\n";
+  const unsigned char load_bytes[] = {0x03, 0xc2, 0x4d, 0x2b, 0xd1, 0x48,
+                                      0x90, 0x66, 0x8b, 0xc2, 0x3a, 0xc2};
+  assert(ziran_asm_x86_64(loads, sizeof loads - 1, &mixed, &length, diagnostic,
+                          sizeof diagnostic));
+  assert(length >= 64 + sizeof load_bytes &&
+         !memcmp(mixed + 64, load_bytes, sizeof load_bytes));
+  free(mixed);
   const char extra[] = "inb $90,%al\noutw %ax,%dx\ninsb %dx,(%rdi)\nrep outsl\n"
                        "vpermil2ps $1,%xmm4,(%rax),%xmm6,%xmm2\n"
                        "{evex} vcvtpd2phy 0x20(%rax),%xmm2\n"

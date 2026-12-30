@@ -485,7 +485,18 @@ static int x86_mov_imm(X86Output *o, Operand d, Operand s, int w, int absolute) 
 }
 
 /* Group 1 ALU operations share the same selector in register and immediate forms. */
-static int x86_alu(X86Output *o, int digit, Operand d, Operand s, int w) {
+static int x86_alu_digit(const char *op) {
+  static const char *const alu[] = {"add", "or",  "adc", "sbb",  "and",
+                                    "sub", "xor", "cmp", "test", "mov"};
+  for (int i = 0; i < 10; i++) {
+    if (!strcmp(op, alu[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static int x86_alu(X86Output *o, int digit, Operand d, Operand s, int w, int load) {
   int wide = w != 8, test = digit == 8, mov = digit == 9;
   if (s.kind == IMM) {
     if (mov) {
@@ -512,7 +523,7 @@ static int x86_alu(X86Output *o, int digit, Operand d, Operand s, int w) {
     return 0;
   }
   int code = (mov ? 0x88 : test ? 0x84 : digit * 8) + wide;
-  if (s.kind == REG) {
+  if (s.kind == REG && !load) {
     return x86_modrm(o, 0, w, code, s, d);
   }
   return d.kind == REG && x86_modrm(o, 0, w, test ? code : code + 2, d, s);
@@ -577,12 +588,9 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
       return 1;
     }
   }
-  static const char *const alu[] = {"add", "or",  "adc", "sbb",  "and",
-                                    "sub", "xor", "cmp", "test", "mov"};
-  for (int i = 0; i < 10; i++) {
-    if (!strcmp(op, alu[i])) {
-      return x86_alu(o, i, d, s, w);
-    }
+  int digit = x86_alu_digit(op);
+  if (digit >= 0) {
+    return x86_alu(o, digit, d, s, w, 0);
   }
   if (!strcmp(op, "test.alt")) {
     return s.kind == IMM && x86_group(o, w, w == 8 ? 0xf6 : 0xf7, 1, d) &&
@@ -773,7 +781,7 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
-static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
+static int encode_x86_operands(int mode, int intel, int load, const char *op, Operand dst,
                                Operand src, Operand third, Operand fourth, Operand fifth,
                                unsigned char bytes[16], int *disp, int *imm) {
   X86Output o = {bytes, 0, -1, -1, mode, mode, intel};
@@ -827,7 +835,14 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
-  if (dst.kind == NONE && address) {
+  if (load) {
+    /* GAS {load} selects the reg,r/m opcode even for two registers. Keep
+     * the logical operand order for both the encoder and ZX lowering. */
+    int digit = x86_alu_digit(op);
+    ok = digit >= 0 && digit != 8 && dst.kind == REG && x86_rm(src, dst.width) &&
+         third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE && !evex &&
+         !vsib && x86_alu(&o, digit, dst, src, dst.width, 1);
+  } else if (dst.kind == NONE && address) {
     /* Only instructions with implicit addresses consume addr16/addr32 here. */
     int system = !strcmp(op, "monitor") || !strcmp(op, "monitorx") || !strcmp(op, "vmrun") ||
                  !strcmp(op, "vmload") || !strcmp(op, "vmsave") || !strcmp(op, "invlpga") ||
@@ -895,6 +910,6 @@ static int encode_x86_operands(int mode, int intel, const char *op, Operand dst,
 static inline int encode_x86(int mode, int intel, const char *op, Operand dst, Operand src,
                              Operand third, Operand fourth, unsigned char bytes[16],
                              int *disp, int *imm) {
-  return encode_x86_operands(mode, intel, op, dst, src, third, fourth, (Operand){0},
+  return encode_x86_operands(mode, intel, 0, op, dst, src, third, fourth, (Operand){0},
                              bytes, disp, imm);
 }

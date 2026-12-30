@@ -900,7 +900,8 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 static int as_instruction(Assembler *a, char *op, char *args) {
   int data = 0, address_prefix = 0, force_short = 0;
   while (!strcmp(op, "data16") || !strcmp(op, "data32") ||
-         !strcmp(op, "data64") || !strcmp(op, "rex.w") || !strcmp(op, "addr16") || !strcmp(op, "addr32")) {
+         !strcmp(op, "data64") || !strcmp(op, "rex.w") || !strcmp(op, "rex.W") ||
+         !strcmp(op, "addr16") || !strcmp(op, "addr32")) {
     int *width = *op == 'a' ? &address_prefix : &data;
     if (*width) return as_fail(a, "repeated size prefix");
     *width = op[4] == '1' ? 16 : op[4] == '3' ? 32 : 64;
@@ -918,21 +919,22 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   for (int i = 0; i < 5; ++i) {
     v[i] = as_empty();
   }
-  if (!strcmp(op, "{evex}") || !strcmp(op, "{mvex}")) {
+  int load = !strcmp(op, "{load}");
+  if (load || !strcmp(op, "{evex}") || !strcmp(op, "{mvex}")) {
     int mvex = op[1] == 'm';
     op = args;
     while (*args && !isspace((unsigned char)*args)) {
       ++args;
     }
     if (!*args) {
-      return as_fail(a, "missing vector operands");
+      return as_fail(a, "missing operands after encoding prefix");
     }
     *args++ = 0;
-    if (*op != 'v' && !(mvex && (!strcmp(op, "clevict0") || !strcmp(op, "clevict1")))) {
+    if (!load && *op != 'v' && !(mvex && (!strcmp(op, "clevict0") || !strcmp(op, "clevict1")))) {
       return as_fail(a, "invalid vector instruction");
     }
     args = as_strip(args);
-    v[0].evex = mvex ? 2 : 1;
+    v[0].evex = load ? 0 : mvex ? 2 : 1;
   }
   char stringop[32];
   if (!strcmp(op, "rep") || !strcmp(op, "repe") || !strcmp(op, "repne")) {
@@ -951,7 +953,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     args = as_strip(args + 3);
   }
   char sized[12];
-  if (data && (!strcmp(op, "lret") || !strcmp(op, "retf") || !strcmp(op, "ljmp") ||
+  if (data && ((!strcmp(op, "nop") && !*args) || !strcmp(op, "lret") || !strcmp(op, "retf") || !strcmp(op, "ljmp") ||
                !strcmp(op, "lcall") || !strcmp(op, "enter") || !strcmp(op, "leave") ||
                !strcmp(op, "iret") || !strcmp(op, "ret") || !strcmp(op, "push") ||
                !strcmp(op, "pop"))) {
@@ -1024,6 +1026,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
+  if (load && (n != 2 || v[0].kind != REG)) {
+    return as_fail(a, "{load} requires a register destination and one source");
+  }
   if (mask_branch && a->portable) {
     return as_fail(a, "unsupported ZX mask branch");
   }
@@ -1058,7 +1063,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   }
   unsigned char bytes[16];
   int disp = -1, imm = -1;
-  int len = encode_x86_operands(a->mode, a->intel, op, v[0], v[1], v[2], v[3],
+  int len = encode_x86_operands(a->mode, a->intel, load, op, v[0], v[1], v[2], v[3],
                                 v[4], bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");

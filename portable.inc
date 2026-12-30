@@ -189,7 +189,7 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     p->terminal = 1;
     return lower_emit(a, "goto done;\n");
   }
-  if (!strcmp(op, "nop") || !strcmp(op, "endbr64")) {
+  if (!strcmp(op, "nop") || !strcmp(op, "endbr64") || (!n && !strcmp(op, "nopq"))) {
     return 1;
   }
   if (!strcmp(op, "leave") || !strcmp(op, "leaveq")) {

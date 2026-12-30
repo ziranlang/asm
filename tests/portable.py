@@ -9,6 +9,7 @@ COMPILER = ROOT / 'build/ziran-compile'
 RUNNER = ROOT / 'build/ziran-run'
 READER = ROOT / 'spec/zx-spec/build/zx01-check'
 CASES = {
+    'load': 'mov $45,%eax; mov $23,%edx; {load} subl %edx,%eax; rex.W nop; ret',
     'calls': 'mov $5,%eax; call twice; call twice; ret; twice: add %eax,%eax; ret',
     'frame': ('push %rbp; mov %rsp,%rbp; movq $33,%rax; push %rax; pop %rcx; '
               'leal 1(%rcx,%rcx,2),%eax; leave; ret'),

@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Honor GNU `{load}` integer opcodes and `rex.W nop` in AT&T and Intel syntax.
 - Compile scalar x86-64 main routines in AT&T and Intel syntax to portable ZX through the SDK.
 - Assemble EVEX embedded rounding and exception suppression in AT&T and Intel syntax.
 - Assemble Knights Corner mask branches and prefetches, VIA and Cyrix opcodes, absolute moves, legacy integer and atomic update instructions.
