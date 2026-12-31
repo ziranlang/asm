@@ -60,6 +60,53 @@ static int a64_residual(Word a,Word b,Word c,Word r,unsigned w) {
 }
 );
 
+/* diff compares the exact result with the nearest representable candidate.
+ * Consecutive magnitudes differ by one in the IEEE encoding, even at the
+ * normal boundary. For an infinite candidate the residual instead compares
+ * with the first power of two beyond the finite range (same exponent bits,
+ * implicit leading one). Inward rounding below that power raises IXC only. */
+static const char a64_fp_round_code[] = A64_FP_CODE(
+static unsigned a64_mode(void){return (a64_fpcr>>22)&3;}
+static double a64_integral(double x){
+  unsigned m=a64_mode();
+  return m==1?ceil(x):m==2?floor(x):m==3?trunc(x):rint(x);
+}
+static Word a64_direct(Word r,unsigned w,int diff){
+  Word sign=1ULL<<(w-1),inf=a64_inf(w),t=r&~sign;
+  unsigned m=a64_mode();
+  int outward=m==((r&sign)?2:1),delta=(r&sign)?-diff:diff;
+  if(t==inf){
+    a64_fpsr|=16;
+    if(!m||outward||delta>=0)a64_fpsr|=4;
+    return m&&!outward?r-1:r;
+  }
+  if(!diff)return r;
+  a64_fpsr|=16;
+  if(m&&outward&&delta>0){if(t==inf-1)a64_fpsr|=4;return r+1;}
+  if(m&&!outward&&delta<0)return r-1;
+  return r;
+}
+)
+/* Pack the unsigned magnitude directly, avoiding double rounding of 64-bit
+ * integers through double and casts of out-of-range rounded integers. */
+A64_FP_CODE(
+static Word a64_from_int(Word a,unsigned bits,int is_signed,unsigned w){
+  unsigned f=w==32?23:52,e=w==32?127:1023,m=a64_mode();
+  Word hidden=1ULL<<f,sign=0,guard=0,sticky=0;
+  if(bits==32)a=(unsigned)a;
+  if(!a)return 0;
+  if(is_signed&&(a>>(bits-1))){sign=1ULL<<(w-1);a=0-a;if(bits==32)a=(unsigned)a;}
+  e+=f;
+  while(a<hidden){a<<=1;e--;}
+  while(a>=2*hidden){sticky|=guard;guard=a&1;a>>=1;e++;}
+  if(guard||sticky){
+    a64_fpsr|=16;
+    if(m?m==(sign?2:1):guard&&(sticky||(a&1)))a++;
+  }
+  return sign|(((Word)(e-1)<<f)+a);
+}
+);
+
 /* op 1: sum, 2: product, 3: quotient, 4: root, 5: fused product plus
  * addend, 6: integral rounding, 7: integral rounding with inexact. */
 static const char a64_fp_status_code[] = A64_FP_CODE(
@@ -86,7 +133,6 @@ static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
   if(op==3&&!y){if(x!=inf)a64_fpsr|=2;return inf|((a^b)&sign);}
   if(x==inf||y==inf||z==inf)return r;
   if(op>=6){if(op==7&&a!=r)a64_fpsr|=16;return r;}
-  if(t==inf){a64_fpsr|=20;return r;}
   if(op==1)diff=a64_residual(a,w==32?0x3f800000ULL:0x3ff0000000000000ULL,b,r,w);
   if(op==2||op==5)diff=a64_residual(a,b,c,r,w);
   if(op==3){diff=a64_residual(r,b,0,a,w);if(!(b&sign))diff=-diff;}
@@ -95,9 +141,11 @@ static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
     Word normal=quiet<<1;
     int tiny=t<normal||(t==normal&&((r&sign)?diff>0:diff<0));
     if((a64_fpcr&0x1000000U)&&tiny&&(t||diff)){a64_fpsr|=8;return r&sign;}
-    if(diff)a64_fpsr|=tiny?24:16;
+    if(diff&&tiny)a64_fpsr|=8;
+    if(!t&&!diff&&a64_mode()==2&&
+       ((op==1&&((a^b)&sign))||(op==5&&((a^b^c)&sign))))return sign;
   }
-  return r;
+  return a64_direct(r,w,diff);
 }
 )
 A64_FP_CODE(
@@ -117,9 +165,10 @@ static Word a64_precision(Word a,unsigned w) {
   if(w==64&&(a64_fpcr&0x1000000U)&&(a&0x7fffffffffffffffULL)&&
      (a&0x7fffffffffffffffULL)<0x3810000000000000ULL){a64_fpsr|=8;return r&sign;}
   if(w==64&&input!=real_value(r,d)){
-    a64_fpsr|=16;
-    if(mag==a64_inf(d))a64_fpsr|=4;
+    double candidate=real_value(r,d);
+    if(mag==a64_inf(d))candidate=real_value(((a>>63)<<63)|0x47f0000000000000ULL,64);
     if((a&0x7fffffffffffffffULL)<0x3810000000000000ULL)a64_fpsr|=8;
+    return a64_direct(r,d,(input>candidate)-(input<candidate));
   }
   return r;
 }

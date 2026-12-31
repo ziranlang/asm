@@ -95,9 +95,9 @@ main:
     checked(COMPILER, 'build', source, '--target', 'zx', '-o', image)
     source.unlink()
     checked(READER, image)
-    for bit in (24, 25):
+    for bit in (22, 23, 24, 25):
         checked(RUNNER, image, data=bytes([bit]))
-    for bit in (8, 19, 22, 23, 26):
+    for bit in (8, 19, 26):
         result = run(RUNNER, image, input=bytes([bit]))
         if result.returncode != -signal.SIGABRT:
             raise RuntimeError(f'FPCR bit {bit}: {result.returncode} {result.stderr!r}')

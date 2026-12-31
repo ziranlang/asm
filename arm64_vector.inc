@@ -101,8 +101,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"sqneg", "a==top?a64_saturated(top-1):0-a", 2},
       {"sqabs", "a==top?a64_saturated(top-1):s<0?0-a:a", 2},
       {"frintn", "rint(P)", 2},
-      {"frinti", "rint(P)", 2},
-      {"frintx", "rint(P)", 2},
+      {"frinti", "a64_integral(P)", 2},
+      {"frintx", "a64_integral(P)", 2},
       {"frinta", "round(P)", 2},
       {"frintp", "ceil(P)", 2},
       {"frintm", "floor(P)", 2},
@@ -239,7 +239,7 @@ static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u,
            "static unsigned a64_fpsr,a64_fpcr;\n"
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
-  a64_emit(u, "%s%s", a64_fp_exact_code, a64_fp_status_code);
+  a64_emit(u, "%s%s%s", a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code);
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -288,15 +288,7 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
       a64_emit(u, "R[i]=!(P>0)?0:P>=L?%lluULL:(Word)P;", ~0ULL >> (64 - w));
     }
   } else {
-    a64_emit(u, "Word mag=%sA[i];", w == 32 ? "(unsigned)" : "");
-    if (sign) {
-      a64_emit(u, "if(mag>>%d)mag=%s(0-mag);", w - 1, w == 32 ? "(unsigned)" : "");
-    }
-    a64_emit(u, "while(mag>=(1ULL<<%d)){if(mag&1)a64_fpsr|=16;mag>>=1;}",
-             f.bits == 32 ? 24 : 53);
-    a64_emit(u, "R[i]=real_bits((%s)(%s)A[i],%d);", f.bits == 32 ? "float" : "double",
-             sign ? (w == 32 ? "int" : "long long") : (w == 32 ? "unsigned" : "Word"),
-             f.bits);
+    a64_emit(u, "R[i]=a64_from_int(A[i],%d,%d,%d);", w, sign, f.bits);
   }
   a64_emit(u, "}");
   if (toint && reg >= 0) {

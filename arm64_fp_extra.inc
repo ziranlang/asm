@@ -65,9 +65,9 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     if (!a64_gpr(v[1], 64)) {
       return 0;
     }
-    /* The mode can be selected at run time. Only FZ and DN are supported. */
+    /* The mode can be selected at run time. Support RMode, FZ and DN. */
     int r = a64_reg(v[1]);
-    a64_emit(u, "if(r%d&0xfcffffffU)abort();a64_fpcr=(unsigned)r%d;", r, r);
+    a64_emit(u, "if(r%d&0xfc3fffffU)abort();a64_fpcr=(unsigned)r%d;", r, r);
     return 1;
   }
   if (n < 2) {
