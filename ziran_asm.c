@@ -13,10 +13,12 @@
 #include "nasm_expand.inc"
 #include "encoding.inc"
 #include "coff.inc"
+#include "symbol_index.inc"
+#include "section_table.inc"
 
 /* Symbols and sections use one-based indices throughout. Never retain pointers
  * into growable tables across calls that can intern a name. */
-enum { ASM_LIMIT = 64 * 1024 * 1024, ASM_SECTIONS = 128, ASM_NEST = 64 };
+enum { ASM_LIMIT = 64 * 1024 * 1024, ASM_NEST = 64 };
 
 enum {
   RX_64 = 1,
@@ -42,9 +44,10 @@ typedef struct {
 } AsmSEH;
 
 typedef struct {
-  ziran_elf_section sections[ASM_SECTIONS];
-  size_t capacities[ASM_SECTIONS], total;
-  unsigned section, count, stack[ASM_NEST], depth;
+  AsmSections sections;
+  size_t total;
+  unsigned section, stack[ASM_NEST], depth;
+  AsmNames names;
   ziran_elf_symbol *symbols;
   ziran_elf_reloc *relocs;
   size_t nsym, nrel, symcap, relcap;
@@ -123,23 +126,13 @@ static int as_ident(const char *s) {
   return 1;
 }
 
-static char *as_name(const char *s) {
-  size_t n = strlen(s) + 1;
-  char *p = malloc(n);
-  if (p) {
-    memcpy(p, s, n);
-  }
-  return p;
-}
-
 static unsigned as_symbol(Assembler *a, const char *name) {
   if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
     return 0;
   }
-  for (size_t i = 0; i < a->nsym; ++i) {
-    if (!strcmp(a->symbols[i].name, name)) {
-      return (unsigned)i + 1;
-    }
+  unsigned id = as_names_find(&a->names, a->symbols, NULL, 0, name, strlen(name));
+  if (id) {
+    return id;
   }
   if (a->nsym == a->symcap) {
     size_t cap = a->symcap ? 2 * a->symcap : 64;
@@ -160,36 +153,25 @@ static unsigned as_symbol(Assembler *a, const char *name) {
   ziran_elf_symbol *sym = &a->symbols[a->nsym++];
   memset(sym, 0, sizeof(*sym));
   sym->name = owned;
-  return (unsigned)a->nsym;
+  id = (unsigned)a->nsym;
+  return as_names_add(&a->names, a->symbols, id) ? id : 0;
 }
 
 static unsigned as_section(Assembler *a, const char *name, unsigned flags,
                            unsigned align) {
-  for (unsigned i = 0; i < a->count; ++i) {
-    if (!strcmp(a->sections[i].name, name)) {
-      return i + 1;
-    }
+  unsigned id = as_sections_get(&a->sections, name, flags, align);
+  if (!id) {
+    as_fail(a, "cannot add assembly section");
   }
-  if (!*name || a->count == ASM_SECTIONS) {
-    return 0;
-  }
-  ziran_elf_section *sec = &a->sections[a->count];
-  sec->name = as_name(name);
-  if (!sec->name) {
-    return 0;
-  }
-  sec->flags = flags;
-  sec->align = align;
-  sec->type = !strcmp(name, ".bss") ? 8 : 1;
-  return ++a->count;
+  return id;
 }
 
 static size_t as_here(Assembler *a) {
-  return a->sections[a->section - 1].size;
+  return a->sections.items[a->section - 1].size;
 }
 
 static int as_emit(Assembler *a, const unsigned char *data, size_t n, int fill) {
-  ziran_elf_section *s = &a->sections[a->section - 1];
+  ziran_elf_section *s = &a->sections.items[a->section - 1];
   if (!n) {
     return 1;
   }
@@ -201,7 +183,7 @@ static int as_emit(Assembler *a, const unsigned char *data, size_t n, int fill) 
       return as_fail(a, "initialized data in NOBITS section");
     }
   } else {
-    size_t *capacity = &a->capacities[a->section - 1];
+    size_t *capacity = &a->sections.info[a->section].capacity;
     if (s->size + n > *capacity) {
       size_t next = *capacity ? *capacity * 2 : 128;
       if (next < s->size + n) {
@@ -376,7 +358,7 @@ static int as_finish(Assembler *a) {
       if (r.addend < min - d || r.addend > max - d) {
         return as_fail(a, "relative offset out of range");
       }
-      as_put((unsigned char *)a->sections[r.section - 1].data + r.offset,
+      as_put((unsigned char *)a->sections.items[r.section - 1].data + r.offset,
              (uint64_t)(d + r.addend), size);
     } else {
       a->relocs[keep++] = r;
@@ -1277,7 +1259,7 @@ static int as_cfi_start(Assembler *a) {
                                       1,    'z',  'R', 0, 1,    0x78, 16, 1,
                                       0x1b, 0x0c, 7,   8, 0x90, 1,    0,  0};
   AsmCFI *f = &a->cfi;
-  if (f->text || !(a->sections[a->section - 1].flags & 4)) {
+  if (f->text || !(a->sections.items[a->section - 1].flags & 4)) {
     return 0;
   }
   f->text = a->section;
@@ -1314,7 +1296,7 @@ static int as_cfi(Assembler *a, const char *op, char *args) {
     if (*args || f->depth || !as_emit(a, NULL, (8 - as_here(a) % 8) % 8, 0)) {
       return 0;
     }
-    unsigned char *p = (unsigned char *)a->sections[f->frame - 1].data + f->fde;
+    unsigned char *p = (unsigned char *)a->sections.items[f->frame - 1].data + f->fde;
     as_put(p, as_here(a) - f->fde - 4, 4);
     as_put(p + 12, pc - f->start, 4);
     f->text = 0;
@@ -1447,7 +1429,7 @@ static int as_select(Assembler *a, char **p, int n) {
     return 0;
   }
   a->section = idx;
-  ziran_elf_section *s = &a->sections[idx - 1];
+  ziran_elf_section *s = &a->sections.items[idx - 1];
   if (n > 1 && (s->flags != flags || (s->comdat && s->comdat != group))) {
     return 0;
   }
@@ -1699,7 +1681,7 @@ static int as_directive(Assembler *a, char *op, char *args) {
     if (!count || count > ASM_LIMIT || (count & (count - 1))) {
       return 0;
     }
-    ziran_elf_section *sec = &a->sections[a->section - 1];
+    ziran_elf_section *sec = &a->sections.items[a->section - 1];
     fill = (sec->flags & 4) ? 0x90 : 0;
     int64_t max = ASM_LIMIT;
     if ((n >= 2 && *p[1] && !asm_eval(p[1], &fill)) ||
@@ -1758,7 +1740,7 @@ static int as_statement(Assembler *a, char *line) {
   if (*s == ':') {
     *s++ = 0;
     unsigned id = as_label(a, op, 1);
-    if (!id || (a->portable && (a->sections[a->section - 1].flags & 4) &&
+    if (!id || (a->portable && (a->sections.items[a->section - 1].flags & 4) &&
                 !lower_label(a, id))) {
       return 0;
     }
@@ -1899,15 +1881,14 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     }
     ++line;
     snprintf(original, sizeof(original), "%.150s", s);
-    ok = a.nasm ? nasm_literal_statement(&a, &cursor, portable.base, s, next)
-                : as_statement(&a, s);
+    ok = a.nasm ? nasm_literal_statement(&a, &cursor, s, next) : as_statement(&a, s);
     if (!next) {
       break;
     }
     s = next;
   }
   if (ok && a.nasm) {
-    ok = nasm_data_finish(&a) && (!program || nasm_literal_finish(&a, portable.base));
+    ok = nasm_data_finish(&a) && (!program || nasm_literal_finish(&a));
   }
   if (ok) {
     ok = as_finish(&a);
@@ -1916,24 +1897,22 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     ok = lower_finish(&a, program);
   }
   if (ok && !program) {
-    ziran_elf_object model = {a.sections, a.count, a.symbols, a.nsym,
-                              a.relocs,   a.nrel,  0};
+    ziran_elf_object model = {a.sections.items, a.sections.count, a.symbols, a.nsym,
+                              a.relocs,         a.nrel,           0};
     ok = coff ? as_coff_write(&model, object, size, error, capacity)
               : ziran_elf_write(&model, object, size, error, capacity);
   } else if (!ok && error && capacity) {
     snprintf(error, capacity, "expanded line %u: %s: %s", line,
              a.reason ? a.reason : "invalid statement", original);
   }
-  for (unsigned i = 0; i < a.count; ++i) {
-    free((void *)a.sections[i].name);
-    free((void *)a.sections[i].data);
-  }
+  as_sections_free(&a.sections);
   for (size_t i = 0; i < a.nsym; ++i) {
     free((void *)a.symbols[i].name);
   }
   if (!ok) {
     free(portable.code.data);
   }
+  free(a.names.slots);
   free(a.symbols);
   free(a.relocs);
   free(lines);

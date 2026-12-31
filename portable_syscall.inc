@@ -1,18 +1,20 @@
 /* A Linux x86-64 console ABI over the existing C99 standard streams. Guest
  * addresses stay numeric. Validate the whole span before consuming a byte
  * of input or exposing a byte of output, then use checked guest accesses. */
-static int lower_syscall_prelude(Assembler *a, const uint64_t *base) {
+static int lower_syscall_prelude(Assembler *a) {
   if (!lower_emit(a, "#include <stdio.h>\n#include <errno.h>\n"
                      "static int io_span(unsigned long long p,unsigned n,int store){"
                      "if(p&&p<32768&&n<=32768-p)return 1;\n")) {
     return 0;
   }
-  for (unsigned i = 1; i <= a->count; ++i) {
-    const ziran_elf_section *s = &a->sections[i - 1];
-    if (base[i] && s->size &&
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    const ziran_elf_section *s = &a->sections.items[i - 1];
+    if (a->sections.info[i].base && s->size &&
         !lower_emit(a, "if(p>=%uULL&&p<%uULL&&n<=%uULL-p)return %s;\n",
-                    (unsigned)base[i], (unsigned)(base[i] + s->size),
-                    (unsigned)(base[i] + s->size), (s->flags & 1) ? "1" : "!store")) {
+                    (unsigned)a->sections.info[i].base,
+                    (unsigned)(a->sections.info[i].base + s->size),
+                    (unsigned)(a->sections.info[i].base + s->size),
+                    (s->flags & 1) ? "1" : "!store")) {
       return 0;
     }
   }

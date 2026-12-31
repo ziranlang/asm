@@ -1,7 +1,7 @@
 /* Include after nasm_data.inc. Only the portable NASM path uses this adapter.
  * The guest sees the original text offsets, but only the literal bytes live in
  * readable sections. No C label or indirect branch destination names a pool.
- * Keep one cursor per unit and one zeroed base array per linked program. */
+ * Each input has a cursor. Section metadata keeps the guest addresses. */
 typedef struct {
   unsigned section, symbol;
   int relative;
@@ -69,8 +69,8 @@ static int nasm_literal_delta(Assembler *a, const NasmLiteralCursor *pool,
   return 1;
 }
 
-static int nasm_literal_begin(Assembler *a, NasmLiteralCursor *pool, uint64_t *base,
-                              char *label, int relative) {
+static int nasm_literal_begin(Assembler *a, NasmLiteralCursor *pool, char *label,
+                              int relative) {
   if (!as_ident(label) || !a->portable->terminal || !a->portable->text_end ||
       (*label == '.' && (!a->scope || label[1] == '.')) ||
       (relative && (*label != '.' || (as_here(a) & 3)))) {
@@ -84,13 +84,13 @@ static int nasm_literal_begin(Assembler *a, NasmLiteralCursor *pool, uint64_t *b
     }
   }
   char name[48];
-  snprintf(name, sizeof name, ".nasm.literal.%u", a->count);
-  unsigned previous = a->count;
+  snprintf(name, sizeof name, ".nasm.literal.%u", a->sections.count);
+  unsigned previous = a->sections.count;
   unsigned section = as_section(a, name, 2, relative ? 4 : 1);
   if (section <= previous) {
     return as_fail(a, "cannot allocate NASM literal pool");
   }
-  base[section] = lower_text_address(as_here(a));
+  a->sections.info[section].base = lower_text_address(as_here(a));
   a->section = section;
   unsigned id = as_label(a, label, 1);
   a->section = 1;
@@ -104,8 +104,8 @@ static int nasm_literal_begin(Assembler *a, NasmLiteralCursor *pool, uint64_t *b
 
 /* next is the following expanded statement or NULL. The expander separates
  * labels even when the source puts the initializer on the same line. */
-static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, uint64_t *base,
-                                  char *line, const char *next) {
+static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, char *line,
+                                  const char *next) {
   if (!a->portable || !a->nasm || a->section != 1) {
     return nasm_data_statement(a, line);
   }
@@ -115,7 +115,7 @@ static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, uint64_
       (nasm_keyword(next, "db") || nasm_keyword(next, "dd") ||
        nasm_keyword(next, "times"))) {
     *end = 0;
-    return nasm_literal_begin(a, pool, base, line, !nasm_keyword(next, "db"));
+    return nasm_literal_begin(a, pool, line, !nasm_keyword(next, "db"));
   }
   if (!pool->section) {
     return nasm_data_statement(a, line);
@@ -124,7 +124,7 @@ static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, uint64_
     *pool = (NasmLiteralCursor){0};
     return nasm_data_statement(a, line);
   }
-  uint64_t origin = base[pool->section] - lower_text_address(0);
+  uint64_t origin = a->sections.info[pool->section].base - lower_text_address(0);
   a->section = pool->section;
   size_t before = as_here(a);
   int ok = pool->relative ? nasm_literal_delta(a, pool, origin, line)
@@ -142,22 +142,22 @@ static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, uint64_
 
 /* Check before lower_finish. In lower_memory_layout use each nonzero base
  * directly instead of assigning that section an ordinary static address. */
-static int nasm_literal_finish(Assembler *a, const uint64_t *base) {
-  unsigned char used[ASM_SECTIONS + 1] = {0};
+static int nasm_literal_finish(Assembler *a) {
   for (size_t i = 0; i < a->nrel; ++i) {
     const ziran_elf_reloc *r = &a->relocs[i];
     unsigned section = a->symbols[r->symbol - 1].section;
-    if (section <= a->count && base[section]) {
+    if (section <= a->sections.count && a->sections.info[section].base) {
       if (r->type == ZX_BRANCH_TARGET || r->type == ZX_CALL_TARGET) {
         return as_fail(a, "branch into NASM literal pool");
       }
       if (!r->type) {
-        used[section] = 1;
+        a->sections.info[section].referenced = 1;
       }
     }
   }
-  for (unsigned i = 1; i <= a->count; ++i) {
-    if (base[i] && (!used[i] || !a->sections[i - 1].size)) {
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    if (a->sections.info[i].base &&
+        (!a->sections.info[i].referenced || !a->sections.items[i - 1].size)) {
       return as_fail(a, "unreferenced or empty NASM literal pool");
     }
   }

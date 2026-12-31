@@ -31,13 +31,12 @@ static int prefix_layout(Assembler *a, FILE *file) {
 
 static int check(Assembler *a, char *lines) {
   NasmLiteralCursor cursor = {0};
-  uint64_t *base = a->portable->base;
   for (char *p = lines; *p;) {
     char *next = strchr(p, '\n');
     if (next) {
       *next++ = 0;
     }
-    if (!nasm_literal_statement(a, &cursor, base, p, next)) {
+    if (!nasm_literal_statement(a, &cursor, p, next)) {
       return 0;
     }
     if (!next) {
@@ -45,22 +44,22 @@ static int check(Assembler *a, char *lines) {
     }
     p = next;
   }
-  if (!nasm_literal_finish(a, base) || !lower_memory_layout(a, base)) {
+  if (!nasm_literal_finish(a) || !lower_memory_layout(a)) {
     return 0;
   }
   for (size_t i = 0; i < a->nsym; ++i) {
     ziran_elf_symbol s = a->symbols[i];
-    if (!s.section || s.section > a->count) {
+    if (!s.section || s.section > a->sections.count) {
       return as_fail(a, "unresolved test symbol");
     }
-    if (s.section == 1 || base[s.section]) {
+    if (s.section == 1 || a->sections.info[s.section].base) {
       uint64_t addr;
-      if (!lower_symbol_address(a, base, s, &addr)) {
+      if (!lower_symbol_address(a, s, &addr)) {
         return 0;
       }
       printf("%s %llu ", s.name, (unsigned long long)(addr - lower_text_address(0)));
-      if (base[s.section]) {
-        ziran_elf_section sec = a->sections[s.section - 1];
+      if (a->sections.info[s.section].base) {
+        ziran_elf_section sec = a->sections.items[s.section - 1];
         if (s.type != 1 || sec.flags != 2 || !sec.data) {
           return 0;
         }
@@ -103,13 +102,11 @@ int main(int argc, char **argv) {
   if (!ok) {
     fprintf(stderr, "%s\n", a.reason ? a.reason : *error ? error : "invalid fixture");
   }
-  for (unsigned i = 0; i < a.count; ++i) {
-    free((void *)a.sections[i].name);
-    free((void *)a.sections[i].data);
-  }
+  as_sections_free(&a.sections);
   for (size_t i = 0; i < a.nsym; ++i) {
     free((void *)a.symbols[i].name);
   }
+  free(a.names.slots);
   free(a.symbols);
   free(a.relocs);
   free(portable.code.data);

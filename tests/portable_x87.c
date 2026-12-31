@@ -31,8 +31,7 @@ static int instruction(Assembler *a, char *line) {
 int main(void) {
   Portable p = {.memory = 1, .stack = 1};
   Assembler a = {.mode = 64, .intel = 1, .nasm = 1, .portable = &p};
-  uint64_t base[ASM_SECTIONS + 1] = {0};
-  if (!lower_memory_prelude(&a, base)) {
+  if (!lower_memory_prelude(&a)) {
     return 2;
   }
   size_t prelude = p.code.len;

@@ -16,14 +16,8 @@ static int nasm_width(const char *p, int *reserve) {
 static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t n) {
   size_t prefix =
       n && name[0] == '.' && name[1] != '.' && a->scope ? strlen(a->scope) : 0;
-  for (size_t i = a->nsym; i; --i) {
-    const ziran_elf_symbol *sym = &a->symbols[i - 1];
-    if (sym->section && (!prefix || !strncmp(sym->name, a->scope, prefix)) &&
-        gas_equal(name, n, sym->name + prefix)) {
-      return sym;
-    }
-  }
-  return NULL;
+  unsigned id = as_names_find(&a->names, a->symbols, a->scope, prefix, name, n);
+  return id && a->symbols[id - 1].section ? &a->symbols[id - 1] : NULL;
 }
 
 /* Fold absolute names and differences only. A lone address still needs an
@@ -118,10 +112,11 @@ static int nasm_data_finish(Assembler *a) {
     }
     const ziran_elf_symbol *to = &a->symbols[r.symbol - 1];
     const ziran_elf_symbol *from = &a->symbols[r.addend - 1];
-    if (!to->section || to->section != from->section || to->section > a->count) {
+    if (!to->section || to->section != from->section ||
+        to->section > a->sections.count) {
       return as_fail(a, "NASM difference requires labels in the same section");
     }
-    unsigned char *data = (unsigned char *)a->sections[r.section - 1].data;
+    unsigned char *data = (unsigned char *)a->sections.items[r.section - 1].data;
     as_put(data + r.offset, to->value - from->value, (int)(r.type - NASM_DIFFERENCE));
   }
   a->nrel = keep;
@@ -214,7 +209,7 @@ static int nasm_storage(Assembler *a, char *line) {
     }
   }
   size_t bytes = as_here(a) - start, relocs = a->nrel - first;
-  ziran_elf_section *section = &a->sections[a->section - 1];
+  ziran_elf_section *section = &a->sections.items[a->section - 1];
   if (!repeat) {
     section->size = start;
     a->total -= bytes;
@@ -261,7 +256,7 @@ static int nasm_switch(Assembler *a, char *args) {
   if (!as_select(a, &args, 1)) {
     return 0;
   }
-  ziran_elf_section *section = &a->sections[a->section - 1];
+  ziran_elf_section *section = &a->sections.items[a->section - 1];
   if (section->align < (uint64_t)align) {
     section->align = (uint64_t)align;
   }
@@ -310,7 +305,7 @@ static int nasm_data_statement(Assembler *a, char *line) {
       nasm_keyword(line, "bits")) {
     return as_statement(a, line);
   }
-  int code = (a->sections[a->section - 1].flags & 4) != 0;
+  int code = (a->sections.items[a->section - 1].flags & 4) != 0;
   int reserve;
   if (nasm_keyword(args, "equ")) {
     *end = 0;
@@ -364,7 +359,7 @@ static int nasm_data_statement(Assembler *a, char *line) {
           (align & (align - 1))) {
         ok = as_fail(a, "invalid NASM alignment");
       } else {
-        ziran_elf_section *section = &a->sections[a->section - 1];
+        ziran_elf_section *section = &a->sections.items[a->section - 1];
         if (section->align < (uint64_t)align) {
           section->align = (uint64_t)align;
         }

@@ -58,10 +58,9 @@ static uint64_t lower_text_address(uint64_t offset) {
   return UINT64_C(0x80000000) + offset;
 }
 
-static int lower_symbol_address(Assembler *a, const uint64_t *base,
-                                ziran_elf_symbol s, uint64_t *address) {
-  if (s.section <= a->count && base[s.section]) {
-    *address = base[s.section] + s.value;
+static int lower_symbol_address(Assembler *a, ziran_elf_symbol s, uint64_t *address) {
+  if (s.section <= a->sections.count && a->sections.info[s.section].base) {
+    *address = a->sections.info[s.section].base + s.value;
   } else if (a->nasm && s.section == 1) {
     *address = lower_text_address(s.value);
   } else if (a->nasm && !s.section && s.bind == 2) {
@@ -74,17 +73,17 @@ static int lower_symbol_address(Assembler *a, const uint64_t *base,
 
 /* Leave a gap around every section so an overrun cannot silently continue
  * into the next array. The stack retains its original [0,32768) addresses. */
-static int lower_memory_layout(Assembler *a, uint64_t *base) {
+static int lower_memory_layout(Assembler *a) {
   uint64_t next = 65536;
-  for (unsigned i = 1; i <= a->count; ++i) {
-    ziran_elf_section *s = &a->sections[i - 1];
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    ziran_elf_section *s = &a->sections.items[i - 1];
     /* Text literals already have their guest text addresses. */
-    if (base[i] || (s->flags & 6) != 2) {
+    if (a->sections.info[i].base || (s->flags & 6) != 2) {
       continue;
     }
     uint64_t align = s->align > 16 ? s->align : 16;
-    base[i] = (next + align - 1) & ~(align - 1);
-    next = base[i] + s->size + 16;
+    a->sections.info[i].base = (next + align - 1) & ~(align - 1);
+    next = a->sections.info[i].base + s->size + 16;
     if (next > INT32_MAX) {
       return as_fail(a, "ZX static address space exceeded");
     }
@@ -92,18 +91,18 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   for (size_t i = 0; i < a->nrel; ++i) {
     ziran_elf_reloc r = a->relocs[i];
     ziran_elf_symbol target = a->symbols[r.symbol - 1];
-    if (r.type && !base[r.section]) {
+    if (r.type && !a->sections.info[r.section].base) {
       continue;
     }
     uint64_t address;
-    if (!lower_symbol_address(a, base, target, &address)) {
+    if (!lower_symbol_address(a, target, &address)) {
       return as_fail(a, r.type ? "unsupported ZX static relocation"
                                : "ZX memory reference requires a data symbol");
     }
-    if (!base[r.section]) {
+    if (!a->sections.info[r.section].base) {
       continue;
     }
-    ziran_elf_section *s = &a->sections[r.section - 1];
+    ziran_elf_section *s = &a->sections.items[r.section - 1];
     int bytes = r.type == RX_64 ? 8 : r.type == RX_32 ? 4 : 0;
     if (!bytes || !s->data || r.offset > s->size ||
         (size_t)bytes > s->size - r.offset) {
@@ -118,8 +117,8 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   return 1;
 }
 
-static int lower_memory_prelude(Assembler *a, uint64_t *base) {
-  if (!lower_memory_layout(a, base)) {
+static int lower_memory_prelude(Assembler *a) {
+  if (!lower_memory_layout(a)) {
     return 0;
   }
   if (!a->portable->memory) {
@@ -128,7 +127,7 @@ static int lower_memory_prelude(Assembler *a, uint64_t *base) {
   for (size_t i = 0; i < a->nsym; ++i) {
     ziran_elf_symbol s = a->symbols[i];
     uint64_t address;
-    if (lower_symbol_address(a, base, s, &address) &&
+    if (lower_symbol_address(a, s, &address) &&
         !lower_emit(a, "#define MS%u %lluULL\n", (unsigned)i + 1,
                     (unsigned long long)address)) {
       return 0;
@@ -137,9 +136,9 @@ static int lower_memory_prelude(Assembler *a, uint64_t *base) {
   if (!a->portable->stack) {
     return 1;
   }
-  for (unsigned i = 1; i <= a->count; ++i) {
-    ziran_elf_section *s = &a->sections[i - 1];
-    if (!base[i] || !s->size) {
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    ziran_elf_section *s = &a->sections.items[i - 1];
+    if (!a->sections.info[i].base || !s->size) {
       continue;
     }
     if (!lower_emit(a, "static unsigned char md%u[%zu]", i, s->size)) {
@@ -177,16 +176,17 @@ static int lower_memory_prelude(Assembler *a, uint64_t *base) {
           a->portable->atomics ? "mem_raw" : "mem_access")) {
     return 0;
   }
-  for (unsigned i = 1; i <= a->count; ++i) {
-    ziran_elf_section *s = &a->sections[i - 1];
-    if (!base[i] || !s->size) {
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    ziran_elf_section *s = &a->sections.items[i - 1];
+    if (!a->sections.info[i].base || !s->size) {
       continue;
     }
     if (!lower_emit(a,
                     "if(p>=%uULL&&p<=%uULL-span){k=(unsigned)p-%u;"
                     "if(store){",
-                    (unsigned)base[i], (unsigned)(base[i] + s->size),
-                    (unsigned)base[i]) ||
+                    (unsigned)a->sections.info[i].base,
+                    (unsigned)(a->sections.info[i].base + s->size),
+                    (unsigned)a->sections.info[i].base) ||
         !(s->flags & 1
               ? lower_emit(a, "for(i=0;i<n;++i)md%u[k+i]=(unsigned char)(val>>(8*i));",
                            i)

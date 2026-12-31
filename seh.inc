@@ -28,8 +28,8 @@ static int seh_finish(Assembler *a) {
   }
   unsigned xdata = as_section(a, ".xdata", 2, 4);
   unsigned pdata = as_section(a, ".pdata", 2, 4);
-  if (!xdata || !pdata || a->sections[xdata - 1].size % 4 ||
-      a->sections[pdata - 1].size % 12) {
+  if (!xdata || !pdata || a->sections.items[xdata - 1].size % 4 ||
+      a->sections.items[pdata - 1].size % 12) {
     return as_fail(a, "invalid SEH data section");
   }
   a->section = xdata;
@@ -59,7 +59,7 @@ static int as_seh(Assembler *a, char *op, char *args) {
     return as_fail(a, "SEH requires AMD64 COFF output");
   }
   if (!strcmp(op, ".seh_proc")) {
-    if (s->text || !(a->sections[a->section - 1].flags & 4) ||
+    if (s->text || !(a->sections.items[a->section - 1].flags & 4) ||
         !(s->symbol = as_symbol(a, args))) {
       return as_fail(a, "invalid SEH procedure");
     }
