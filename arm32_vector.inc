@@ -363,18 +363,32 @@ static const char *a32_round_expr(char mode) {
 
 static int a32_round_integral(a32_state *s, a32_vec d, a32_vec src, const char *type,
                               char mode) {
-  int w = a32_in("f32 f32.f32", type) ? 32 : a32_in("f64 f64.f64", type) ? 64 : 0;
-  if (!w || d.size < w || d.size != src.size ||
-      (d.size != w && (w != 32 || mode == 'r')) || !a32_vread(s, src, "A", w)) {
+  int half = a32_in("f16 f16.f16", type);
+  int w = half                          ? 16
+          : a32_in("f32 f32.f32", type) ? 32
+          : a32_in("f64 f64.f64", type) ? 64
+                                        : 0;
+  /* Scalar FP16 reads the low half of S and zero-extends the result into S.
+   * SIMD uses standard FP controls, retaining FZ16 for half inputs. */
+  int scalar = d.size == (half ? 32 : w);
+  int lane = scalar ? d.size : w;
+  const a32_line *line = &s->lines[s->index];
+  if (!w || d.size < w || d.size != src.size || line->close || line->write ||
+      (half && !(a32_fpscr_mask(s) & 0x80000u)) ||
+      (!scalar && (w == 64 || mode == 'r')) || !a32_vread(s, src, "A", lane)) {
     return 0;
   }
+  const char *control = scalar ? "(unsigned)fpscr"
+                        : half ? "0x3000000U|(fpscr&0x80000U)"
+                               : "0x3000000U";
   A32_OUT("a64_fpcr=%s;a64_fpsr=0;for(vi=0;vi<%d;vi++){"
-          "va=a64_input(A[vi],%d);vp=real_value(va,%d);vq=%s;"
-          "vb=real_bits(vq,%d);if(vq==0)vb=va&(1ULL<<%d);"
+          "va=a64_input(A[vi],%d);vp=%s(va,%d);vq=%s;"
+          "vb=%s(vq,%d);if(vq==0)vb=va&(1ULL<<%d);"
           "R[vi]=a64_result(va,0,0,vb,%d,%d);}fpscr|=a64_fpsr;",
-          d.size == w ? "(unsigned)fpscr" : "0x3000000U", d.size / w, w, w,
-          a32_round_expr(mode), w, w - 1, w, mode == 'x' ? 7 : 6);
-  return a32_vwrite(s, d, w);
+          control, d.size / lane, w, half ? "a64_value" : "real_value", w,
+          a32_round_expr(mode), half ? "a64_bits" : "real_bits", w, w - 1, w,
+          mode == 'x' ? 7 : 6);
+  return a32_vwrite(s, d, lane);
 }
 
 static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, char rounding,
