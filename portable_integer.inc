@@ -70,7 +70,42 @@ static int lower_signed_division(Assembler *a, int w) {
                     w - 1);
 }
 
+/* SHLD/SHRD snapshot both halves and CL before writing the destination.
+ * Mask the count before shifting, and never shift a C value by 64. */
+static int lower_double_shift(Assembler *a, Operand *v, int left) {
+  Operand d = v[0];
+  int w = d.width = v[1].width;
+  if (!lower_read(a, "x", d, w) || !lower_read(a, "y", v[1], w) ||
+      !lower_read(a, "u", v[2], 8) ||
+      !lower_emit(a, "u&=%d;t=x;if(u){", w == 64 ? 63 : 31)) {
+    return 0;
+  }
+  /* For architecturally undefined word counts above 16, continue through
+   * the other half of the pair. Keep the original count for OF. */
+  if (!lower_emit(a, "v=u;") ||
+      (w == 16 && !lower_emit(a, "if(u>16){u-=16;x=y;y=t;}"))) {
+    return 0;
+  }
+  if (left) {
+    if (!lower_emit(a, "cf=(x>>(%d-u))&1;t=(%s)((x<<u)|(y>>(%d-u)));", w, lower_type(w),
+                    w)) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "cf=(x>>(u-1))&1;t=(%s)((x>>u)|(y<<(%d-u)));",
+                         lower_type(w), w)) {
+    return 0;
+  }
+  return lower_emit(a, "if(v==1)of=(x^t)>>%d;", w - 1) && lower_status(a, w, 0) &&
+         lower_emit(a, "}") && lower_write(a, d, "t");
+}
+
 static int lower_integer_extra(Assembler *a, const char *op, Operand *v, int n) {
+  if (n == 3 && (!strcmp(op, "shld") || !strcmp(op, "shrd"))) {
+    return lower_double_shift(a, v, op[2] == 'l');
+  }
+  if (!n && (!strcmp(op, "cpuid") || !strcmp(op, "xgetbv"))) {
+    return as_fail(a, "CPUID/XGETBV require host CPU and OS state in ZX assembly");
+  }
   if (!n) {
     return lower_accumulator_extension(a, op);
   }
