@@ -1233,13 +1233,10 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (x.base < 0 || x.lane >= 0) {
     return 0;
   }
-  if (n == 2 && !strcmp(op, "addp")) {
-    return a64_pair_sum(u, d, x);
-  }
   if (n == 2 && a64_is(op, "rbit cls clz")) {
     return a64_lane_bits(u, op, d, x);
   }
-  if (a64_is(op, "sminv smaxv uminv umaxv sminp smaxp uminp umaxp")) {
+  if (a64_is(op, "sminp smaxp uminp umaxp")) {
     return a64_extrema(u, op, n, d, x, n == 3 ? a64_shape(v[2]) : x);
   }
   if (d.bits != x.bits && strcmp(op, "fcvt")) {
@@ -1253,12 +1250,6 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
       x.bits + d.bits == 96) {
     a64_emit(u, "R[0]=a64_precision(z[%d],%d);", x.base, x.bits);
-    return a64_write_vec(u, d);
-  }
-  if (n == 2 && !strcmp(op, "addv") && d.count == 1 && d.bits == x.bits &&
-      x.count >= 4) {
-    a64_read_vec(u, x, "A");
-    a64_emit(u, "R[0]=0;for(i=0;i<%d;i++)R[0]+=A[i];", x.count);
     return a64_write_vec(u, d);
   }
   if (n == 3 && a64_same(d, x) &&
