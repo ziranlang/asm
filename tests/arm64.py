@@ -1,0 +1,53 @@
+"""Differential AArch64 execution against Linux user-mode QEMU."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+MODULE = Path(__file__).resolve().parents[1]
+ROOT = MODULE.parents[1]
+CASES = {
+    'loop': 'mov w0, #3; mov w1,#5; 1: add w0,w0,w1,lsl #1; subs w1,w1,#1; b.ne 1b; ret',
+    'flags': 'mov w1,#-1; adds w2,w1,#1; adcs w0,w2,w2; cset w3,cc; add w0,w0,w3; ret',
+    'overflow': 'mov w0,#0x7fffffff; adds w0,w0,#1; b.vc 1f; cset w0,ge; add w0,w0,#33; 1: ret',
+    'frame': 'stp x29,x30,[sp,#-16]!; mov x29,sp; mov x0,#14; bl foo; ldp x29,x30,[sp],#16; ret; foo: mul x0,x0,x0; ret',
+    'data': 'adrp x1,item; add x1,x1,:lo12:item; mov w2,#1; ldrsh x0,[x1,w2,uxtw #1]; neg x0,x0; ret; .data; .balign 4; item: .short 0,-121',
+    'wide': 'movz x0,#0x8765,lsl #48; movk x0,#43; ror x0,x0,#48; ret',
+    'divide': 'mov x1,#-91; mov x2,#7; sdiv x0,x1,x2; udiv x1,x2,xzr; add x0,x0,x1; ret',
+    'stack': 'sub sp,sp,#16; mov w0,#98; strb w0,[sp,#7]; ldurh w1,[sp,#6]; lsr w0,w1,#8; add sp,sp,#16; ret',
+    'indirect': 'mov x9,x30; adr x10,fn; blr x10; ret x9; fn: mov w0,#23; ret',
+    'select': 'mov w1,#11; cmp w1,#7; ccmp w1,#10,#4,ls; csinc w0,wzr,w1,ne; ret',
+}
+
+
+def run(*args, **kw):
+    p = subprocess.run(args, cwd=ROOT, timeout=30, capture_output=True,
+                       env=dict(os.environ, ZIRAN_ROOT=str(ROOT)), **kw)
+    return p
+
+
+def check(*args, **kw):
+    p = run(*args, **kw)
+    assert p.returncode == 0, (args, p.stderr[:1200], p.stdout[:500])
+    return p.stdout
+
+
+with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
+    tmp = Path(folder)
+    lower, ref = tmp / 'lower', tmp / 'ref'
+    check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', MODULE / 'tests/arm64.c', '-o', lower)
+    for invalid in ['b missing', 'mov w0,#oops', 'ldr x1,[x2', 'svc #0', 'add x0,x0,x1,lsl #64']:
+        assert run(lower, input=invalid.encode()).returncode == 1
+    for name, body in CASES.items():
+        src, image = tmp / (name + '.c'), tmp / (name + '.zx')
+        source = '.text\n.global main\nmain: ' + body.replace('; ', '\n') + '\n'
+        wrapper = '.text\n.global _start\n_start: bl main\nmov x8,#93\nsvc #0\n'
+        check('clang-19', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld-19',
+              '-x', 'assembler', '-', '-o', ref, input=(wrapper + source).encode())
+        expected = run('qemu-aarch64', ref)
+        assert expected.returncode >= 0 and not expected.stderr, expected
+        src.write_bytes(check(lower, input=source.encode()))
+        check(ROOT / 'build/ziran-compile', 'build', src, '--target', 'zx', '-o', image)
+        actual = run(ROOT / 'build/ziran-run', image)
+        assert (actual.returncode, actual.stdout, actual.stderr) == (expected.returncode, b'', b''), (name, expected, actual)
+        print(name, actual.returncode)
