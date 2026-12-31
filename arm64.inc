@@ -16,13 +16,14 @@ typedef struct {
   uint64_t constant;
   unsigned got;
   char *alias;
+  unsigned file;
 } a64_label;
 
 typedef struct {
   char *out;
   size_t used, cap;
   a64_label *labels;
-  unsigned count, pc, line, entry, bytes, physical, got_end, text_end;
+  unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   char token[64];
   int data, pass, failed, indirect, exclusive;
   unsigned char *targets, *initializers;
@@ -142,9 +143,15 @@ static const char *a64_cc(const char *s) {
 static a64_label *a64_lookup(a64_unit *u, const char *s) {
   size_t n = strspn(s, "0123456789");
   int dir = n && s[n] && !s[n + 1] ? s[n] : 0;
+  /* Concatenated compiler units reuse .LBB, .LJTI and directional labels.
+   * Public definitions remain visible across unnumbered .file boundaries. */
+  int local = dir || !strncmp(s, ".L", 2);
   a64_label *hit = NULL;
   for (unsigned i = 0; i < u->count; i++) {
     a64_label *l = u->labels + i;
+    if (local && l->file != u->file) {
+      continue;
+    }
     if (!strcmp(l->name, s)) {
       return l;
     }
@@ -174,12 +181,14 @@ static int a64_resolve_aliases(a64_unit *u) {
         return 0;
       }
       target->data = 3;
+      u->file = target->file;
       target = a64_lookup(u, target->alias);
       if (!target) {
         return 0;
       }
     }
     while (l->alias) {
+      u->file = l->file;
       a64_label *next = a64_lookup(u, l->alias);
       l->pc = target->pc;
       l->data = target->data;
@@ -299,7 +308,9 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
     unsigned i = 0;
     for (; i < u->count; i++) {
       const a64_label *label = u->labels + i;
-      if (label->data == 2 && !label->alias && strlen(label->name) == len &&
+      if (label->data == 2 && !label->alias &&
+          (label->file == u->file || strncmp(label->name, ".L", 2)) &&
+          strlen(label->name) == len &&
           !memcmp(p, label->name, len)) {
         result = label->constant;
         break;
@@ -1125,6 +1136,13 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
 }
 
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
+  if (!strcmp(op, ".file")) {
+    /* Numbered .file entries belong to the current unit's debug line table. */
+    if (n && *v[0] == '"') {
+      u->file++;
+    }
+    return 1;
+  }
   /* LDR =expr materializes the value directly, so no pending pool remains. */
   if (a64_is(op, ".ltorg .pool")) {
     return !n;
@@ -1136,7 +1154,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   }
   if (!strncmp(op, ".cfi_", 5) ||
       a64_is(op,
-             ".global .globl .type .size .file .loc .arch .cpu .ident .hidden .weak "
+             ".global .globl .type .size .loc .arch .cpu .ident .hidden .weak "
              ".extern .arch_extension .end .variant_pcs .addrsig .addrsig_sym")) {
     return 1;
   }
@@ -1150,7 +1168,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         return 0;
       }
       char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
-      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias};
+      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file};
     }
     return 1;
   }
@@ -1176,7 +1194,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL};
+      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL, u->file};
     }
     u->bytes += k;
     return 1;
@@ -1249,7 +1267,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -1412,6 +1430,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     }
     u->line = 0;
     u->physical = 1;
+    u->file = 0;
     u->data = 0;
     u->bytes = 4096;
     u->pc = 4;
