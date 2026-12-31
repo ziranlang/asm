@@ -283,6 +283,19 @@ static int nasm_switch(Assembler *a, char *args) {
   return 1;
 }
 
+/* ELF extern qualifiers belong to each name in a comma-separated list. */
+static int nasm_import_binding(char *name) {
+  char *suffix = strchr(name, ':');
+  if (!suffix) {
+    return 1;
+  }
+  if (strcmp(suffix, ":weak")) {
+    return 0;
+  }
+  *suffix = 0;
+  return 2;
+}
+
 static int nasm_data_statement(Assembler *a, char *line) {
   line = as_strip(line);
   if (!*line) {
@@ -292,6 +305,21 @@ static int nasm_data_statement(Assembler *a, char *line) {
   char *args = (char *)gas_space(end);
   if (nasm_keyword(line, "section") || nasm_keyword(line, "segment")) {
     return nasm_switch(a, args);
+  }
+  if (nasm_keyword(line, "extern") && strchr(args, ':')) {
+    if (args[strlen(args) - 1] == ',') {
+      return as_fail(a, "empty NASM declaration");
+    }
+    while (*args) {
+      char *name = nasm_argument(&args);
+      int bind = name ? nasm_import_binding(name) : 0;
+      unsigned id = bind ? as_symbol(a, name) : 0;
+      if (!id) {
+        return as_fail(a, "invalid NASM declaration");
+      }
+      a->symbols[id - 1].bind = bind;
+    }
+    return 1;
   }
   if (nasm_keyword(line, "global") || nasm_keyword(line, "extern") ||
       nasm_keyword(line, "bits")) {
@@ -319,18 +347,18 @@ static int nasm_data_statement(Assembler *a, char *line) {
   }
   if (*end == ':' || nasm_width(args, &reserve) || nasm_keyword(args, "times") ||
       (!code && !*end && !nasm_width(line, &reserve))) {
-    int text_label = code && *end == ':';
+    if (code && *end == ':') {
+      return as_statement(a, line);
+    }
     if (*end == ':') {
       args = (char *)gas_space(end + 1);
     }
     *end = 0;
     unsigned id = as_label(a, line, 1);
-    if (!id || (text_label && a->portable && !lower_label(a, id))) {
+    if (!id) {
       return 0;
     }
-    if (!text_label) {
-      a->symbols[id - 1].type = 1;
-    }
+    a->symbols[id - 1].type = 1;
     line = args;
     if (!*line) {
       return 1;

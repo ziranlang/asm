@@ -140,6 +140,14 @@ with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
     output.write_bytes(obj)
     relocs = subprocess.check_output(['readelf', '-rW', output])
     assert relocs.count(b'R_X86_64_64') == 2 and relocs.count(b'greeting + 1') == 2, relocs
+    imports = b'extern alpha:weak, beta, gamma:weak\nsection .data\ndq alpha, beta, gamma\n'
+    output.write_bytes(assemble(exe, imports))
+    reference(work, imports)
+    for path in (output, work / 'reference.o'):
+        symbols = subprocess.check_output(['readelf', '-Ws', path]).splitlines()
+        bindings = {row.split()[-1]: row.split()[4] for row in symbols
+                    if len(row.split()) == 8 and row.split()[6] == b'UND'}
+        assert bindings == {b'alpha': b'WEAK', b'beta': b'GLOBAL', b'gamma': b'WEAK'}, bindings
     for invalid in (b'resb -1', b'resq 999999999', b'db 1,', b'dw 1,,3', b'bad equ $ - missing',
                     b'dd x - y', b'align 3', b'foo: db 1\nfoo: db 2', b'section .bss\ndd 1'):
         result = subprocess.run([exe], input=b'section .data\n' + invalid, capture_output=True)

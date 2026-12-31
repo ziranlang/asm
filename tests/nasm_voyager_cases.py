@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from nasm_link import compare, files
+from nasm_link import compare, files, lower
 from nasm_voyager_linux import build_api, reference
 
 
@@ -50,6 +50,15 @@ present_weak: dd 2
         self.assertCountEqual([r['symbol'] for r in audit['unresolved']], ['required', 'optional'])
         self.assertEqual([s for s in audit['issues'] if 'unresolved extern' in s],
                          [f'{consumer}: unresolved extern required'])
+
+    def test_bindings(self):
+        weak = 'extern item:weak\nglobal main\nmain: mov eax, [rel item]\nret\n'
+        provider = 'global item\nsection .data\nitem: dd 37\n'
+        compare(self.api, self.work, 'provided weak data', [weak, provider], 37)
+        strong = 'extern item\nsection .data\npointer: dq item\n'
+        for order in ([weak, strong], [strong, weak]):
+            lower(self.api, files(self.work, order), b'unresolved extern: item')
+        lower(self.api, files(self.work, ['extern item:weakness']), b'invalid NASM declaration')
 
     def test_absent_weak(self):
         # audio_dec.asm tests the address before using the optional decoder.

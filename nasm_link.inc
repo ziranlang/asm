@@ -3,7 +3,7 @@
  * already refer to these IDs, including calls to later translation units. */
 typedef struct NasmDeclaration {
   struct NasmDeclaration *next;
-  int exported, defined;
+  int exported, defined, bind;
   char name[];
 } NasmDeclaration;
 
@@ -33,13 +33,17 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) 
       }
       while (*args) {
         char *name = nasm_argument(&args);
-        if (!name || !as_ident(name)) {
+        int bind = name && !exported ? nasm_import_binding(name) : 1;
+        if (!bind || !name || !as_ident(name)) {
           return as_fail(a, "invalid NASM declaration");
         }
         NasmDeclaration *d = nasm_declaration(*list, name);
         if (d) {
           if (d->exported != exported) {
             return as_fail(a, "conflicting global and extern declarations");
+          }
+          if (d->bind != bind) {
+            return as_fail(a, "conflicting NASM extern bindings");
           }
           continue;
         }
@@ -51,6 +55,7 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) 
         d->next = *list;
         d->exported = exported;
         d->defined = 0;
+        d->bind = bind;
         strcpy(d->name, name);
         *list = d;
       }
@@ -89,6 +94,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
   a->intel = 1;
   a->mode = 64;
   memset(a->numbers, 0, sizeof a->numbers);
+  size_t first_reloc = a->nrel;
   size_t before = a->portable->code.len;
   unsigned number = 0;
   for (char *p = lines; p < lines + length;) {
@@ -122,7 +128,20 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
         snprintf(detail, capacity, "extern defined in this source: %s", sym->name);
         return 0;
       }
-      sym->bind = 1;
+      /* A provider or a referenced strong import wins regardless of order.
+       * An unused strong declaration in another unit adds no ELF reference. */
+      if (sym->section) {
+        sym->bind = 1;
+      } else if (i >= previous) {
+        sym->bind = d->bind;
+      } else if (sym->bind == 2 && d->bind == 1) {
+        for (size_t j = first_reloc; j < a->nrel; ++j) {
+          if (a->relocs[j].symbol == i + 1) {
+            sym->bind = 1;
+            break;
+          }
+        }
+      }
       d->defined = sym->section != 0;
       if (d->exported && !strcmp(sym->name, "main")) {
         a->portable->entry = (unsigned)i + 1;
@@ -218,7 +237,7 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
   }
   for (size_t i = 0; ok && i < a.nsym; ++i) {
     const ziran_elf_symbol *sym = &a.symbols[i];
-    if (!sym->section && strcmp(sym->name, "putchar") && strcmp(sym->name, "getchar")) {
+    if (!sym->section && sym->bind != 2 && !lower_console(sym->name)) {
       if (error && capacity) {
         snprintf(error, capacity, "unresolved extern: %s", sym->name);
       }
