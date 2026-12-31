@@ -43,6 +43,44 @@ static Word a64_bfloat(Word a){
   }
   return hi;
 }
+/* Standard BFDOT rounds each product and each sum to odd, with overflow
+ * to infinity. Extended BFDOT rounds the sum of exact products once before
+ * adding the accumulator. Neither form updates cumulative exceptions. */
+static Word a64_dot_round(double x){
+  Word bits=real_bits(x,64);
+  if(a64_fpcr&8192)return a64_precision(bits,64);
+  if((bits&0x7fffffffffffffffULL)>=0x47f0000000000000ULL&&!a64_nan(bits,64))
+    return ((bits>>32)&0x80000000U)|0x7f800000U;
+  return a64_odd(bits);
+}
+static Word a64_dot_sum(double x,double y){
+  double sum=x+y,error;
+  Word bits;
+  if(isfinite(sum)){
+    if(sum==0&&a64_mode()==2&&((real_bits(x,64)^real_bits(y,64))>>63))return 0x80000000U;
+    /* Preserve a lost low term across the intermediate binary64 rounding. */
+    error=fabs(x)>=fabs(y)?(x-sum)+y:(y-sum)+x;
+    bits=real_bits(sum,64);
+    if(error!=0&&!(bits&1))sum=real_value((error>0)==(sum>0)?bits+1:bits-1,64);
+  }
+  return a64_dot_round(sum);
+}
+static Word a64_bfdot(Word d,Word x,Word y,Word u,Word v){
+  unsigned control=a64_fpcr,status=a64_fpsr;
+  double p,q;
+  Word pair,result;
+  a64_fpcr=(control&8192)?control|0x2000000U:0x3000000U;
+  p=real_value(a64_input(x<<16,32),32)*real_value(a64_input(y<<16,32),32);
+  q=real_value(a64_input(u<<16,32),32)*real_value(a64_input(v<<16,32),32);
+  if(!(control&8192)){
+    p=real_value(a64_dot_round(p),32);
+    q=real_value(a64_dot_round(q),32);
+  }
+  pair=a64_dot_sum(p,q);
+  result=a64_dot_sum(real_value(a64_input(d,32),32),real_value(pair,32));
+  a64_fpcr=control;a64_fpsr=status;
+  return result;
+}
 /* Test the rounded value against the signed range before raising IXC.
  * Invalid inputs return the signed minimum, including both NaN classes. */
 static Word a64_bounded(Word a,unsigned w,unsigned bits,int zero){
@@ -64,6 +102,38 @@ static Word a64_bounded(Word a,unsigned w,unsigned bits,int zero){
 #undef A64_ROUND_CODE
 
 static int a64_round_form(a64_unit *u, const char *op, char **v, int n) {
+  if (!strcmp(op, "bfdot") && n == 3) {
+    a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]), y;
+    if (d.bits != 32 || d.count < 2 || x.bits != 16 || x.count != 2 * d.count) {
+      return 0;
+    }
+    char *index = strchr(v[2], '[');
+    uint64_t lane = 0;
+    if (index) {
+      char *end = strchr(index + 1, ']');
+      if (!end || end[1] || index[1] == '#' || index - v[2] < 5 ||
+          (memcmp(index - 3, ".2h", 3) && memcmp(index - 3, ".2H", 3))) {
+        return 0;
+      }
+      *end = index[-3] = 0;
+      y = a64_list_register(v[2], ".8h", "");
+      if (y.base < 0 || !a64_immediate(u, index + 1, &lane) || lane > 3) {
+        return 0;
+      }
+    } else {
+      y = a64_shape(v[2]);
+      if (!a64_same(x, y)) {
+        return 0;
+      }
+    }
+    a64_read_vec(u, d, "D");
+    a64_read_vec(u, x, "A");
+    a64_read_vec(u, y, "B");
+    a64_emit(u, "for(i=0;i<%d;i++){unsigned j=%s%d;"
+                "R[i]=a64_bfdot(D[i],A[2*i],B[j],A[2*i+1],B[j+1]);}",
+             d.count, index ? "" : "2*i+", (int)lane * 2);
+    return a64_write_vec(u, d);
+  }
   if (a64_is(op, "bfcvt bfcvtn bfcvtn2 bfcvtn.4h bfcvtn2.8h")) {
     int scalar = !strcmp(op, "bfcvt"), high = !scalar && op[6] == '2';
     const char *shape = op + strcspn(op, ".");
