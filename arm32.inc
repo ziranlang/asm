@@ -13,11 +13,19 @@
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
+  int file, binding;
   int table_owner, table_target, alias;
   unsigned address, pc;
 } a32_line;
 
 typedef struct {
+  const char *name;
+  int file, kind;
+} a32_binding;
+
+typedef struct {
+  a32_binding *bindings;
+  int nbindings, binding_cap;
   a32_line *lines;
   int count, index, entry, it[4], left;
   unsigned externals;
@@ -72,26 +80,6 @@ static int a32_number(const char *p, unsigned *v) {
   }
   *v = (unsigned)n;
   return 1;
-}
-
-static int a32_lookup(a32_state *s, const char *p) {
-  char *end;
-  long num = strtol(p, &end, 10);
-  int dir = isdigit((unsigned char)*p) && (*end == 'b' || *end == 'f') && !end[1]
-                ? (*end == 'b' ? -1 : 1)
-                : 0;
-  for (int i = dir ? s->index + (dir > 0) : 0; i >= 0 && i < s->count;
-       i += dir ? dir : 1) {
-    char *q = s->lines[i].label;
-    if (!q) {
-      continue;
-    }
-    if (!dir ? !strcmp(q, p)
-             : (isdigit((unsigned char)*q) && strtol(q, &end, 10) == num && !*end)) {
-      return i;
-    }
-  }
-  return -1;
 }
 
 static char *a32_skip(char *p) {
@@ -171,9 +159,6 @@ static int a32_parse(a32_state *s, char *src) {
     if (*q == ':') {
       *q = 0;
       l->label = p;
-      if (!strcmp(p, "main") || (!s->entry && !strcmp(p, "_start"))) {
-        s->entry = s->count;
-      }
       p = a32_skip(q + 1);
       if (!*p) {
         continue;
@@ -315,6 +300,8 @@ static int a32_in(const char *list, const char *op) {
   }
   return 0;
 }
+
+#include "arm32_units.inc"
 
 #define A32_OUT(...)                                                                   \
   do {                                                                                 \
@@ -1479,7 +1466,10 @@ static int a32_generate(a32_state *s) {
   int code = 0;
   for (int i = s->count - 1; i >= 0; i--) {
     a32_line *l = s->lines + i;
-    if (l->op) {
+    /* Unwind annotations between a function label and its first instruction
+     * consume no space. In particular Clang places .fnstart after the label. */
+    if (l->op && !a32_in(".fnstart .save .pad .setfp .vsave .cantunwind", l->op) &&
+        strncmp(l->op, ".cfi_", 5)) {
       code = *l->op != '.';
     }
     if (code && l->label) {
@@ -1615,7 +1605,7 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
     if (src && s.lines) {
       memcpy(src, source, length);
       src[length] = 0;
-      ok = a32_parse(&s, src) && a32_generate(&s);
+      ok = a32_parse(&s, src) && a32_bind_units(&s) && a32_generate(&s);
     }
   }
   if (ok) {
@@ -1628,6 +1618,7 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
     }
   }
   free(src);
+  free(s.bindings);
   free(s.lines);
   return ok;
 }

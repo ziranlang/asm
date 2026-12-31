@@ -1,0 +1,110 @@
+"""Compare concatenated Clang units with individually assembled ARM ELF objects."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+from arm32_compiler import BUILD, CLANG, HERE, START
+
+
+def compile_unit(mode, source, *options):
+    return run(CLANG + ['-m' + mode, '-O2', '-fPIC', '-ffreestanding', *options,
+                        '-S', '-x', 'c', '-', '-o', '-'], input=source.encode(),
+               check=True, stdout=-1).stdout
+
+
+def verify(tmp, units, inputs):
+    objects = []
+    for i, text in enumerate(units):
+        obj = tmp / f'unit{i}.o'
+        run(CLANG + ['-x', 'assembler', '-c', '-', '-o', obj], input=text, check=True)
+        objects.append(obj)
+    ref, host = tmp / 'native', tmp / 'host'
+    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', *objects, '-o', ref], check=True)
+    source = b'\n'.join(units)
+    c = run([tmp / 'lower'], input=source, check=True, stdout=-1).stdout
+    run(['cc', '-std=c99', '-O2', '-x', 'c', '-', '-o', host], input=c, check=True)
+    commands = [[host]]
+    for suffix, data in (('arm.s', source), ('c', c)):
+        src, image = tmp / ('units.' + suffix), tmp / (suffix + '.zx')
+        src.write_bytes(data)
+        run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image],
+            check=True, stdout=-1)
+        src.unlink()
+        run([BUILD.parent / 'spec/zx-spec/build/zx01-check', image], check=True, stdout=-1)
+        commands.append([BUILD / 'ziran-run', image])
+    for x in inputs:
+        args = dict(input=bytes([x]), capture_output=True, timeout=5)
+        expected = run(['qemu-arm', ref], **args)
+        assert expected.returncode >= 0 and not expected.stderr, expected
+        for command in commands:
+            result = run(command, **args)
+            assert (result.returncode, result.stdout, result.stderr) == (
+                expected.returncode, expected.stdout, b''), (x, expected, result)
+    return len(inputs)
+
+
+def worker(mode, name, seed):
+    text = compile_unit(mode, f'''
+static volatile unsigned state={seed};
+__attribute__((noinline)) static unsigned step(unsigned x) {{return state+=x;}}
+unsigned (*{name}_step)(unsigned)=step;
+unsigned *{name}_state=(unsigned*)&state;
+unsigned {name}(unsigned x){{return step(x)+state;}}
+''')
+    assert all(t in text for t in (b'\nstep:', b'\nstate:', b'.Lfunc_end0:', b'.LCPI1_0:'))
+    return text
+
+
+def private_units(tmp):
+    main = compile_unit('thumb', '''
+extern int getchar(void);
+extern unsigned left(unsigned),right(unsigned),(*left_step)(unsigned),(*right_step)(unsigned);
+extern unsigned *left_state,*right_state;
+unsigned state=31;
+unsigned step(unsigned x){return state-x;}
+int main(void){unsigned x=getchar();unsigned v=left(x)+right(x+1);
+    v+=left_step(x+5);v+=right_step(x*3);return v+*left_state-*right_state+step(x);}
+''')
+    left, right = worker('arm', 'left', 5), worker('thumb', 'right', 89)
+    count = sum(verify(tmp, order, range(12)) for order in
+                ([main, left, right], [right, left, main], [left, main, right]))
+    local = b'''.file "local.s"
+.syntax unified
+.arm
+.global FUNC
+.type FUNC,%function
+FUNC:
+    b 1f
+    .file 1 "debug.s"
+1:  add r0,r0,#VALUE
+    b .Lend
+1:  mov r0,#0
+.Lend: bx lr
+'''
+    caller = compile_unit('arm', 'extern int left(int),right(int),getchar(void);'
+                          'int main(void){return left(getchar())+right(3);}')
+    return count + verify(tmp, [caller, local.replace(b'FUNC', b'left').replace(b'VALUE', b'9'),
+                                local.replace(b'FUNC', b'right').replace(b'VALUE', b'55')], range(4))
+
+
+BAD = ('.file "a"; foo: bx lr; .file "b"; bl foo',
+       '.file "a"; .Lx: bx lr; .file "b"; b .Lx',
+       '.file "a"; b 1f; .file "b"; 1: bx lr',
+       '.file "a"; 1: bx lr; .file "b"; b 1b',
+       '.file "a"; x: bx lr; .file 1 "debug"; x: bx lr',
+       '.file "a"; .global f; f: bx lr; .file "b"; f: bx lr; .globl f',
+       '.local a; .global a; a: bx lr', '.weak a; .local a; a: bx lr',
+       '.file "a"; .data; x: .word 3; .file "b"; .word x; bx lr')
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory(prefix='arm32-units-') as folder:
+        tmp = Path(folder)
+        run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
+        run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',
+             '-o', tmp / 'lower'], check=True)
+        for text in BAD:
+            result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
+            assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
+        count = private_units(tmp)
+        print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')
