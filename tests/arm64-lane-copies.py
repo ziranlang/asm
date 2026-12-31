@@ -8,7 +8,9 @@ fx = arith['fx']
 BAD = ['mov.b w0,v1[3]', 'mov.h w0,v1[3]', 'mov.8h v0,v1[3]', 'dup.1d v0,x1',
        'ins.s v0[4],w1', 'dup.4h v0,v1[8]', 'smov.s w0,v1[0]', 'umov.h x0,v1[2]',
        'fmov v0.d[0],x1', 'fmov.d w0,v1[1]', 'ins.h v0[1],v2.s[2]',
-       'mov v0.8h,v1.h[3]', 'dup.d d0,v1[1]', 'mov.16b v0,v1.16b']
+       'mov v0.8h,v1.h[3]', 'dup.d d0,v1[1]', 'mov.16b v0,v1.16b',
+       'mov v0.1d,d1', 'mov v0.1d,v1.d[0]', 'mov.d d0,v1[1]', 'dup d0,x1',
+       'dup v0.1d,v1.d[1]', 'mov.1d v0,d1']
 
 
 def copies():
@@ -39,6 +41,8 @@ uint32x4_t insert(uint32x4_t a,uint32x4_t b){return vcopyq_laneq_u32(a,1,b,3);}
     yield 'fmov.d x5,v1[1]; fmov.d v0[1],x5'
     yield 'ins v0.h[1+2],v0.h[7-1]'
     yield 'DUP.4S V0,V0[3]'
+    yield 'mov d0,v0.d[1]'
+    yield 'dup d0,v0.d[1]'
     yield asm
 
 

@@ -370,7 +370,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   if (!strcmp(op, "ins") && d.lane < 0) {
     return 0;
   }
-  if (!strcmp(op, "dup") && d.lane >= 0) {
+  if (!strcmp(op, "dup") && (d.lane >= 0 || (d.count == 1 && x.lane < 0))) {
     return 0;
   }
   if (src >= 0) {
@@ -498,13 +498,15 @@ static int a64_copy_form(a64_unit *u, const char *op, char **v, int n) {
     }
     return 0;
   }
-  if (d.bits > 64 || x.bits > 64 ||
-      (*shape && d.base < 0 && x.base < 0) ||
-      (!strcmp(name, "dup") && d.count < 2 &&
-       (*shape || x.lane < 0 || tolower((unsigned char)*v[0]) == 'v')) ||
-      (!strcmp(name, "ins") && d.lane < 0) ||
-      (!strcmp(name, "mov") && ((d.count > 1 && x.lane >= 0) ||
-                                (a64_reg(v[0]) >= 0 && x.bits < 32)))) {
+  /* Vn.1D is a whole vector for MOV, distinct from a scalar Dn even
+   * though both have the same width and lane count. */
+  int vector_dest = tolower((unsigned char)*v[0]) == 'v';
+  int vector_src = tolower((unsigned char)*v[1]) == 'v';
+  if (d.bits > 64 || x.bits > 64 || (x.base >= 0 && !vector_src) ||
+      (*shape && d.base >= 0 && !vector_dest) ||
+      (!strcmp(name, "dup") && vector_dest && d.count < 2) ||
+      (!strcmp(name, "mov") && ((vector_dest && d.lane < 0 && x.lane >= 0) ||
+                               (a64_reg(v[0]) >= 0 && x.bits < 32)))) {
     return 0;
   }
   return a64_vec_move(u, name, v, d, x);
