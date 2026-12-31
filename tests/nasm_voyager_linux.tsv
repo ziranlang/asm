@@ -1,0 +1,67 @@
+# Voyager 84e68b544af99ff2165c936d178734471b6d0580, asm 2743b7786805018030718ca27e6e26f8ef673e4f
+# Linux ELF64, -Iinclude/. Native entry _start, no global main.
+# Combined API failed at src/main.asm expanded line 1891 (cpuid).
+# Isolated stages do not indicate that a source produced an executable.
+# Linux Voyager source	isolated API stage	first diagnostic
+src/main.asm	statement	expanded line 1891: unsupported destination in ZX assembly: cpuid
+src/mem.asm	statement	expanded line 29: invalid operand: lock inc qword [rel g_mem_mmap_count]
+src/sys.asm	statement	expanded line 183: invalid operand: lock inc qword [rel g_sys_syscall_count]
+src/util.asm	statement	expanded line 690: invalid operand: cmp word [r12], "//"
+src/cli/markdown.asm	statement	expanded line 1223: invalid operand list: cmp al, '\'
+src/dom/css.asm	statement	expanded line 1868: invalid operand: cmp al, "'"
+src/dom/html.asm	statement	expanded line 1105: expected vector register input: movd xmm1, r9d
+src/js/es_std.asm	statement	expanded line 3832: invalid operand: mov dword [rdi], 'data'
+src/js/jit.asm	statement	expanded line 2449: unsupported integer instruction in ZX assembly: call r10
+src/js/modules.asm	statement	expanded line 371: invalid operand: cmp cl, "'"
+src/js/regex.asm	statement	expanded line 487: invalid operand list: cmp cl, '\'
+src/js/sw.asm	import	storage_sha256_hex (ELF provider: src/sys/storage.asm)
+src/js/vm.asm	statement	expanded line 1283: unsupported integer instruction in ZX assembly: cvttsd2si rax, qword [rdi + 8]
+src/js/wasi.asm	import	str_len (ELF provider: src/util.asm)
+src/js/wasm.asm	statement	expanded line 1664: unsupported integer instruction in ZX assembly: jmp rax
+src/js/wasm_jit.asm	statement	expanded line 581: expected vector register input: movd xmm0, eax
+src/media/audio.asm	statement	expanded line 90: expected equal-width vector registers: mulps xmm0, [rel af_two_ps]
+src/net/brotli.asm	import	mem_alloc_pages (ELF provider: src/mem.asm)
+src/net/cdp.asm	statement	expanded line 1132: invalid operand list: cmp al, '\'
+src/net/dns.asm	import	str_eq_ci (ELF provider: src/util.asm)
+src/net/h2.asm	import	tls_write (ELF provider: src/net/tls13.asm)
+src/net/h3.asm	import	mem_copy (ELF provider: src/mem.asm)
+src/net/http.asm	statement	expanded line 262: unsupported destination in ZX assembly: pause
+src/net/inflate.asm	entry	NASM link requires global main
+src/net/mcp.asm	statement	expanded line 310: invalid operand list: cmp al, '\'
+src/net/mlkem768.asm	import	mem_copy (ELF provider: src/mem.asm)
+src/net/quic.asm	statement	expanded line 114: unsupported destination in ZX assembly: cpuid
+src/net/serve.asm	statement	expanded line 246: invalid operand list: cmp r10b, '\'
+src/net/tls13.asm	statement	expanded line 969: expected vector register input: movd xmm3, esi
+src/net/vp8_enc.asm	import	mem_alloc_pages (ELF provider: src/mem.asm)
+src/net/webrtc.asm	import	sys_getsockname (ELF provider: src/sys.asm)
+src/net/x509.asm	import	mem_copy (ELF provider: src/mem.asm)
+src/render/a11y.asm	statement	expanded line 177: invalid operand list: cmp al, '\'
+src/render/aac.asm	statement	expanded line 311: unsupported ZX vector operation: movsd xmm2, xmm0
+src/render/audio_dec.asm	source	invalid NASM declaration (source contains extern aac_init_asc:weak, aac_decode_frame:weak, aac_get_info:weak)
+src/render/canvas.asm	import	mem_alloc_pages (ELF provider: src/mem.asm)
+src/render/devtools.asm	statement	expanded line 4974: unsupported integer instruction in ZX assembly: call rax
+src/render/fb.asm	statement	expanded line 155: expected vector register input: movd xmm0, esi
+src/render/font.asm	entry	NASM link requires global main
+src/render/gif.asm	statement	expanded line 351: invalid operand: cmp dword [rdi], 'GIF8'
+src/render/h264.asm	statement	expanded line 2689: expected vector register input: movd xmm0, eax
+src/render/jpeg.asm	import	mem_alloc_pages (ELF provider: src/mem.asm)
+src/render/layout.asm	statement	expanded line 4951: invalid operand: cmp dword [r9], 'GIF8'
+src/render/mp4.asm	source	invalid NASM declaration (source contains extern aac_ctx_new:weak, aac_ctx_free:weak, aac_init_asc:weak)
+src/render/pdf.asm	statement	expanded line 386: invalid operand list: cmp al, '\'
+src/render/pdf_view.asm	statement	expanded line 575: invalid operand list: cmp dl, '\'
+src/render/png.asm	statement	expanded line 74: invalid operand: cmp eax, "IHDR"
+src/render/svg.asm	statement	expanded line 521: expected scalar comparison registers: ucomisd xmm1, [rel svg_d1e9]
+src/render/ttf.asm	statement	expanded line 474: invalid operand: cmp r9d, 'head'
+src/render/vp8.asm	statement	expanded line 1989: expected vector register input: movd xmm1, eax
+src/render/wayland.asm	import	str_ncmp (ELF provider: src/util.asm)
+src/render/webgl.asm	statement	expanded line 171: unsupported integer instruction in ZX assembly: fld dword [rsp]
+src/render/webgpu.asm	statement	expanded line 267: unsupported destination in ZX assembly: cpuid
+src/render/woff.asm	import	mem_alloc_pages (ELF provider: src/mem.asm)
+src/render/woff2.asm	statement	expanded line 207: invalid operand: cmp r9d, 'glyf'
+src/render/x11.asm	import	mem_zero (ELF provider: src/mem.asm)
+src/sys/alsa.asm	import	mem_zero (ELF provider: src/mem.asm)
+src/sys/extensions.asm	statement	expanded line 399: invalid operand list: cmp al, '\'
+src/sys/ipc.asm	statement	expanded line 58: invalid operand: lock xadd dword [rel g_ipc_seq], eax
+src/sys/isolation.asm	statement	expanded line 353: invalid operand: push qword 4
+src/sys/storage.asm	statement	expanded line 325: invalid operand: cmp dword [rax], ".htm"
+src/sys/threads.asm	statement	expanded line 89: invalid operand: lock inc qword [rel g_sys_syscall_count]
