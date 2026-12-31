@@ -18,6 +18,9 @@ floats: dd 1.0, -0.25, 1.0e9
         dq -0.0, 0.5
         db `\x41a\t\n`
 section .data
+    dd later - first, first - later
+first: db 1, 2, 3
+later:
 values: times 3 dw length, 0x1234
         dd (($ - values) / 4)
         dq 0xFEDCBA9876543210
@@ -107,7 +110,7 @@ def voyager(path, work, exe):
             continue
         text = b'\n'.join(data) + b'\n'
         obj = assemble(exe, text)
-        if file.name == 'main.asm':
+        if file.name in ('main.asm', 'aac.asm'):
             assert sections(obj) == sections(reference(work, text)), file
         compared += 1
     print(f'Parsed data sections from {compared} of {len(files)} Voyager sources')
@@ -125,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
     relocs = subprocess.check_output(['readelf', '-rW', output])
     assert relocs.count(b'R_X86_64_64') == 2 and relocs.count(b'greeting + 1') == 2, relocs
     for invalid in (b'resb -1', b'resq 999999999', b'db 1,', b'dw 1,,3', b'bad equ $ - missing',
-                    b'align 3', b'foo: db 1\nfoo: db 2', b'section .bss\ndd 1'):
+                    b'dd x - y', b'align 3', b'foo: db 1\nfoo: db 2', b'section .bss\ndd 1'):
         result = subprocess.run([exe], input=b'section .data\n' + invalid, capture_output=True)
         assert result.returncode == 1 and result.stderr and not result.stdout, invalid
     print('NASM section bytes, flags, alignment, reservations, relocations and failures verified')

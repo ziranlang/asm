@@ -41,6 +41,12 @@ int main(void) {
     }
     p = next;
   }
+  if (ok) {
+    ok = nasm_data_finish(&a) && as_finish(&a);
+    if (!ok) {
+      fprintf(stderr, "%s\n", a.reason ? a.reason : "invalid fixup");
+    }
+  }
   unsigned char *bytes = NULL;
   size_t size = 0;
   ziran_elf_object model = {a.sections, a.count, a.symbols, a.nsym,

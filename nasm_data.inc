@@ -91,6 +91,31 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p) {
   return gas_append(out, start, p - start);
 }
 
+/* NASM accepts label differences before either label has been defined.
+ * Retain both one-based symbol indices until the end of assembly. This
+ * internal relocation is consumed before the ELF or ZX writer sees it. */
+enum { NASM_DIFFERENCE = 0x10000 };
+
+static int nasm_data_finish(Assembler *a) {
+  size_t keep = 0;
+  for (size_t i = 0; i < a->nrel; ++i) {
+    ziran_elf_reloc r = a->relocs[i];
+    if (!(r.type & NASM_DIFFERENCE)) {
+      a->relocs[keep++] = r;
+      continue;
+    }
+    const ziran_elf_symbol *to = &a->symbols[r.symbol - 1];
+    const ziran_elf_symbol *from = &a->symbols[r.addend - 1];
+    if (!to->section || to->section != from->section || to->section > a->count) {
+      return as_fail(a, "NASM difference requires labels in the same section");
+    }
+    unsigned char *data = (unsigned char *)a->sections[r.section - 1].data;
+    as_put(data + r.offset, to->value - from->value, (int)(r.type - NASM_DIFFERENCE));
+  }
+  a->nrel = keep;
+  return 1;
+}
+
 static int nasm_element(Assembler *a, char *item, int width) {
   if (!*item) {
     return 0;
@@ -124,6 +149,17 @@ static int nasm_element(Assembler *a, char *item, int width) {
       unsigned char bytes[8];
       ziran_pack_float(bytes, value, width);
       return as_emit(a, bytes, (size_t)width, 0);
+    }
+  }
+  const char *end = nasm_token(item), *minus = gas_space(end);
+  if (*minus == '-' && end != item && !isdigit((unsigned char)*item)) {
+    const char *base = gas_space(minus + 1);
+    if (as_ident(base)) {
+      item[end - item] = 0;
+      unsigned to = as_label(a, item, 0);
+      unsigned from = as_label(a, base, 0);
+      return from && as_fix(a, to, NASM_DIFFERENCE + width, as_here(a), from) &&
+             as_int(a, 0, width);
     }
   }
   return as_data(a, &item, 1, width);
