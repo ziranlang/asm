@@ -955,7 +955,21 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
              (unsigned long long)(invert ? ~k : k));
     return a64_write_vec(u, d);
   }
-  if (n == 2 && a64_is(op, "fcmp fcmpe") && d.bits >= 16 && d.count == 1) {
+  if (a64_is(op, "fcmp fcmpe fccmp fccmpe")) {
+    int conditional = op[2] == 'c';
+    if (n != (conditional ? 4 : 2) || d.bits < 16 || d.count != 1) {
+      return 0;
+    }
+    if (conditional) {
+      const char *cc = a64_cc(v[3]);
+      if (!cc || !a64_same(d, x) || !a64_immediate(u, v[2], &k) || k > 15) {
+        return 0;
+      }
+      /* On a failed predicate neither operand is consumed. Even signalling
+       * NaNs and flushed subnormals must leave the sticky flags unchanged. */
+      a64_emit(u, "if(!(%s)){N=%u;Z=%u;C=%u;V=%u;}else{", cc, (unsigned)k >> 3,
+               (unsigned)(k >> 2) & 1, (unsigned)(k >> 1) & 1, (unsigned)k & 1);
+    }
     if (a64_same(d, x)) {
       a64_emit(u, "b=z[%d];", x.base);
     } else if (a64_is(v[1], "#0 #0.0")) {
@@ -963,7 +977,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     } else {
       return 0;
     }
-    int threshold = !strcmp(op, "fcmpe") ? 0 : 1;
+    int threshold = a64_is(op, "fcmpe fccmpe") ? 0 : 1;
     a64_emit(u, "a=a64_input(z[%d],%d);b=a64_input(b,%d);", d.base, d.bits, d.bits);
     a64_emit(u, "if(a64_nan(a,%d)>%d||a64_nan(b,%d)>%d)a64_fpsr|=1;", d.bits, threshold,
              d.bits, threshold);
@@ -971,6 +985,9 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
              "{double "
              "P=a64_value(a,%d),Q=a64_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
              d.bits, d.bits);
+    if (conditional) {
+      a64_emit(u, "}");
+    }
     return 1;
   }
   if (x.base < 0 || x.lane >= 0) {
