@@ -95,6 +95,7 @@ def voyager(path, work, exe):
     files = sorted((path / 'src').rglob('*.asm'))
     assert path / 'src/main.asm' in files
     compared = 0
+    mismatches = []
     for file in files:
         expanded = subprocess.run([expand, '-'], input=inline(file), stdout=subprocess.PIPE,
                                   check=True).stdout
@@ -110,10 +111,22 @@ def voyager(path, work, exe):
             continue
         text = b'\n'.join(data) + b'\n'
         obj = assemble(exe, text)
-        if file.name in ('main.asm', 'aac.asm'):
-            assert sections(obj) == sections(reference(work, text)), file
+        original = work / 'voyager.o'
+        subprocess.run(['nasm', '-felf64', '-Iinclude/', file, '-o', original],
+                       cwd=path, check=True, capture_output=True)
+        expected = sections(original.read_bytes())
+        expected.pop('.text', None)
+        actual = sections(obj)
+        for name in expected.keys() | actual.keys():
+            if expected.get(name) != actual.get(name):
+                lhs = expected.get(name, ())
+                rhs = actual.get(name, ())
+                offset = next((i for i, (a, b) in enumerate(zip(lhs[-1] or b'', rhs[-1] or b''))
+                               if a != b), None) if lhs and rhs else None
+                mismatches.append((file.name, name, lhs[:4], rhs[:4], offset))
         compared += 1
-    print(f'Parsed data sections from {compared} of {len(files)} Voyager sources')
+    assert not mismatches, mismatches[:15]
+    print(f'Matched NASM data sections from {compared} of {len(files)} Voyager sources')
 
 
 with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
