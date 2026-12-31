@@ -14,7 +14,7 @@ typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
   int file, binding;
-  int table_owner, table_target, alias;
+  int table_owner, table_target, alias, redirect;
   unsigned address, pc;
 } a32_line;
 
@@ -362,6 +362,8 @@ static unsigned a32_external(a32_state *s, const char *name) {
   return 0;
 }
 
+static int a32_resolve_alias(a32_state *s, int index, int depth);
+
 /* Clang may merge records and express an interior pointer as (base+N)+M.
  * Resolve these only after data layout. Keep addends out of code IDs and
  * external dispatch keys, and reject cycles in chains of .set aliases. */
@@ -384,11 +386,8 @@ static int a32_data_address(a32_state *s, const char *expr, unsigned *value,
     return 0;
   }
   a32_line *base = s->lines + i;
-  if (base->alias) {
-    if (!a32_data_address(s, base->arg[1], &base->address, depth + 1)) {
-      return 0;
-    }
-    base->alias = 0;
+  if (base->alias && !a32_resolve_alias(s, i, depth + 1)) {
+    return 0;
   }
   if (base->address >= 65536) {
     return 0;
@@ -416,6 +415,40 @@ static int a32_data_address(a32_state *s, const char *expr, unsigned *value,
     return 0;
   }
   *value = (unsigned)result;
+  return 1;
+}
+
+/* Bind an alias in its defining object, even when first encountered through
+ * another unit's relocation. Direct calls need the terminal instruction label
+ * as well as the address (including the Thumb bit) used by function pointers. */
+static int a32_resolve_alias(a32_state *s, int index, int depth) {
+  a32_line *l = s->lines + index;
+  if (!l->alias) {
+    return 1;
+  }
+  if (l->alias < 0 || depth > 32) {
+    return 0;
+  }
+  int saved = s->index;
+  s->index = index;
+  l->alias = -1;
+  int i = a32_lookup(s, l->arg[1]);
+  if (i >= 0) {
+    if (!a32_resolve_alias(s, i, depth + 1)) {
+      return 0;
+    }
+    a32_line *target = s->lines + i;
+    l->address = target->address;
+    l->redirect = target->redirect ? target->redirect : i + 1;
+  } else if (!a32_data_address(s, l->arg[1], &l->address, depth)) {
+    return 0;
+  }
+  if (!strcmp(l->op, ".thumb_set") &&
+      (!l->redirect || !(l->address & 1) || l->address < 65536)) {
+    return 0;
+  }
+  l->alias = 0;
+  s->index = saved;
   return 1;
 }
 
@@ -1020,6 +1053,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
     if (op[1] == 'l') {
       A32_OUT("r14=%u;", a32_link(s, s->index));
     }
+    if (s->lines[target].redirect) {
+      target = s->lines[target].redirect - 1;
+    }
     A32_OUT("goto L%d;", target);
     return 1;
   }
@@ -1407,11 +1443,14 @@ static int a32_generate(a32_state *s) {
       if (pos > 32768) {
         return 0;
       }
-    } else if (a32_in(".equ .set .equiv", op)) {
+    } else if (a32_in(".equ .set .equiv .thumb_set", op)) {
       if (l->count != 2) {
         return 0;
       }
       l->alias = !a32_number(l->arg[1], &l->address);
+      if (!l->alias && !strcmp(op, ".thumb_set")) {
+        return 0;
+      }
       l->label = l->arg[0];
     } else if (a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
       int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
@@ -1476,13 +1515,17 @@ static int a32_generate(a32_state *s) {
       l->address = 65536u + 4u * i + l->thumb;
     }
   }
+  for (int i = 0; i < s->count; i++) {
+    if (!a32_resolve_alias(s, i, 0)) {
+      return 0;
+    }
+  }
+  if (s->entry && s->lines[s->entry - 1].redirect) {
+    s->entry = s->lines[s->entry - 1].redirect;
+  }
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
     char *op = l->op;
-    if (l->alias && !a32_data_address(s, l->arg[1], &l->address, 0)) {
-      return 0;
-    }
-    l->alias = 0;
     if (!op || !a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
       continue;
     }
@@ -1519,7 +1562,7 @@ static int a32_generate(a32_state *s) {
   for (int i = 0; i < s->count; i++) {
     char *op = s->lines[i].op;
     if (s->lines[i].label && s->lines[i].address >= 65536 &&
-        !a32_in(".equ .set .equiv", op ? op : "")) {
+        !a32_in(".equ .set .equiv .thumb_set", op ? op : "")) {
       A32_OUT("if(r15==%u)goto L%d;\n", s->lines[i].address, i);
     }
     if (op && a32_in("bl blx", op)) {

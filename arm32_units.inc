@@ -83,7 +83,7 @@ static int a32_bind_units(a32_state *s) {
       file++;
     }
     l->file = file;
-    if (a32_in(".comm .lcomm .set .equ .equiv", op)) {
+    if (a32_in(".comm .lcomm .set .equ .equiv .thumb_set", op)) {
       if (l->label || !l->count) {
         return 0;
       }

@@ -87,7 +87,45 @@ FUNC:
                                 local.replace(b'FUNC', b'right').replace(b'VALUE', b'55')], range(4))
 
 
-BAD = ('.file "a"; foo: bx lr; .file "b"; bl foo',
+def aliases(tmp):
+    caller = compile_unit('arm', '''
+extern int getchar(void), left(int), right(int), a, b;
+int (*calls[])(int)={left,right};
+int main(void){int x=getchar();int y=left(x);y+=right(x+3);
+    y+=calls[x&1](y);return y+a-b;}
+''')
+    def provider(mode, name, data, seed):
+        text = compile_unit(mode, f'''
+static int state={seed};
+static int step(int x){{return x+state++;}}
+extern int {name}(int) __attribute__((alias("step")));
+extern int {data} __attribute__((alias("state")));
+''')
+        assert b'.set ' + name.encode() in text
+        return text
+    left = provider('arm', 'left', 'a', 21)
+    right = provider('thumb', 'right', 'b', 43)
+    count = sum(verify(tmp, order, range(8)) for order in
+                ([caller, left, right], [right, left, caller]))
+    chain = b'''.file "chain.s"
+.syntax unified
+.thumb
+.global entry
+.thumb_set entry,middle
+.set middle,inner
+.thumb_func
+inner: add r0,#17
+    bx lr
+'''
+    caller = compile_unit('thumb', 'extern int entry(int),getchar(void);'
+                          'int main(void){return entry(getchar());}')
+    return count + verify(tmp, [caller, chain], range(4))
+
+
+BAD = ('.file "a"; .set a,b; .file "b"; b: bx lr',
+       '.set a,b; .set b,a; bx lr', '.thumb_set a,42; bx lr',
+       '.file "a"; .globl a; .set a,b; .file "b"; .globl b; .set b,a; bx lr',
+       '.file "a"; foo: bx lr; .file "b"; bl foo',
        '.file "a"; .Lx: bx lr; .file "b"; b .Lx',
        '.file "a"; b 1f; .file "b"; 1: bx lr',
        '.file "a"; 1: bx lr; .file "b"; b 1b',
@@ -106,5 +144,5 @@ if __name__ == '__main__':
         for text in BAD:
             result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
-        count = private_units(tmp)
+        count = private_units(tmp) + aliases(tmp)
         print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')
