@@ -67,7 +67,7 @@ static int lower_ipc_prelude(Assembler *a) {
     ),
     "#endif\n",
     ASM_IPC_C(
-      enum { GUEST_PAIR = 5, IPC_MAX = 131072, IPC_SHARED = -2 };
+      enum { IPC_MAX = 131072, IPC_SHARED = -2 };
       typedef struct { int peer, packet; FileWord sent, received; } IpcEnd;
       typedef struct { MapFile *file; int to; FileWord start, end; } IpcRight;
       static IpcEnd ipc_end[64];

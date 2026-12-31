@@ -14,7 +14,8 @@ static int lower_files_prelude(Assembler *a) {
         FileWord dev, ino, links, mode, uid, gid, rdev, size, blocksize, blocks;
         FileWord times[6];
       } FileInfo;
-      enum { GUEST_FILE = 1, GUEST_UNIX = 2, GUEST_TCP = 3, GUEST_UDP = 4 };
+      enum { GUEST_FILE = 1, GUEST_UNIX = 2, GUEST_TCP = 3, GUEST_UDP = 4,
+             GUEST_PAIR = 5, GUEST_RULESET = 6, GUEST_PATH = 7 };
       static int guest_kind[64], guest_handle[64];
       static int guest_free_slot(void) {
         for (int i = 0; i < 64; ++i) if (!guest_kind[i]) return i;

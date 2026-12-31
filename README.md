@@ -189,6 +189,13 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   memory files before forking and consume all queued rights first. Passing
   rights on an inherited pair returns `-EOPNOTSUPP`. `tests/portable_process.py`
   checks Voyager's message exchange, shared frame, private data and cleanup.
+- Linux x86-64 renderers can restrict themselves with `prctl` (157) for
+  `PR_SET_NO_NEW_PRIVS`, `seccomp` (317) for a kernel-verified filter, and
+  Landlock (444–446) for ABI v1 filesystem rules. `openat` with `O_PATH`
+  provides a path handle for these rules. `unshare` (272) accepts only a new
+  user and network namespace together. `tests/portable_sandbox.py` verifies
+  read-only access beneath an allowed directory, denial outside it and
+  an additional filter denial in fresh processes on all three paths.
 - `clock_gettime` (228) accepts `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
   `getrandom` (318) fills a checked writable guest buffer from the OS.
 

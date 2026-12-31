@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Apply Linux x86-64 renderer restrictions with Landlock and seccomp from NASM and saved ZX.
 - Run Linux NASM renderer children with shared framebuffers, paired sockets, wait status and signal cleanup.
 - Start Linux NASM programs at `_start` with arguments, environment, console I/O, file reads, writes, append and truncation, anonymous and private file mappings, shared memory files, clocks, system randomness, paired Unix sockets with guest memory-file transfers, Unix streams and IPv4 TCP and UDP clients.
 - Link multiple NASM files from the SDK command line with private sections, indexed symbols and checked indirect branches and returns.

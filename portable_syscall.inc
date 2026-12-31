@@ -7,6 +7,7 @@
 #include "portable_tcp.inc"
 #include "portable_ipc.inc"
 #include "portable_process.inc"
+#include "portable_sandbox.inc"
 
 /* Linux x86-64 console, file, clock and anonymous memory calls over C99. Guest
  * addresses stay numeric. Validate the whole span before consuming a byte
@@ -31,7 +32,7 @@ static int lower_syscall_prelude(Assembler *a) {
   return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) && lower_random_prelude(a) &&
          lower_files_prelude(a) && lower_file_mapping_prelude(a) && lower_shared_mapping_prelude(a) &&
          lower_stream_prelude(a) && lower_tcp_prelude(a) && lower_ipc_prelude(a) &&
-         lower_process_prelude(a) &&
+         lower_process_prelude(a) && lower_sandbox_prelude(a) &&
          lower_emit(
              a,
              "static unsigned long long console_io(unsigned long long *st,"
@@ -61,6 +62,12 @@ static int lower_syscall_prelude(Assembler *a) {
                        "if(nr==228)return guest_clock_gettime(st,(unsigned)a,b);"
                        "int slot=guest_slot(a);"
                        "if(nr==7)return guest_poll(st,a,b,(int)c);\n") &&
+         lower_emit(a, "if(nr<=1&&slot>=0&&(guest_kind[slot]==GUEST_PATH||"
+                       "guest_kind[slot]==GUEST_RULESET))return 0ULL-EBADF;"
+                       "if(nr==157||nr==272||nr==317||(nr>=444&&nr<=446)||"
+                       "(nr==257&&(c&0x200000))||(nr==3&&slot>=0&&"
+                       "(guest_kind[slot]==GUEST_PATH||guest_kind[slot]==GUEST_RULESET)))"
+                       "return guest_sandbox(st,nr,a,b,c,d,e);\n") &&
          lower_emit(a, "if(nr==35)return guest_nanosleep(st,a,b);"
                        "if(nr==39)return getpid();"
                        "if(nr==57)return guest_fork();"

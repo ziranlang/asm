@@ -101,7 +101,8 @@ static int lower_stream_prelude(Assembler *a) {
           handles[i] = -1;
           local[i] = 0;
           if (fd < 0) continue;
-          if (slot < 0) local[i] = 32;
+          if (slot < 0 || guest_kind[slot] == GUEST_PATH || guest_kind[slot] == GUEST_RULESET)
+            local[i] = 32;
           else if (guest_kind[slot] == GUEST_FILE) local[i] = events[i] & 0x145;
           else handles[i] = guest_handle[slot];
           if (local[i]) timeout = 0;
