@@ -4,28 +4,30 @@
 #define A64_FP_CODE(...) #__VA_ARGS__ "\n"
 // clang-format off
 static const char a64_fp_exact_code[] = A64_FP_CODE(
+static unsigned a64_frac(unsigned w){return w==16?10:w==32?23:52;}
+static unsigned a64_flush(unsigned w){return a64_fpcr&(w==16?0x80000U:0x1000000U);}
 static Word a64_inf(unsigned w) {
-  return w==32 ? 0x7f800000ULL : 0x7ff0000000000000ULL;
+  return w==16 ? 0x7c00ULL : w==32 ? 0x7f800000ULL : 0x7ff0000000000000ULL;
 }
 static Word a64_input(Word a,unsigned w) {
   Word sign=1ULL<<(w-1),mag=a&(sign-1);
-  if((a64_fpcr&0x1000000U)&&mag&&mag<(1ULL<<(w==32?23:52))){
-    a64_fpsr|=128;return a&sign;
+  if(a64_flush(w)&&mag&&mag<(1ULL<<a64_frac(w))){
+    if(w!=16)a64_fpsr|=128;return a&sign;
   }
   return (a&sign)|mag;
 }
 static int a64_nan(Word a,unsigned w) {
   Word mag=a&((1ULL<<(w-1))-1);
   if(mag<=a64_inf(w))return 0;
-  return (mag&(1ULL<<(w==32?22:51)))?1:2;
+  return (mag&(1ULL<<(a64_frac(w)-1)))?1:2;
 }
 static Word a64_sig(Word x,unsigned w) {
-  Word hidden=1ULL<<(w==32?23:52);
+  Word hidden=1ULL<<a64_frac(w);
   return (x&(hidden-1))|((x&a64_inf(w))?hidden:0);
 }
 static int a64_power(Word x,unsigned w) {
-  int e=(int)((x&a64_inf(w))>>(w==32?23:52));
-  return (e?e:1)-(w==32?150:1075);
+  int e=(int)((x&a64_inf(w))>>a64_frac(w));
+  return (e?e:1)-(w==16?25:w==32?150:1075);
 }
 static int a64_digit(Word x,int shift) {
   if(shift>=64||shift<=-16)return 0;
@@ -91,11 +93,16 @@ static Word a64_direct(Word r,unsigned w,int diff){
  * integers through double and casts of out-of-range rounded integers. */
 A64_FP_CODE(
 static Word a64_from_int(Word a,unsigned bits,int is_signed,unsigned w){
-  unsigned f=w==32?23:52,e=w==32?127:1023,m=a64_mode();
+  unsigned f=a64_frac(w),e=w==16?15:w==32?127:1023,m=a64_mode();
   Word hidden=1ULL<<f,sign=0,guard=0,sticky=0;
-  if(bits==32)a=(unsigned)a;
+  a&=~0ULL>>(64-bits);
   if(!a)return 0;
-  if(is_signed&&(a>>(bits-1))){sign=1ULL<<(w-1);a=0-a;if(bits==32)a=(unsigned)a;}
+  if(is_signed&&(a>>(bits-1))){sign=1ULL<<(w-1);a=0-a;a&=~0ULL>>(64-bits);}
+  if(w==16&&a>65504){
+    int overflow=m?m==(sign?2:1):a>=65520;
+    a64_fpsr|=(overflow||a>=65536)?20:16;
+    return sign|(overflow?31744:31743);
+  }
   e+=f;
   while(a<hidden){a<<=1;e--;}
   while(a>=2*hidden){sticky|=guard;guard=a&1;a>>=1;e++;}
@@ -111,7 +118,7 @@ static Word a64_from_int(Word a,unsigned bits,int is_signed,unsigned w){
  * addend, 6: integral rounding, 7: integral rounding with inexact. */
 static const char a64_fp_status_code[] = A64_FP_CODE(
 static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
-  Word sign=1ULL<<(w-1),inf=a64_inf(w),quiet=1ULL<<(w==32?22:51);
+  Word sign=1ULL<<(w-1),inf=a64_inf(w),quiet=1ULL<<(a64_frac(w)-1);
   Word x=a&~sign,y=b&~sign,z=c&~sign,t=r&~sign;
   int na=a64_nan(a,w),nb=a64_nan(b,w),nc=a64_nan(c,w),diff=0;
   int badmul=(op==2||op==5)&&((!x&&y==inf)||(!y&&x==inf));
@@ -133,14 +140,14 @@ static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
   if(op==3&&!y){if(x!=inf)a64_fpsr|=2;return inf|((a^b)&sign);}
   if(x==inf||y==inf||z==inf)return r;
   if(op>=6){if(op==7&&a!=r)a64_fpsr|=16;return r;}
-  if(op==1)diff=a64_residual(a,w==32?0x3f800000ULL:0x3ff0000000000000ULL,b,r,w);
+  if(op==1)diff=a64_residual(a,w==16?0x3c00ULL:w==32?0x3f800000ULL:0x3ff0000000000000ULL,b,r,w);
   if(op==2||op==5)diff=a64_residual(a,b,c,r,w);
   if(op==3){diff=a64_residual(r,b,0,a,w);if(!(b&sign))diff=-diff;}
   if(op==4)diff=-a64_residual(r,r,0,a,w);
   {
     Word normal=quiet<<1;
     int tiny=t<normal||(t==normal&&((r&sign)?diff>0:diff<0));
-    if((a64_fpcr&0x1000000U)&&tiny&&(t||diff)){a64_fpsr|=8;return r&sign;}
+    if(a64_flush(w)&&tiny&&(t||diff)){a64_fpsr|=8;return r&sign;}
     if(diff&&tiny)a64_fpsr|=8;
     if(!t&&!diff&&a64_mode()==2&&
        ((op==1&&((a^b)&sign))||(op==5&&((a^b^c)&sign))))return sign;
@@ -173,6 +180,7 @@ static Word a64_precision(Word a,unsigned w) {
   return r;
 }
 );
+#include "arm64_fp_half.inc"
 // clang-format on
 #undef A64_FP_CODE
 

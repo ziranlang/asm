@@ -26,12 +26,14 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
   a64_emit(u, "a=a64_input(a,%d);b=a64_input(b,%d);", bits, bits);
   int minimum = !strncmp(op, "fmin", 4), maximum = !strncmp(op, "fmax", 4);
   a64_emit(u,
-           "{Word sign=1ULL<<%d,inf=%s,quiet=1ULL<<%d;"
+           "{Word sign=1ULL<<%d,inf=a64_inf(%d),quiet=1ULL<<%d;"
            "Word ax=a&~sign,bx=b&~sign;"
            "if(ax>inf&&!(a&quiet)){a64_fpsr|=1;R[i]=a|quiet;}"
            "else if(bx>inf&&!(b&quiet)){a64_fpsr|=1;R[i]=b|quiet;}",
-           bits - 1, bits == 32 ? "2139095040ULL" : "9218868437227405312ULL",
-           bits == 32 ? 22 : 51);
+           bits - 1, bits,
+           bits == 16   ? 9
+           : bits == 32 ? 22
+                        : 51);
   if (strstr(op, "nm")) {
     a64_emit(u, "else if(ax>inf)R[i]=bx>inf?a:b;else if(bx>inf)R[i]=a;");
   } else {
@@ -65,9 +67,9 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     if (!a64_gpr(v[1], 64)) {
       return 0;
     }
-    /* The mode can be selected at run time. Support RMode, FZ and DN. */
+    /* The mode can be selected at run time. Support RMode, FZ, FZ16 and DN. */
     int r = a64_reg(v[1]);
-    a64_emit(u, "if(r%d&0xfc3fffffU)abort();a64_fpcr=(unsigned)r%d;", r, r);
+    a64_emit(u, "if(r%d&0xfc37ffffU)abort();a64_fpcr=(unsigned)r%d;", r, r);
     return 1;
   }
   if (n < 2) {
@@ -85,7 +87,8 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
   if (!pair && !indexed && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
     return -1;
   }
-  if (d.lane >= 0 || (d.bits != 32 && d.bits != 64)) {
+  if (d.lane >= 0 || (d.bits != 32 && d.bits != 64 &&
+                      !(d.bits == 16 && d.count == 1 && !pair && !indexed))) {
     return 0;
   }
   a64_vec x = a64_shape(v[1]);

@@ -178,7 +178,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       (n == 4 && !a64_same(d, third))) {
     return 0;
   }
-  if (fp && (d.bits < 32 || ((n == 4 || !strcmp(op, "fnmul")) && d.count != 1) ||
+  if (fp && (d.bits < 16 || (d.bits == 16 && d.count != 1) ||
+             ((n == 4 || !strcmp(op, "fnmul")) && d.count != 1) ||
              (d.count == 1 && a64_is(op, "fmla fmls")))) {
     return 0;
   }
@@ -213,14 +214,14 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
           a64_emit(u, "D[i]=a64_input(D[i],w);");
         }
       }
-      a64_emit(u, "double P=real_value(a,w),Q=real_value(b,w),T=real_value(D[i],w);");
+      a64_emit(u, "double P=a64_value(a,w),Q=a64_value(b,w),T=a64_value(D[i],w);");
     } else {
       a64_emit(u, "Word top=1ULL<<(w-1),mask=top+(top-1);long long s=(long "
                   "long)(a<<(64-w))>>(64-w),h=(long "
                   "long)(b<<(64-w))>>(64-w);");
     }
     int convert = fp && !a64_is(op, "fabs fneg fcmeq fcmgt fcmge");
-    a64_emit(u, "R[i]=%s%s%s;", convert ? "real_bits(" : "", ops[j].expr,
+    a64_emit(u, "R[i]=%s%s%s;", convert ? "a64_bits(" : "", ops[j].expr,
              convert ? ",w)" : "");
     if (fp) {
       a64_fp_flags(u, op);
@@ -239,7 +240,8 @@ static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u,
            "static unsigned a64_fpsr,a64_fpcr;\n"
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
-  a64_emit(u, "%s%s%s", a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code);
+  a64_emit(u, "%s%s%s%s", a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
+           a64_fp_half_code);
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -252,7 +254,8 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
   a64_vec f = toint ? x : d, j = toint ? d : x;
   const char *gpr = v[toint ? 0 : 1];
   int reg = a64_reg(gpr);
-  if (f.base < 0 || f.bits < 32 || f.lane >= 0 || reg == 31) {
+  if (f.base < 0 || f.bits < 16 || (f.bits == 16 && f.count != 1) || f.lane >= 0 ||
+      reg == 31) {
     return 0;
   }
   if (reg < 0 && !a64_same(f, j)) {
@@ -269,9 +272,10 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
   }
   a64_emit(u, "for(i=0;i<%d;i++){", f.count);
   if (toint) {
-    const char *limit = sign ? (w == 32 ? "2147483648.0" : "9223372036854775808.0")
-                             : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
-    a64_emit(u, "double original=real_value(a64_input(A[i],%d),%d),P=original,L=%s;",
+    const char *limit = w == 16 ? (sign ? "32768.0" : "65536.0")
+                        : sign  ? (w == 32 ? "2147483648.0" : "9223372036854775808.0")
+                                : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
+    a64_emit(u, "double original=a64_value(a64_input(A[i],%d),%d),P=original,L=%s;",
              f.bits, f.bits, limit);
     const char *rounding = op[4] == 'n'   ? "rint"
                            : op[4] == 'a' ? "round"
@@ -310,7 +314,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     if (x.base < 0 || x.count != 1 || x.bits > w) {
       return 0;
     }
-    if (fp ? (x.lane >= 0 || w != x.bits)
+    if (fp ? (x.lane >= 0 || (w != x.bits && x.bits != 16))
            : (x.lane < 0 || (sign ? x.bits >= w : (w == 64 && x.bits != 64)))) {
       return 0;
     }
@@ -327,7 +331,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   if (d.base < 0 || a64_is(op, "umov smov")) {
     return 0;
   }
-  if (fp && (d.bits < 32 || d.lane >= 0)) {
+  if (fp && (d.bits < 16 || (d.bits == 16 && d.count != 1) || d.lane >= 0)) {
     return 0;
   }
   if (!strcmp(op, "ins") && d.lane < 0) {
@@ -337,7 +341,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     return 0;
   }
   if (src >= 0) {
-    if ((d.bits == 64) != (*v[1] == 'x') ||
+    if ((!(fp && d.bits == 16) && (d.bits == 64) != (*v[1] == 'x')) ||
         (fp ? d.count != 1 : (d.lane < 0 && strcmp(op, "dup")))) {
       return 0;
     }
@@ -363,7 +367,20 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     if (end == s || *end || !isfinite(val)) {
       return 0;
     }
-    a64_emit(u, "a=real_bits(%.17e,%d);", val, d.bits);
+    if (d.bits == 16 && val != 0) {
+      /* FMOV immediates have four fraction bits and exponents -3..4. */
+      double mag = val < 0 ? -val : val;
+      if (mag < 0.125 || mag >= 32) {
+        return 0;
+      }
+      while (mag < 16) {
+        mag *= 2;
+      }
+      if (mag != (int)mag) {
+        return 0;
+      }
+    }
+    a64_emit(u, "a=a64_bits(%.17e,%d);", val, d.bits);
   } else {
     return 0;
   }
@@ -913,7 +930,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
              (unsigned long long)(invert ? ~k : k));
     return a64_write_vec(u, d);
   }
-  if (n == 2 && a64_is(op, "fcmp fcmpe") && d.bits >= 32 && d.count == 1) {
+  if (n == 2 && a64_is(op, "fcmp fcmpe") && d.bits >= 16 && d.count == 1) {
     if (a64_same(d, x)) {
       a64_emit(u, "b=z[%d];", x.base);
     } else if (a64_is(v[1], "#0 #0.0")) {
@@ -927,7 +944,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
              d.bits, threshold);
     a64_emit(u,
              "{double "
-             "P=real_value(a,%d),Q=real_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
+             "P=a64_value(a,%d),Q=a64_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
              d.bits, d.bits);
     return 1;
   }
@@ -994,6 +1011,11 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return a64_write_vec(u, d);
   }
   if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
+      ((x.bits == 16 && d.bits >= 32) || (d.bits == 16 && x.bits >= 32))) {
+    a64_emit(u, "R[0]=a64_half_precision(z[%d],%d,%d);", x.base, x.bits, d.bits);
+    return a64_write_vec(u, d);
+  }
+  if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
       x.bits + d.bits == 96) {
     a64_emit(u, "R[0]=a64_precision(z[%d],%d);", x.base, x.bits);
     return a64_write_vec(u, d);
@@ -1011,7 +1033,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   }
   a64_vec y = n >= 3 ? a64_shape(v[2]) : x, third = n == 4 ? a64_shape(v[3]) : d;
   if (n == 4 && !strcmp(op, "fcsel") && a64_same(d, x) && a64_same(d, y) &&
-      d.bits >= 32 && d.count == 1 && a64_cc(v[3])) {
+      d.bits >= 16 && d.count == 1 && a64_cc(v[3])) {
     a64_emit(u, "R[0]=(%s)?z[%d]:z[%d];", a64_cc(v[3]), x.base, y.base);
     return a64_write_vec(u, d);
   }
