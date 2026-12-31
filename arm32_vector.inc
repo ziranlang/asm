@@ -1,3 +1,5 @@
+#include <errno.h>
+
 /* S registers alias halves of D0..15. Q registers alias adjacent D pairs.
  * Snapshot operands with portable_lanes before any write, including VDUP. */
 typedef struct {
@@ -199,6 +201,28 @@ static int a32_vswap(a32_state *s, a32_vec x, a32_vec y) {
   return a32_vwrite(s, x, 64);
 }
 
+/* VMOV.I64 expands each immediate bit to a full byte. Read the original
+ * literal without truncating the high word in the core immediate parser. */
+static int a32_vmask64(a32_state *s, a32_vec d, const char *p) {
+  if (*p == '#') {
+    p++;
+  }
+  char *end;
+  errno = 0;
+  unsigned long long bits = strtoull(p, &end, 0);
+  if (errno == ERANGE || end == p || *end || d.size < 64) {
+    return 0;
+  }
+  for (int i = 0; i < 64; i += 8) {
+    unsigned byte = (bits >> i) & 255;
+    if (byte != 0 && byte != 255) {
+      return 0;
+    }
+  }
+  A32_OUT("R[0]=R[1]=%lluULL;", bits);
+  return a32_vwrite(s, d, 64);
+}
+
 static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char kind) {
   int dup = !strcmp(op, "vdup"), inv = !strcmp(op, "vmvn");
   a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
@@ -207,6 +231,10 @@ static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char ki
   if (line->write || (line->close && count != 3) ||
       (dup && (!kind || w > 32 || d.size < 64 || (count == 3 && line->close != 3)))) {
     return 0;
+  }
+  if (count == 2 && w == 64 && kind != 'f' && !src.size && rs < 0) {
+    return !inv && (kind == 'i' || kind == 's' || kind == 'u') &&
+           a32_vmask64(s, d, a[1]);
   }
   if (count == 3 && !dup && !inv) {
     int rt = a32_reg(a[2]);
