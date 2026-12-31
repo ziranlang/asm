@@ -19,6 +19,7 @@ static int vector_result(Assembler *a, Operand d, int vex, int bits, int size) {
 }
 
 #include "portable_pack.inc"
+#include "portable_shuffle.inc"
 
 static int vector_lanes(Assembler *a, const char *op, Operand *v, int n, int vex) {
   Operand d = v[0], s = v[1];
@@ -31,7 +32,8 @@ static int vector_lanes(Assembler *a, const char *op, Operand *v, int n, int vex
   }
   int count = n - imm;
   for (int k = 1; k < count; k++) {
-    if (!vector_register(v[k])) {
+    if (!vector_register(v[k]) &&
+        !(v[k].kind == MEM && k == 1 + vex && !strcmp(op, "pshufb"))) {
       return as_fail(a, "expected vector register input");
     }
   }
@@ -221,7 +223,7 @@ static int vector_lanes(Assembler *a, const char *op, Operand *v, int n, int vex
   int shift = !strncmp(op, "psll", 4) || !strncmp(op, "psrl", 4) ||
               !strncmp(op, "psra", 4) || !strncmp(op, "prol", 4) ||
               !strncmp(op, "pror", 4);
-  if (!vector_read(a, "A", left, w) || !vector_read(a, "B", right, w) ||
+  if (!vector_read(a, "A", left, w) || !vector_lane_source(a, right, d, w, vex) ||
       !vector_read(a, "D", d, out)) {
     return 0;
   }
