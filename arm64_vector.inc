@@ -247,6 +247,7 @@ static void a64_vector_prelude(a64_unit *u) {
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
   a64_emit(u, "%s%s%s%s", a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
            a64_fp_half_code);
+  a64_emit(u, "%s", a64_fp_scaled_code);
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -254,7 +255,8 @@ static void a64_vector_locals(a64_unit *u) {
 }
 
 /* Saturate before the C cast, including infinities and unordered inputs. */
-static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec x) {
+static int a64_convert(a64_unit *u, const char *op, char **v, int n, a64_vec d,
+                       a64_vec x) {
   int toint = *op == 'f', sign = toint ? op[5] == 's' : *op == 's';
   a64_vec f = toint ? x : d, j = toint ? d : x;
   const char *gpr = v[toint ? 0 : 1];
@@ -269,6 +271,11 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
     return 0;
   }
   int w = reg < 0 ? j.bits : *gpr == 'w' ? 32 : 64;
+  uint64_t scale = 0;
+  if (n == 3 && (!a64_is(op, "scvtf ucvtf fcvtzs fcvtzu") ||
+                 !a64_immediate(u, v[2], &scale) || !scale || scale > (unsigned)w)) {
+    return 0;
+  }
   if (reg >= 0 && !toint) {
     a64_emit(u, "A[0]=r%d;", reg);
   } else {
@@ -281,6 +288,11 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
                                 : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
     a64_emit(u, "double original=a64_value(a64_input(A[i],%d),%d),P=original,L=%s;",
              f.bits, f.bits, limit);
+    if (scale) {
+      /* Outside the integer range scaling cannot change saturation. */
+      a64_emit(u, "if(P>=-L&&P<=L)P*=real_value(%lluULL,64);original=P;",
+               (unsigned long long)(1023 + scale) << 52);
+    }
     const char *rounding = op[4] == 'n'   ? "rint"
                            : op[4] == 'a' ? "round"
                            : op[4] == 'm' ? "floor"
@@ -295,6 +307,8 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
     } else {
       a64_emit(u, "R[i]=!(P>0)?0:P>=L?%lluULL:(Word)P;", ~0ULL >> (64 - w));
     }
+  } else if (scale) {
+    a64_emit(u, "R[i]=a64_fixed(A[i],%d,%d,%d,%u);", w, sign, f.bits, (unsigned)scale);
   } else {
     a64_emit(u, "R[i]=a64_from_int(A[i],%d,%d,%d);", w, sign, f.bits);
   }
@@ -900,9 +914,10 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n == 2 && a64_is(op, "mov fmov dup ins umov smov")) {
     return a64_vec_move(u, op, v, d, x);
   }
-  if (n == 2 && a64_is(op, "scvtf ucvtf fcvtzs fcvtzu fcvtns fcvtnu fcvtas fcvtau "
-                           "fcvtms fcvtmu fcvtps fcvtpu")) {
-    return a64_convert(u, op, v, d, x);
+  if ((n == 2 || n == 3) &&
+      a64_is(op, "scvtf ucvtf fcvtzs fcvtzu fcvtns fcvtnu fcvtas fcvtau "
+                 "fcvtms fcvtmu fcvtps fcvtpu")) {
+    return a64_convert(u, op, v, n, d, x);
   }
   if (d.base < 0 || d.lane >= 0) {
     return 0;

@@ -54,6 +54,40 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
   a64_emit(u, "if((a64_fpcr&0x2000000U)&&a64_nan(R[i],%d))R[i]=inf|quiet;}", bits);
 }
 
+/* Vn.2H is valid for widening FML and scalar pairwise operations only. */
+static a64_vec a64_half_source(const char *s) {
+  if (s[0] == 'v' && isdigit((unsigned char)s[1])) {
+    char *end;
+    long r = strtol(s + 1, &end, 10);
+    if (r <= 31 && !strcmp(end, ".2h")) {
+      return (a64_vec){2 * r, 16, 2, -1};
+    }
+  }
+  return a64_shape(s);
+}
+
+static int a64_fml_long(a64_unit *u, const char *op, char **v, a64_vec d) {
+  a64_vec x = a64_half_source(v[1]), y = a64_half_source(v[2]);
+  if (d.bits != 32 || d.count < 2 || x.bits != 16 || x.count != d.count ||
+      (y.lane >= 0 ? y.bits != 16 || y.base >= 32 : !a64_same(x, y))) {
+    return 0;
+  }
+  int offset = op[5] == '2' ? d.count : 0;
+  a64_read_vec(u, x, "A");
+  a64_read_vec(u, y, "B");
+  a64_read_vec(u, d, "D");
+  a64_emit(u, "for(i=0;i<%d;i++){a=a64_long_operand(A[i+%d])%s;", d.count, offset,
+           op[3] == 's' ? "^0x80000000U" : "");
+  if (y.lane >= 0) {
+    a64_emit(u, "b=a64_long_operand(B[%d]);", y.lane);
+  } else {
+    a64_emit(u, "b=a64_long_operand(B[i+%d]);", offset);
+  }
+  a64_emit(u, "D[i]=a64_input(D[i],32);R[i]=a64_result(a,b,D[i],real_bits("
+              "fma(real_value(a,32),real_value(b,32),real_value(D[i],32)),32),32,5);}");
+  return a64_write_vec(u, d);
+}
+
 static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
   if (n == 2 && a64_is(op, "mrs MRS") && a64_is(v[1], "fpcr FPCR")) {
     if (!a64_gpr(v[0], 64)) {
@@ -81,6 +115,9 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
   if (n == 2 && !strcmp(op, "ldr") && *v[1] != '[') {
     return a64_fp_literal(u, d, v[1]);
   }
+  if (n == 3 && a64_is(op, "fmlal fmlal2 fmlsl fmlsl2")) {
+    return a64_fml_long(u, op, v, d);
+  }
   int pair = a64_is(op, "faddp fminp fmaxp fminnmp fmaxnmp");
   int reduce = a64_is(op, "fminv fmaxv fminnmv fmaxnmv");
   if (!pair && !reduce && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
@@ -105,13 +142,8 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     return a64_write_vec(u, d);
   }
   if (pair && d.count == 1) {
-    /* Vn.2H is legal only as a scalar pairwise source. */
-    if (d.bits == 16 && v[1][0] == 'v' && isdigit((unsigned char)v[1][1])) {
-      char *end;
-      long r = strtol(v[1] + 1, &end, 10);
-      if (r <= 31 && !strcmp(end, ".2h")) {
-        x = (a64_vec){2 * r, 16, 2, -1};
-      }
+    if (d.bits == 16) {
+      x = a64_half_source(v[1]);
     }
     if (n != 2 || x.bits != d.bits || x.count != 2) {
       return 0;
