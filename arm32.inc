@@ -324,10 +324,23 @@ static int a32_in(const char *list, const char *op) {
 
 /* Allocate external addresses above all code labels and below saved links.
  * The caller resolves local definitions before consulting this list. */
+enum {
+  A32_PUTCHAR,
+  A32_GETCHAR,
+  A32_IDIV,
+  A32_UIDIV,
+  A32_IDIVMOD,
+  A32_UIDIVMOD,
+  A32_LLSL,
+  A32_LLSR,
+  A32_LASR
+};
+
 static unsigned a32_external(a32_state *s, const char *name) {
-  static const char *const names[] = {"putchar",         "getchar",
-                                      "__aeabi_idiv",    "__aeabi_uidiv",
-                                      "__aeabi_idivmod", "__aeabi_uidivmod"};
+  static const char *const names[] = {
+      "putchar",       "getchar",         "__aeabi_idiv",
+      "__aeabi_uidiv", "__aeabi_idivmod", "__aeabi_uidivmod",
+      "__aeabi_llsl",  "__aeabi_llsr",    "__aeabi_lasr"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -1372,26 +1385,40 @@ static int a32_generate(a32_state *s) {
     }
   }
   /* AAPCS returns the full int in r0, including EOF. A tail branch keeps LR. */
-  if (s->externals & 1) {
+  if (s->externals & (1u << A32_PUTCHAR)) {
     A32_OUT("if(r15==131072){r0=(unsigned)putchar((int)r0);r15=r14;goto dispatch;}\n");
   }
-  if (s->externals & 2) {
+  if (s->externals & (1u << A32_GETCHAR)) {
     A32_OUT("if(r15==131076){r0=(unsigned)getchar();r15=r14;goto dispatch;}\n");
   }
   /* ARM EABI divmod returns quotient in r0 and remainder in r1. A zero
    * denominator requires a platform __aeabi_idiv0 policy we do not model. */
-  for (int i = 2; i < 6; i++) {
+  for (int i = A32_IDIV; i <= A32_UIDIVMOD; i++) {
     if (!(s->externals & (1u << i))) {
       continue;
     }
     A32_OUT("if(r15==%d){if(!r1)abort();x=r0;y=r1;", 131072 + 4 * i);
-    if (!a32_quotient(s, !(i & 1))) {
+    if (!a32_quotient(s, i == A32_IDIV || i == A32_IDIVMOD)) {
       return 0;
     }
-    if (i >= 4) {
+    if (i >= A32_IDIVMOD) {
       A32_OUT("r1=(r0-t*r1)&4294967295u;");
     }
     A32_OUT("r0=t&4294967295u;r15=r14;goto dispatch;}\n");
+  }
+  /* Shift counts in the EABI contract are 0..63. Use unsigned operations
+   * for sign fill, including at zero where a complementary shift is unsafe. */
+  for (int i = A32_LLSL; i <= A32_LASR; i++) {
+    if (!(s->externals & (1u << i))) {
+      continue;
+    }
+    A32_OUT("if(r15==%d){if(r2>=64)abort();x=r0|(r1<<32);", 131072 + 4 * i);
+    if (i == A32_LASR) {
+      A32_OUT("t=(x>>63)?~((~x)>>r2):x>>r2;");
+    } else {
+      A32_OUT("t=x%sr2;", i == A32_LLSL ? "<<" : ">>");
+    }
+    A32_OUT("r0=t&4294967295u;r1=t>>32;r15=r14;goto dispatch;}\n");
   }
   A32_OUT("abort();return 1;}\n");
   return 1;

@@ -8,7 +8,11 @@ from arm32 import BUILD, HERE, START
 CLANG = ['clang-19', '--target=armv7-linux-gnueabi', '-mcpu=cortex-a9']
 # Build the reference ABI functions for a CPU with hardware division. Only
 # the QEMU executable links these functions. The input targets Cortex-A9.
-DIV_REF = b'''
+EABI_REF = b'''
+typedef unsigned long long u64;
+u64 __aeabi_llsl(u64 x, unsigned n) { return x << n; }
+u64 __aeabi_llsr(u64 x, unsigned n) { return x >> n; }
+long long __aeabi_lasr(long long x, unsigned n) { return x >> n; }
 __attribute__((weak)) int __aeabi_idiv(int x, int y) { return x / y; }
 __attribute__((weak)) unsigned __aeabi_uidiv(unsigned x, unsigned y) { return x / y; }
 __attribute__((weak)) unsigned long long __aeabi_idivmod(int x, int y) {
@@ -53,7 +57,8 @@ BAD = tuple(TABLE.replace(old, new) for old, new in (
     ('+4', '+2'), ('/2', '/4'), ('dest-', 'missing-'), ('anchor+', 'dest+'),
     ('.byte', '.short'), ('tbb', 'tbh'), ('.byte', 'nop; .byte'),
     ('(dest-(anchor+4))/2', '3'), ('[pc,r0]', '[pc,r0]!'),
-)) + ('bl __aeabi_div', 'b __aeabi_uidivmods', 'bl __aeabi_idiv,r0',
+)) + ('bl __aeabi_llasr', 'bl __aeabi_llsl,r2', 'b __aeabi_llsr+4',
+       'bl __aeabi_div', 'b __aeabi_uidivmods', 'bl __aeabi_idiv,r0',
        'cbz r0,__aeabi_uidiv', 'bl __aeabi_idiv(PLT)+4',
        'bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
        'bx lr; tab: .long main-tab-4', 'bx lr; tab: .long main-tab+1',
@@ -84,6 +89,25 @@ def check(tmp, mode, text, expected):
 def compile_c(mode, opt, source, pic='-fPIC'):
     return run(CLANG + ['-m' + mode, opt, pic, '-S', '-x', 'c', '-', '-o', '-'],
                input=source, check=True, stdout=-1).stdout
+
+
+def shifts(tmp, mode):
+    for name, expr in (('llsl', 'x<<y'), ('llsr', 'x>>y'), ('lasr', '(long long)x>>y')):
+        source = ('extern int getchar(void);int main(void){'
+                  'unsigned long long x=getchar()*0x123456789abcdefULL;unsigned y=getchar();'
+                  f'unsigned long long z={expr};return z^(z>>32);}}').encode()
+        expected = {}
+        for byte in (5, 128):
+            x = byte * 0x123456789abcdef % (1 << 64)
+            if name == 'lasr' and x >> 63:
+                x -= 1 << 64
+            for count in (0, 1, 17, 31, 32, 33, 63):
+                z = x << count if name == 'llsl' else x >> count
+                expected[bytes([byte, count])] = (z ^ (z >> 32)) & 255
+        for opt in ('-Oz', '-O2'):
+            text = compile_c(mode, opt, source)
+            assert (('__aeabi_' + name).encode() in text) == (opt == '-Oz')
+            check(tmp, mode, text, expected)
 
 
 def divisions(tmp, mode):
@@ -117,7 +141,7 @@ __aeabi_idiv:
 
 def suite(tmp):
     run(CLANG + ['-mcpu=cortex-a15', '-O2', '-x', 'c', '-c', '-', '-o', tmp / 'div.o'],
-        input=DIV_REF, check=True)
+        input=EABI_REF, check=True)
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',
          '-o', tmp / 'lower'], check=True)
@@ -142,6 +166,7 @@ def suite(tmp):
     expected[b'\xff\x00'] = 37
     check(tmp, 'thumb', text, expected)
     for mode in ('arm', 'thumb'):
+        shifts(tmp, mode)
         divisions(tmp, mode)
         for opt in ('-O2', '-Oz'):
             text = compile_c(mode, opt, PREFETCH)
