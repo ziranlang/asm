@@ -206,6 +206,12 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
     a64_read_vec(u, n == 4 ? third : d, "D");
     a64_emit(u, "{unsigned w=%d,l=%d;for(i=0;i<l;i++){a=A[i];b=B[i];", d.bits, d.count);
     if (fp) {
+      if (!a64_is(op, "fabs fneg")) {
+        a64_emit(u, "a=a64_input(a,w);b=a64_input(b,w);");
+        if (n == 4 || a64_is(op, "fmla fmls")) {
+          a64_emit(u, "D[i]=a64_input(D[i],w);");
+        }
+      }
       a64_emit(u, "double P=real_value(a,w),Q=real_value(b,w),T=real_value(D[i],w);");
     } else {
       a64_emit(u, "Word top=1ULL<<(w-1),mask=top+(top-1);long long s=(long "
@@ -230,7 +236,7 @@ static void a64_vector_prelude(a64_unit *u) {
   /* QC is cumulative across lanes and instructions. Only an explicit MSR
    * replaces the status, including the other writable FPSR bits. */
   a64_emit(u,
-           "static unsigned a64_fpsr;\n"
+           "static unsigned a64_fpsr,a64_fpcr;\n"
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
   a64_emit(u, "%s%s", a64_fp_exact_code, a64_fp_status_code);
 }
@@ -264,7 +270,8 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
   if (toint) {
     const char *limit = sign ? (w == 32 ? "2147483648.0" : "9223372036854775808.0")
                              : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
-    a64_emit(u, "double original=real_value(A[i],%d),P=original,L=%s;", f.bits, limit);
+    a64_emit(u, "double original=real_value(a64_input(A[i],%d),%d),P=original,L=%s;",
+             f.bits, f.bits, limit);
     const char *rounding = op[4] == 'n'   ? "rint"
                            : op[4] == 'a' ? "round"
                            : op[4] == 'm' ? "floor"
@@ -909,13 +916,13 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     int threshold = !strcmp(op, "fcmpe") ? 0 : 1;
-    a64_emit(u, "if(a64_nan(z[%d],%d)>%d||a64_nan(b,%d)>%d)a64_fpsr|=1;", d.base,
-             d.bits, threshold, d.bits, threshold);
-    a64_emit(
-        u,
-        "{double "
-        "P=real_value(z[%d],%d),Q=real_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
-        d.base, d.bits, d.bits);
+    a64_emit(u, "a=a64_input(z[%d],%d);b=a64_input(b,%d);", d.base, d.bits, d.bits);
+    a64_emit(u, "if(a64_nan(a,%d)>%d||a64_nan(b,%d)>%d)a64_fpsr|=1;", d.bits, threshold,
+             d.bits, threshold);
+    a64_emit(u,
+             "{double "
+             "P=real_value(a,%d),Q=real_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
+             d.bits, d.bits);
     return 1;
   }
   if (x.base < 0 || x.lane >= 0) {

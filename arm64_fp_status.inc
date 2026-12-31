@@ -7,6 +7,13 @@ static const char a64_fp_exact_code[] = A64_FP_CODE(
 static Word a64_inf(unsigned w) {
   return w==32 ? 0x7f800000ULL : 0x7ff0000000000000ULL;
 }
+static Word a64_input(Word a,unsigned w) {
+  Word sign=1ULL<<(w-1),mag=a&(sign-1);
+  if((a64_fpcr&0x1000000U)&&mag&&mag<(1ULL<<(w==32?23:52))){
+    a64_fpsr|=128;return a&sign;
+  }
+  return (a&sign)|mag;
+}
 static int a64_nan(Word a,unsigned w) {
   Word mag=a&((1ULL<<(w-1))-1);
   if(mag<=a64_inf(w))return 0;
@@ -62,6 +69,7 @@ static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
   int na=a64_nan(a,w),nb=a64_nan(b,w),nc=a64_nan(c,w),diff=0;
   int badmul=(op==2||op==5)&&((!x&&y==inf)||(!y&&x==inf));
   if(na==2||nb==2||nc==2||badmul)a64_fpsr|=1;
+  if((a64_fpcr&0x2000000U)&&(na||nb||nc))return inf|quiet;
   if(nc==2)return c|quiet;
   if(na==2)return a|quiet;
   if(nb==2)return b|quiet;
@@ -83,10 +91,11 @@ static Word a64_result(Word a,Word b,Word c,Word r,unsigned w,unsigned op) {
   if(op==2||op==5)diff=a64_residual(a,b,c,r,w);
   if(op==3){diff=a64_residual(r,b,0,a,w);if(!(b&sign))diff=-diff;}
   if(op==4)diff=-a64_residual(r,r,0,a,w);
-  if(diff){
+  {
     Word normal=quiet<<1;
-    a64_fpsr|=16;
-    if(t<normal||(t==normal&&((r&sign)?diff>0:diff<0)))a64_fpsr|=8;
+    int tiny=t<normal||(t==normal&&((r&sign)?diff>0:diff<0));
+    if((a64_fpcr&0x1000000U)&&tiny&&(t||diff)){a64_fpsr|=8;return r&sign;}
+    if(diff)a64_fpsr|=tiny?24:16;
   }
   return r;
 }
@@ -95,14 +104,18 @@ A64_FP_CODE(
 static Word a64_precision(Word a,unsigned w) {
   unsigned d=96-w;
   Word sign=1ULL<<(d-1),r,mag;
+  a=a64_input(a,w);
   int nan=a64_nan(a,w);
   double input;
   if(nan){
     if(nan==2)a64_fpsr|=1;
+    if(a64_fpcr&0x2000000U)return a64_inf(d)|(1ULL<<(d==32?22:51));
     r=w==32?a<<29:a>>29;
     return ((a&(1ULL<<(w-1)))?sign:0)|a64_inf(d)|(r&((1ULL<<(d==32?22:51))-1))|(1ULL<<(d==32?22:51));
   }
   input=real_value(a,w);r=real_bits(input,d);mag=r&~sign;
+  if(w==64&&(a64_fpcr&0x1000000U)&&(a&0x7fffffffffffffffULL)&&
+     (a&0x7fffffffffffffffULL)<0x3810000000000000ULL){a64_fpsr|=8;return r&sign;}
   if(w==64&&input!=real_value(r,d)){
     a64_fpsr|=16;
     if(mag==a64_inf(d))a64_fpsr|=4;

@@ -23,6 +23,7 @@ static int a64_fp_literal(a64_unit *u, a64_vec d, char *symbol) {
  * without losing their payload. Number variants ignore a lone quiet NaN.
  * The integer ordering also distinguishes negative and positive zero. */
 static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
+  a64_emit(u, "a=a64_input(a,%d);b=a64_input(b,%d);", bits, bits);
   int minimum = !strncmp(op, "fmin", 4), maximum = !strncmp(op, "fmax", 4);
   a64_emit(u,
            "{Word sign=1ULL<<%d,inf=%s,quiet=1ULL<<%d;"
@@ -49,10 +50,26 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
              "d,%d);",
              bits, mul ? "*" : "+", bits, bits, bits, mul ? 2 : 1);
   }
-  a64_emit(u, "}");
+  a64_emit(u, "if((a64_fpcr&0x2000000U)&&a64_nan(R[i],%d))R[i]=inf|quiet;}", bits);
 }
 
 static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
+  if (n == 2 && a64_is(op, "mrs MRS") && a64_is(v[1], "fpcr FPCR")) {
+    if (!a64_gpr(v[0], 64)) {
+      return 0;
+    }
+    a64_emit(u, "r%d=a64_fpcr;", a64_reg(v[0]));
+    return 1;
+  }
+  if (n == 2 && a64_is(op, "msr MSR") && a64_is(v[0], "fpcr FPCR")) {
+    if (!a64_gpr(v[1], 64)) {
+      return 0;
+    }
+    /* The mode can be selected at run time. Only FZ and DN are supported. */
+    int r = a64_reg(v[1]);
+    a64_emit(u, "if(r%d&0xfcffffffU)abort();a64_fpcr=(unsigned)r%d;", r, r);
+    return 1;
+  }
   if (n < 2) {
     return -1;
   }
