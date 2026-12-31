@@ -23,7 +23,7 @@ extern Pair swap(double,unsigned,double,U);
 Pair (*volatile cb)(double,unsigned,double,U)=swap;
 int main(void){
     unsigned x=getchar();
-    Pair a=cb(1.375,x,-9.0,0x1122334455667788ULL);
+    Pair a=cb(1.375,x,-9.125,0x1122334455667788ULL);
     Pair b=cb(a.b,x+1,a.a,0xabcdef0123456789ULL);
     Bits values[4]={{a.a},{a.b},{b.a},{b.b}};
     for(unsigned i=0;i<4;i++)for(unsigned j=0;j<8;j++)putchar(values[i].bits>>(8*j)&255);
@@ -48,7 +48,7 @@ extern Record gather(unsigned,...);
 Record (*volatile cb)(unsigned,...)=gather;
 int main(void){
     unsigned x=getchar();
-    Record r=cb(x,1.375,((U)x<<32)|0xdeadbeefu,-9.0,0xabcddcba12345678ULL);
+    Record r=cb(x,1.375,((U)x<<32)|0xdeadbeefu,-9.125,0xabcddcba12345678ULL);
     Bits d={r.d};
     for(unsigned j=0;j<8;j++){
         putchar(d.bits>>(8*j)&255);
@@ -63,14 +63,16 @@ def units():
     for abi in ('hard', 'softfp', 'soft'):
         for mode, other in [('arm', 'thumb'), ('thumb', 'arm')]:
             for opt in ('-O2', '-O0'):
-                for kind, sender, receiver in [('pair', PAIRS, PAIR), ('record', RECORDS, RECORD),
-                                               ('variadic', FORWARD.replace('-9.125', '-9.0'), ALIGNED)]:
+                cases = [('pair', PAIRS, PAIR), ('record', RECORDS, RECORD),
+                         ('variadic', FORWARD, ALIGNED)]
+                for kind, sender, receiver in cases:
                     flags = (opt, '-mfpu=vfpv3-d16', '-mfloat-abi=' + abi)
                     caller = compile_unit(mode, sender, *flags)
                     reader = compile_unit(other, receiver, *flags)
                     assert b'blx\t' in caller
                     assert (b'.eabi_attribute\t28, 1' in caller) == (abi == 'hard')
                     if abi == 'hard' and opt == '-O2' and kind == 'pair':
+                        assert b'vldr\t' in caller and b', .LCPI' in caller
                         assert b'.vsave' in caller and b'vpush' in caller and b'vpop' in caller
                     yield (abi, mode, opt, kind), [caller, reader]
 
@@ -109,12 +111,16 @@ def attributes(tmp):
     return accepted, rejected
 
 
-def suite(tmp):
+def setup(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     module = HERE.parent
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-I', module, '-x', 'c', '-',
          module / '../elf/ziran_elf.c', '-lm', '-o', tmp / 'lower'], check=True,
         input=b'#include "ziran_asm.c"\n#include "tests/arm32.c"\n')
+
+
+def suite(tmp):
+    setup(tmp)
     for regs in BAD:
         text = f'main: .fnstart; .vsave {regs}; bx lr; .fnend'.encode()
         result = run([tmp / 'lower'], input=text, capture_output=True)
@@ -122,7 +128,7 @@ def suite(tmp):
     count, rejected = attributes(tmp)
     for name, pair in units():
         try:
-            count += verify(tmp, pair, [0, 1, 128, 255])
+            count += verify(tmp, pair, [0, 1, 2, 255])
         except Exception:
             print(name)
             raise
