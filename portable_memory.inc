@@ -78,7 +78,8 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   uint64_t next = 65536;
   for (unsigned i = 1; i <= a->count; ++i) {
     ziran_elf_section *s = &a->sections[i - 1];
-    if ((s->flags & 6) != 2) {
+    /* Text literals already have their guest text addresses. */
+    if (base[i] || (s->flags & 6) != 2) {
       continue;
     }
     uint64_t align = s->align > 16 ? s->align : 16;
@@ -91,10 +92,13 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   for (size_t i = 0; i < a->nrel; ++i) {
     ziran_elf_reloc r = a->relocs[i];
     ziran_elf_symbol target = a->symbols[r.symbol - 1];
+    if (r.type && !base[r.section]) {
+      continue;
+    }
     uint64_t address;
-    int resolved = lower_symbol_address(a, base, target, &address);
-    if (!r.type && !resolved) {
-      return as_fail(a, "ZX memory reference requires a data symbol");
+    if (!lower_symbol_address(a, base, target, &address)) {
+      return as_fail(a, r.type ? "unsupported ZX static relocation"
+                               : "ZX memory reference requires a data symbol");
     }
     if (!base[r.section]) {
       continue;
@@ -102,7 +106,7 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
     ziran_elf_section *s = &a->sections[r.section - 1];
     int bytes = r.type == RX_64 ? 8 : r.type == RX_32 ? 4 : 0;
     if (!bytes || !s->data || r.offset > s->size ||
-        (size_t)bytes > s->size - r.offset || !resolved) {
+        (size_t)bytes > s->size - r.offset) {
       return as_fail(a, "unsupported ZX static relocation");
     }
     uint64_t addr = address + (uint64_t)r.addend;

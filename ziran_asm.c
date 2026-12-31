@@ -1765,6 +1765,7 @@ static int as_statement(Assembler *a, char *line) {
 }
 
 #include "nasm_data.inc"
+#include "nasm_literal_tables.inc"
 
 /* GNU Intel input uses semicolons between instructions. Only opt into NASM
  * comments and dot-label scopes for an explicit NASM directive prologue. */
@@ -1845,6 +1846,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     portable.entry = as_symbol(&a, "main");
     ok = portable.entry != 0;
   }
+  NasmLiteralCursor cursor = {0};
   char original[160] = {0};
   for (char *s = lines; ok && *s;) {
     char *next = strchr(s, '\n');
@@ -1853,14 +1855,15 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     }
     ++line;
     snprintf(original, sizeof(original), "%.150s", s);
-    ok = a.nasm ? nasm_data_statement(&a, s) : as_statement(&a, s);
+    ok = a.nasm ? nasm_literal_statement(&a, &cursor, portable.base, s, next)
+                : as_statement(&a, s);
     if (!next) {
       break;
     }
     s = next;
   }
   if (ok && a.nasm) {
-    ok = nasm_data_finish(&a);
+    ok = nasm_data_finish(&a) && (!program || nasm_literal_finish(&a, portable.base));
   }
   if (ok) {
     ok = as_finish(&a);

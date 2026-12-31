@@ -96,13 +96,15 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
   memset(a->numbers, 0, sizeof a->numbers);
   size_t first_reloc = a->nrel;
   size_t before = a->portable->code.len;
+  NasmLiteralCursor cursor = {0};
   unsigned number = 0;
   for (char *p = lines; p < lines + length;) {
     char *next = p + strlen(p) + 1;
     ++number;
     char original[128];
     snprintf(original, sizeof original, "%.124s", p);
-    if (!nasm_data_statement(a, p)) {
+    if (!nasm_literal_statement(a, &cursor, a->portable->base, p,
+                                next < lines + length ? next : NULL)) {
       snprintf(detail, capacity, "expanded line %u: %s: %s", number,
                a->reason ? a->reason : "invalid statement", original);
       return 0;
@@ -248,7 +250,8 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
     ok = as_fail(&a, "NASM link requires global main");
   }
   if (ok) {
-    ok = nasm_data_finish(&a) && as_finish(&a) && lower_finish(&a, program);
+    ok = nasm_data_finish(&a) && nasm_literal_finish(&a, portable.base) &&
+         as_finish(&a) && lower_finish(&a, program);
   }
   if (!ok) {
     if (error && capacity && !*error) {

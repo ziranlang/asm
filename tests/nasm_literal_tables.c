@@ -2,7 +2,6 @@
  * An optional symbol file supplies the layout preceding a real Voyager pool.
  * With no file the assembler computes the entire fixture layout itself. */
 #include "../ziran_asm.c"
-#include "../nasm_literal_tables.inc"
 
 static int prefix_layout(Assembler *a, FILE *file) {
   unsigned offset;
@@ -32,7 +31,7 @@ static int prefix_layout(Assembler *a, FILE *file) {
 
 static int check(Assembler *a, char *lines) {
   NasmLiteralCursor cursor = {0};
-  uint64_t base[ASM_SECTIONS + 1] = {0};
+  uint64_t *base = a->portable->base;
   for (char *p = lines; *p;) {
     char *next = strchr(p, '\n');
     if (next) {
@@ -46,7 +45,7 @@ static int check(Assembler *a, char *lines) {
     }
     p = next;
   }
-  if (!nasm_literal_finish(a, base)) {
+  if (!nasm_literal_finish(a, base) || !lower_memory_layout(a, base)) {
     return 0;
   }
   for (size_t i = 0; i < a->nsym; ++i) {

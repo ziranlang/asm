@@ -6,6 +6,7 @@
 typedef struct Portable {
   GasBuffer code;
   size_t text_end;
+  uint64_t base[ASM_SECTIONS + 1];
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory, indirect;
   int atomics, locked, cpu, syscalls, x87, aes;
@@ -645,7 +646,7 @@ static int lower_finish(Assembler *a, char **program) {
   }
   GasBuffer body = p->code;
   p->code = (GasBuffer){0};
-  uint64_t base[ASM_SECTIONS + 1] = {0};
+  uint64_t *base = p->base;
   int ok =
       lower_memory_prelude(a, base) &&
       (!p->syscalls || lower_syscall_prelude(a, base)) &&
