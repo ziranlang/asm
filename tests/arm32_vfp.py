@@ -51,7 +51,7 @@ def assembly(mode, batch):
     return ('\n'.join(lines + data) + '\n').encode()
 
 
-def check(tmp, cases=cases, invalid=(), gnu_invalid=()):
+def check(tmp, cases=cases, invalid=(), gnu_invalid=(), functions=None):
     module = HERE.parent
     lower, start, obj, ref, host, src, image = (tmp / name for name in
         ('lower', 'start.o', 'vfp.o', 'reference', 'host', 'vfp.arm.s', 'vfp.zx'))
@@ -61,6 +61,7 @@ def check(tmp, cases=cases, invalid=(), gnu_invalid=()):
     run([*CLANG, '-x', 'assembler', '-c', '-', '-o', start], input=START, check=True)
     probes = list(cases())
     for mode in ('arm', 'thumb'):
+        prefix = functions(mode) if functions else b''
         for op in invalid + gnu_invalid:
             text = f'.syntax unified\n.fpu neon-vfpv4\n.{mode}\nmain: {op}\nbx lr\n'.encode()
             bad = run([lower], input=text, capture_output=True)
@@ -70,7 +71,7 @@ def check(tmp, cases=cases, invalid=(), gnu_invalid=()):
                 assert clang.returncode, op
         for i in range(0, len(probes), 24):
             batch = probes[i:i+24]
-            text = assembly(mode, batch)
+            text = prefix + assembly(mode, batch)
             src.write_bytes(text)
             run([*CLANG, '-c', src, '-o', obj], check=True)
             run(['ld.lld-19', start, obj, '-o', ref], check=True)

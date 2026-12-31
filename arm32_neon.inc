@@ -332,3 +332,48 @@ static int a32_neon_immediate(a32_state *s, const char *op, char **a, int count,
   A32_OUT("}");
   return a32_vwrite(s, d, w);
 }
+
+/* Advanced SIMD uses default NaNs, flush-to-zero and nearest-even regardless
+ * of scalar FPSCR controls. Merge exceptions without changing those controls. */
+static int a32_neon_fp_lane(a32_state *s, const char *op) {
+  A32_OUT("a64_fpcr=0x3000000U;a64_fpsr=0;");
+  if (a32_in("vmin vmax", op)) {
+    int minimum = !strcmp(op, "vmin");
+    A32_OUT("va=a64_input(va,32);vb=a64_input(vb,32);"
+            "if(a64_nan(va,32)==2||a64_nan(vb,32)==2)a64_fpsr|=1;"
+            "if(a64_nan(va,32)||a64_nan(vb,32))R[vi]=0x7fc00000U;"
+            "else{vp=real_value(va,32);vq=real_value(vb,32);"
+            "R[vi]=vp==vq?(va%s vb):vp%s vq?va:vb;}",
+            minimum ? "|" : "&", minimum ? "<" : ">");
+  } else if (a32_in("vadd vsub vabd", op)) {
+    A32_OUT("R[vi]=a32_calc(va,vb%s,0,32,1)%s;",
+            !strcmp(op, "vadd") ? "" : "^0x80000000U",
+            !strcmp(op, "vabd") ? "&0x7fffffffU" : "");
+  } else if (a32_in("vmul vmla vmls", op)) {
+    A32_OUT("R[vi]=a32_calc(va,vb,0,32,2);");
+    if (strcmp(op, "vmul")) {
+      A32_OUT("R[vi]=a32_calc(D[vi],R[vi]%s,0,32,1);",
+              !strcmp(op, "vmls") ? "^0x80000000U" : "");
+    }
+  } else {
+    return 0;
+  }
+  return a32_emit(s, "fpscr|=a64_fpsr;");
+}
+
+static int a32_neon_pair_fp(a32_state *s, const char *op, char **a, int count) {
+  a32_vec d = a32_vreg(a[0]), b = count == 2 ? d : a32_vreg(a[1]),
+          c = a32_vreg(a[count - 1]);
+  if (d.size != 64 || b.size != 64 || c.size != 64 || !a32_vread(s, b, "A", 32) ||
+      !a32_vread(s, c, "B", 32)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<2;vi++){va=vi?B[0]:A[0];vb=vi?B[1]:A[1];");
+  if (!a32_neon_fp_lane(s, !strcmp(op, "vpadd")   ? "vadd"
+                           : !strcmp(op, "vpmin") ? "vmin"
+                                                  : "vmax")) {
+    return 0;
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, 32);
+}
