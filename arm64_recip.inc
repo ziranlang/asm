@@ -100,14 +100,14 @@ static int a64_recip(a64_unit *u, const char *op, char **v, int n) {
   }
   const char *shape = op + len;
   int integer = name[0] == 'u', root = name[2] == 's';
-  a64_vec d = *shape ? a64_list_register(v[0], shape, "") : a64_shape(v[0]);
-  a64_vec x = *shape ? a64_list_register(v[1], shape, "") : a64_shape(v[1]);
+  a64_vec d = a64_fp_operand(v[0], shape);
+  a64_vec x = a64_fp_operand(v[1], shape);
   if (n != 2 + step || !a64_same(d, x) || (*shape && d.count == 1) ||
       (integer ? d.bits != 32 || d.count == 1 : d.bits < 16 || d.bits > 64)) {
     return 0;
   }
   if (step) {
-    a64_vec y = *shape ? a64_list_register(v[2], shape, "") : a64_shape(v[2]);
+    a64_vec y = a64_fp_operand(v[2], shape);
     if (!a64_same(d, y)) {
       return 0;
     }

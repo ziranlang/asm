@@ -15,10 +15,6 @@ static void a64_fp_flags(a64_unit *u, const char *op) {
              : !strncmp(op, "frint", 5)                          ? 6
                                                                  : 0;
   if (!kind) {
-    if (a64_is(op, "fcmeq fcmgt fcmge")) {
-      a64_emit(u, "if(a64_nan(a,w)>%d||a64_nan(b,w)>%d)a64_fpsr|=1;",
-               !strcmp(op, "fcmeq"), !strcmp(op, "fcmeq"));
-    }
     return;
   }
   a64_emit(u, "{Word sign=1ULL<<(w-1);R[i]=a64_result(%s,%s,%s,%s,w,%d)%s;}",

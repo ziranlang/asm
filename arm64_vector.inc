@@ -86,6 +86,7 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
 
 #include "arm64_fp_status.inc"
 #include "arm64_structures.inc"
+#include "arm64_compare.inc"
 #include "arm64_recip.inc"
 
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
@@ -171,9 +172,6 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"fmls", "fma(-P,Q,T)", 3},
       {"fabs", "a&~(1ULL<<(w-1))", 2},
       {"fneg", "a^(1ULL<<(w-1))", 2},
-      {"fcmeq", "-(P==Q)", 3},
-      {"fcmgt", "-(P>Q)", 3},
-      {"fcmge", "-(P>=Q)", 3},
   };
 
   int fp = *op == 'f';
@@ -231,7 +229,7 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
                   "long)(a<<(64-w))>>(64-w),h=(long "
                   "long)(b<<(64-w))>>(64-w);");
     }
-    int convert = fp && !a64_is(op, "fabs fneg fcmeq fcmgt fcmge");
+    int convert = fp && !a64_is(op, "fabs fneg");
     a64_emit(u, "R[i]=%s%s%s;", convert ? "a64_bits(" : "", ops[j].expr,
              convert ? ",w)" : "");
     if (fp) {
@@ -426,7 +424,6 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   }
   return a64_write_vec(u, d);
 }
-
 
 /* A range occupies one comma-separated operand even when it names four
  * registers. Keep the address operand index separate from the transfer count. */
@@ -989,6 +986,10 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  int compare = a64_mask_compare(u, op, v, n);
+  if (compare >= 0) {
+    return compare;
   }
   int reciprocal = a64_recip(u, op, v, n);
   if (reciprocal >= 0) {
