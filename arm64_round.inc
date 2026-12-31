@@ -102,12 +102,16 @@ static Word a64_bounded(Word a,unsigned w,unsigned bits,int zero){
 #undef A64_ROUND_CODE
 
 static int a64_round_form(a64_unit *u, const char *op, char **v, int n) {
-  if (!strcmp(op, "bfdot") && n == 3) {
+  if (n == 3 && a64_is(op, "bfdot bfmmla")) {
+    int matrix = !strcmp(op, "bfmmla");
     a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]), y;
     if (d.bits != 32 || d.count < 2 || x.bits != 16 || x.count != 2 * d.count) {
       return 0;
     }
     char *index = strchr(v[2], '[');
+    if (matrix && (d.count != 4 || index)) {
+      return 0;
+    }
     uint64_t lane = 0;
     if (index) {
       char *end = strchr(index + 1, ']');
@@ -129,9 +133,17 @@ static int a64_round_form(a64_unit *u, const char *op, char **v, int n) {
     a64_read_vec(u, d, "D");
     a64_read_vec(u, x, "A");
     a64_read_vec(u, y, "B");
-    a64_emit(u, "for(i=0;i<%d;i++){unsigned j=%s%d;"
-                "R[i]=a64_bfdot(D[i],A[2*i],B[j],A[2*i+1],B[j+1]);}",
-             d.count, index ? "" : "2*i+", (int)lane * 2);
+    if (matrix) {
+      /* A holds two rows, B two columns. Accumulate the low pair first,
+       * retaining the intermediate FP32 rounding for each output element. */
+      a64_emit(u, "for(i=0;i<4;i++){unsigned r=4*(i/2),c=4*(i&1);"
+                  "R[i]=a64_bfdot(D[i],A[r],B[c],A[r+1],B[c+1]);"
+                  "R[i]=a64_bfdot(R[i],A[r+2],B[c+2],A[r+3],B[c+3]);}");
+    } else {
+      a64_emit(u, "for(i=0;i<%d;i++){unsigned j=%s%d;"
+                  "R[i]=a64_bfdot(D[i],A[2*i],B[j],A[2*i+1],B[j+1]);}",
+               d.count, index ? "" : "2*i+", (int)lane * 2);
+    }
     return a64_write_vec(u, d);
   }
   if (a64_is(op, "bfcvt bfcvtn bfcvtn2 bfcvtn.4h bfcvtn2.8h")) {
