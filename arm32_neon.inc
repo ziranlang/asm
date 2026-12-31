@@ -80,6 +80,12 @@ static int a32_saturating_addsub(a32_state *s, int sub, char **a, int count, cha
   return a32_vwrite(s, d, w);
 }
 
+/* Unified syntax permits a bare shift amount. Exclude the literal-pool
+ * syntax also understood by the general ARM number parser. */
+static int a32_neon_shift_amount(const char *p, unsigned max, unsigned *shift) {
+  return *p != '=' && a32_number(p, shift) && *shift && *shift <= max;
+}
+
 /* Narrow Q to D. Round after shifting so a carry out of a full-width source
  * survives until saturation. QC remains set until explicitly cleared. */
 static int a32_narrow(a32_state *s, const char *op, char **a, int count, char kind,
@@ -97,8 +103,7 @@ static int a32_narrow(a32_state *s, const char *op, char **a, int count, char ki
   if (w < 16 || d.size != 64 || src.size != 128 || count != (move ? 2 : 3) ||
       (saturate ? (kind != 's' && kind != 'u') : kind != 'i') ||
       (to_unsigned && kind != 's') ||
-      (!move && (*a[2] != '#' || !a32_number(a[2], &shift) || !shift ||
-                 shift > (unsigned)w / 2)) ||
+      (!move && !a32_neon_shift_amount(a[2], w / 2, &shift)) ||
       !a32_vread(s, src, "A", w)) {
     return 0;
   }
