@@ -130,6 +130,9 @@ static int a32_structure(a32_state *s, const char *op, const char *type, char *p
   }
   int size = w / 8, bytes = full ? n * 8 : fields * size;
   A32_OUT("addr=r%d;if(addr>%du)abort();", base, 65536 - bytes);
+  if (!load && !a32_store_range(s, bytes)) {
+    return 0;
+  }
   if (alignment > 1) {
     A32_OUT("if(addr&%du)abort();", alignment - 1);
   }

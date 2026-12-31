@@ -102,6 +102,9 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
     return 0;
   }
   A32_OUT("if(addr>%du)abort();", 65536 - bytes);
+  if (!load && !a32_store_range(s, bytes)) {
+    return 0;
+  }
   for (int j = 0; j < regs; j++) {
     int bit = d.base * 64 + d.half * 32 + j * d.size;
     a32_vec cur = {bit / 64, d.size, (bit % 64) / 32};

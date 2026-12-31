@@ -12,7 +12,7 @@
 
 typedef struct {
   char *label, *op, *arg[20];
-  int count, line, close, write, thumb;
+  int count, line, close, write, thumb, atomic;
   unsigned address, pc;
 } a32_line;
 
@@ -20,6 +20,7 @@ typedef struct {
   a32_line *lines;
   int count, index, entry, it[4], left;
   unsigned console;
+  int exclusive;
   char *out;
   size_t size, cap;
 } a32_state;
@@ -179,6 +180,14 @@ static int a32_parse(a32_state *s, char *src) {
     if ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) && l->op[3] >= '1' &&
         l->op[3] <= '4') {
       l->arg[l->count++] = a32_skip(p);
+      continue;
+    }
+    if (!strncmp(l->op, "ldrex", 5) || !strncmp(l->op, "strex", 5) ||
+        !strncmp(l->op, "clrex", 5) || !strncmp(l->op, "dmb", 3) ||
+        !strncmp(l->op, "dsb", 3) || !strncmp(l->op, "isb", 3)) {
+      l->arg[0] = a32_skip(p);
+      l->atomic = 1;
+      s->exclusive = 1;
       continue;
     }
     int brackets = 0, braces = 0;
@@ -485,10 +494,18 @@ static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
   return 1;
 }
 
+#include "arm_exclusive.inc"
+
+static int a32_store_range(a32_state *s, int bytes) {
+  return !s->exclusive || a32_emit(s, ARM_MONITOR_INVALIDATE("addr", "%d"), bytes);
+}
+
 static int a32_transfer(a32_state *s, int load, int r, int width, int sign) {
   A32_OUT("if(addr>%d)abort();", 65536 - width);
   if (load) {
     A32_OUT("t=0;");
+  } else if (!a32_store_range(s, width)) {
+    return 0;
   }
   for (int i = 0; i < width; i++) {
     if (load) {
@@ -740,6 +757,7 @@ static unsigned a32_link(const a32_state *s, int i) {
   return 0x30000u + 4u * i + s->lines[i].thumb;
 }
 
+#include "arm32_atomic.inc"
 #include "arm32_dsp.inc"
 #include "arm32_parallel.inc"
 
@@ -858,6 +876,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
 #endif
   size_t len = strlen(op);
   if (len > 2 && (!strcmp(op + len - 2, ".w") || !strcmp(op + len - 2, ".n"))) {
+    if (l->atomic && (l->thumb || op[len - 1] == 'n')) {
+      return 0;
+    }
     len -= 2;
     op[len] = 0;
   }
@@ -889,6 +910,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
       op[len] = 0;
     }
   }
+  if (l->atomic && l->thumb && !s->left && cc != 14) {
+    return 0;
+  }
   if (s->left && s->it[--s->left] != cc) {
     return 0;
   }
@@ -899,7 +923,8 @@ static int a32_instruction(a32_state *s, a32_line *l) {
   if (cc != 14) {
     A32_OUT("if(%s){", a32_cc[cc]);
   }
-  if (!a32_body(s, op, l->arg, l->count, flags)) {
+  if (l->atomic ? (flags || !a32_atomic(s, op, l->arg[0], cc))
+                : !a32_body(s, op, l->arg, l->count, flags)) {
     return 0;
   }
   if (cc != 14) {
@@ -1039,6 +1064,9 @@ static int a32_generate(a32_state *s) {
     return 0;
   }
 #endif
+  if (s->exclusive) {
+    A32_OUT(ARM_MONITOR_DECL);
+  }
   unsigned pos = 256;
   int instructions = 0;
   for (s->index = 0; s->index < s->count; s->index++) {
