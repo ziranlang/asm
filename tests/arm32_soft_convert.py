@@ -113,6 +113,11 @@ def compare(tmp, mode):
         assert bad.returncode == 1 and not bad.stdout and b'ARM line' in bad.stderr, suffix
     main, rows = driver(mode)
     units = [main, casts(mode)]
+    verify_soft(tmp, mode, units, rows)
+    print(mode, len(rows), 'casts across all 18 helpers matched armel libgcc, C99 and both saved ZX paths')
+
+
+def verify_soft(tmp, mode, units, rows):
     expected = reference(tmp, units)
     assert len(expected) == sum(size for _, _, size in rows)
     source = b'\n'.join(units)
@@ -134,10 +139,9 @@ def compare(tmp, mode):
         offset = 0
         for name, value, size in rows:
             part = slice(offset, offset+size)
-            assert actual[part] == expected[part], (mode, command, name, hex(value),
+            assert actual[part] == expected[part], (mode, command, name, value,
                                                     expected[part].hex(), actual[part].hex())
             offset += size
-    print(mode, len(rows), 'casts across all 18 helpers matched armel libgcc, C99 and both saved ZX paths')
 
 
 if __name__ == '__main__':
