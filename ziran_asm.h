@@ -33,6 +33,15 @@ typedef struct {
                       const char **resolved, size_t *length);
 } ZiranAsmIncludes;
 
+/* GNU ARM and AArch64 input uses the same ownership convention as x86-64.
+ * ISA selection is independent of the host and the later ZX output target. */
+ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **program,
+                                      char *error, size_t capacity);
+ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
+                                          char **program, char *error, size_t capacity);
+
+/* The source path selects .arm.s / .arm32.s / .armv7.s or .arm64.s /
+ * .aarch64.s. All other files use the specified x86-64 dialect. */
 ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int intel,
                                        const ZiranAsmIncludes *includes, char **program,
                                        char *error, size_t capacity);

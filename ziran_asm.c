@@ -923,6 +923,10 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 
 #include "branch.inc"
 #include "portable.inc"
+#define ZIRAN_ASM_ARM32_VECTOR 1
+#define ZIRAN_ASM_ARM64_VECTOR 1
+#include "arm32.inc"
+#include "arm64.inc"
 
 static int as_instruction(Assembler *a, char *op, char *args) {
   int data = 0, address_prefix = 0, force_short = 0;
@@ -1802,6 +1806,11 @@ ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int 
   return ziran_asm_lower_file(source, length, intel, NULL, program, error, capacity);
 }
 
+static int as_path_suffix(const char *path, const char *suffix) {
+  size_t n = strlen(path), m = strlen(suffix);
+  return n >= m && !memcmp(path + n - m, suffix, m);
+}
+
 ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int intel,
                                        const ZiranAsmIncludes *includes, char **program,
                                        char *error, size_t capacity) {
@@ -1809,6 +1818,16 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
     return 0;
   }
   *program = NULL;
+  if (includes && includes->path) {
+    const char *path = includes->path;
+    if (as_path_suffix(path, ".aarch64.s") || as_path_suffix(path, ".arm64.s")) {
+      return ziran_asm_lower_aarch64(source, length, program, error, capacity);
+    }
+    if (as_path_suffix(path, ".arm.s") || as_path_suffix(path, ".arm32.s") ||
+        as_path_suffix(path, ".armv7.s")) {
+      return ziran_asm_lower_arm(source, length, program, error, capacity);
+    }
+  }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, program, intel,
                      includes);
 }

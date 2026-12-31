@@ -1,4 +1,4 @@
-# GNU x86-64 assembly
+# Assembly for ZX and native x86-64 objects
 
 Use `assemble(source)` from `ziran/asm/asm.c` to turn preprocessed text into an
 array of bytes containing an ELF64 relocatable object. Invalid source throws.
@@ -27,6 +27,24 @@ chained unwind records and ELF call-frame directives in COFF are unsupported.
 `ziran build main.s -o main.zx` reads AT&T syntax. Use `.intel_syntax noprefix`
 for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
 The x86-64 `main` label is the entry point. Return the status in `%eax`.
+
+Choose the input architecture independently of the build machine. Use
+`main.arm.s`, `main.arm32.s` or `main.armv7.s` for ARMv7, with `.arm` or
+`.thumb` in the source. Use `main.aarch64.s` or `main.arm64.s` for AArch64.
+These GNU assembly inputs lower to typed C99 in memory and then to the same
+portable ZX format. Return the status in `r0` or `w0`. The SDK uses the
+source path to select the parser and rejects unsupported instructions.
+
+```sh
+./ziran build main.aarch64.s --target zx -o main.zx
+./ziran run main.zx
+./ziran build main.zx --target asm --arch arm32 -o main-linux-armv7.s
+```
+
+C99 callers can select `ziran_asm_lower_arm` or `ziran_asm_lower_aarch64`
+directly. Both return owned compiler input on success, like the x86-64
+lowerer. Run `tests/arm_sdk.py` for file routing and `tests/arm32.py` and
+`tests/arm64.py` for instruction comparisons with GNU/Linux under QEMU.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
 `global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
