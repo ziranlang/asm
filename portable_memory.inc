@@ -52,6 +52,26 @@ static int lower_memory_write(Assembler *a, Operand m, const char *value) {
                     a->portable->locked ? "mem_raw" : "mem_access", m.width / 8, value);
 }
 
+/* Static data ends below 2 GiB. Give text labels a separate range based
+ * on encoded offsets so aliases compare equal, without exposing host PCs. */
+static uint64_t lower_text_address(uint64_t offset) {
+  return UINT64_C(0x80000000) + offset;
+}
+
+static int lower_symbol_address(Assembler *a, const uint64_t *base,
+                                ziran_elf_symbol s, uint64_t *address) {
+  if (s.section <= a->count && base[s.section]) {
+    *address = base[s.section] + s.value;
+  } else if (a->nasm && s.section == 1) {
+    *address = lower_text_address(s.value);
+  } else if (a->nasm && !s.section && s.bind == 2) {
+    *address = 0;
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
 /* Leave a gap around every section so an overrun cannot silently continue
  * into the next array. The stack retains its original [0,32768) addresses. */
 static int lower_memory_layout(Assembler *a, uint64_t *base) {
@@ -71,7 +91,9 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   for (size_t i = 0; i < a->nrel; ++i) {
     ziran_elf_reloc r = a->relocs[i];
     ziran_elf_symbol target = a->symbols[r.symbol - 1];
-    if (!r.type && (target.section > a->count || !base[target.section])) {
+    uint64_t address;
+    int resolved = lower_symbol_address(a, base, target, &address);
+    if (!r.type && !resolved) {
       return as_fail(a, "ZX memory reference requires a data symbol");
     }
     if (!base[r.section]) {
@@ -80,11 +102,10 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
     ziran_elf_section *s = &a->sections[r.section - 1];
     int bytes = r.type == RX_64 ? 8 : r.type == RX_32 ? 4 : 0;
     if (!bytes || !s->data || r.offset > s->size ||
-        (size_t)bytes > s->size - r.offset || target.section > a->count ||
-        !base[target.section]) {
+        (size_t)bytes > s->size - r.offset || !resolved) {
       return as_fail(a, "unsupported ZX static relocation");
     }
-    uint64_t addr = base[target.section] + target.value + (uint64_t)r.addend;
+    uint64_t addr = address + (uint64_t)r.addend;
     if (bytes == 4 && addr > UINT32_MAX) {
       return as_fail(a, "ZX static relocation out of range");
     }
@@ -103,9 +124,10 @@ static int lower_memory_prelude(Assembler *a) {
   }
   for (size_t i = 0; i < a->nsym; ++i) {
     ziran_elf_symbol s = a->symbols[i];
-    if (s.section <= a->count && base[s.section] &&
+    uint64_t address;
+    if (lower_symbol_address(a, base, s, &address) &&
         !lower_emit(a, "#define MS%u %lluULL\n", (unsigned)i + 1,
-                    (unsigned long long)(base[s.section] + s.value))) {
+                    (unsigned long long)address)) {
       return 0;
     }
   }

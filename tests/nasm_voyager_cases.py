@@ -94,6 +94,27 @@ main:
     ret
 ''', 'global optional\noptional: mov eax, 42\nret\n'], 42)
 
+    def test_weak_call(self):
+        caller = """
+extern optional:weak
+section .data
+pointer: dq optional
+section .text
+global main
+main:
+    mov rax, [rel pointer]
+    test rax, rax
+    jz .absent
+    call rax
+    add eax, 2
+.absent:
+    ret
+"""
+        compare(self.api, self.work, 'weak pointer without provider',
+                [caller, 'extern optional\n'], 0)
+        compare(self.api, self.work, 'weak pointer with provider',
+                [caller, 'global optional\noptional: mov eax, 40\nret\n'], 42)
+
     def test_literals(self):
         # Numeric inputs make the byte order independent of string decoding.
         for setup, instruction, expected in [

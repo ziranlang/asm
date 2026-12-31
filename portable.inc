@@ -7,7 +7,7 @@ typedef struct Portable {
   GasBuffer code;
   size_t text_end;
   unsigned entry, calls;
-  int terminal, stack, vectors, floating, division, memory;
+  int terminal, stack, vectors, floating, division, memory, indirect;
   int atomics, locked;
 } Portable;
 
@@ -385,6 +385,22 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   if (extra >= 0) {
     return extra;
   }
+  if (a->nasm && n == 1 && d.kind == REG && d.width == 64 &&
+      (!strcmp(op, "jmp") || !strcmp(op, "call"))) {
+    p->indirect = 1;
+    p->terminal = !strcmp(op, "jmp");
+    if (!lower_read(a, "x", d, 64)) {
+      return 0;
+    }
+    if (p->terminal) {
+      return lower_emit(a, "goto indirect;\n");
+    }
+    p->stack = 1;
+    unsigned site = ++p->calls;
+    return lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
+                         "stack[r4>>3]=%u;goto indirect;C%u:;\n",
+                      site, site);
+  }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
     return lower_emit(a, "goto done;\n");
@@ -565,12 +581,37 @@ static int lower_finish(Assembler *a, char **program) {
     if (a->symbols[i].section) {
       continue;
     }
+    if (a->nasm && a->symbols[i].bind == 2) {
+      /* A guarded weak import has address zero. Actually transferring to
+       * that missing definition must trap, including through a direct call. */
+      p->stack = 1;
+      if (!lower_emit(a, "L%u:abort();\n", (unsigned)i + 1)) {
+        return 0;
+      }
+      continue;
+    }
     const char *call = lower_console(a->symbols[i].name);
     if (!call) {
       return as_fail(a, "undefined symbol in ZX assembly");
     }
     console = 1;
     if (!lower_emit(a, "L%u:r0=(unsigned)%s;goto done;\n", (unsigned)i + 1, call)) {
+      return 0;
+    }
+  }
+  if (p->indirect) {
+    if (!lower_emit(a, "indirect:;\n")) {
+      return 0;
+    }
+    for (size_t i = 0; i < a->nsym; ++i) {
+      ziran_elf_symbol s = a->symbols[i];
+      if (s.section == 1 && s.value < p->text_end &&
+          !lower_emit(a, "if(x==%lluULL)goto L%u;\n",
+                      (unsigned long long)lower_text_address(s.value), (unsigned)i + 1)) {
+        return 0;
+      }
+    }
+    if (!lower_emit(a, "abort();\n")) {
       return 0;
     }
   }
@@ -609,7 +650,7 @@ static int lower_finish(Assembler *a, char **program) {
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
                  "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
-                 p->stack || p->division ? "#include <stdlib.h>\n" : "",
+                 p->stack || p->division || p->indirect ? "#include <stdlib.h>\n" : "",
                  p->stack ? "static unsigned long long stack[4096];" : "",
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "", p->entry) &&
       lower_body(a, body);
