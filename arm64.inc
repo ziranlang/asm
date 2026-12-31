@@ -14,7 +14,7 @@ enum { a64_text_base = 65540 };
 
 enum {
   a64_copy, a64_move, a64_fill, a64_compare, a64_bcmp, a64_search,
-  a64_putchar, a64_getchar, a64_nimports
+  a64_putchar, a64_getchar, a64_divti, a64_modti, a64_udivti, a64_umodti, a64_nimports
 };
 
 enum { a64_private, a64_local, a64_weak, a64_common, a64_global };
@@ -439,7 +439,8 @@ static int a64_tls_layout(a64_unit *u) {
  * unresolved strong imports reach here, including pointers loaded via GOT. */
 static a64_label *a64_import_symbol(a64_unit *u, const char *name) {
   static const char *const names[a64_nimports] = {
-      "memcpy", "memmove", "memset", "memcmp", "bcmp", "memchr", "putchar", "getchar"};
+      "memcpy", "memmove", "memset", "memcmp", "bcmp", "memchr", "putchar", "getchar",
+      "__divti3", "__modti3", "__udivti3", "__umodti3"};
   for (unsigned i = 0; i < a64_nimports; i++) {
     if (!strcmp(name, names[i])) {
       u->imports[i].pc = u->text_end + 4 * (i + 1);
@@ -995,12 +996,42 @@ static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
   return 1;
 }
 
+/* AAPCS64 passes two 128-bit integers in X1:X0 and X3:X2. Shift the
+ * dividend into q:p one bit at a time, replacing consumed bits with the
+ * quotient. Unsigned halves also handle the signed minimum's magnitude. */
+static void a64_divide_pair(a64_unit *u, unsigned kind) {
+  int sign = kind == a64_divti || kind == a64_modti;
+  int rem = kind == a64_modti || kind == a64_umodti;
+  a64_emit(u, "if(!(r2|r3))abort();");
+  if (sign) {
+    a64_emit(u, "b=%s>>63;"
+                "if(r1>>63){r0=0-r0;r1=~r1+(r0==0);}"
+                "if(r3>>63){r2=0-r2;r3=~r3+(r2==0);}", rem ? "r1" : "(r1^r3)");
+  }
+  a64_emit(u, "p=0;q=0;for(i=0;i<128;i++){"
+              "q=(q<<1)|(p>>63);p=(p<<1)|(r1>>63);"
+              "r1=(r1<<1)|(r0>>63);r0<<=1;"
+              "if(q>r3||(q==r3&&p>=r2)){q=q-r3-(p<r2);p-=r2;r0|=1;}}");
+  if (rem) {
+    a64_emit(u, "r0=p;r1=q;");
+  }
+  if (sign) {
+    a64_emit(u, "if(b){r0=0-r0;r1=~r1+(r0==0);}");
+  }
+}
+
 /* AAPCS64 uses X2 for size_t. Validate full-width ranges before indexing
  * memory, preserving the destination in X0 for all three writing calls. */
 static void a64_import_calls(a64_unit *u) {
   for (unsigned j = 0; j < a64_nimports; j++) {
     unsigned pc = u->imports[j].pc;
     if (!pc) {
+      continue;
+    }
+    if (j >= a64_divti && j <= a64_umodti) {
+      a64_emit(u, "if(a==%u){L%u:", pc, pc);
+      a64_divide_pair(u, j);
+      a64_emit(u, "a=r30;goto dispatch;}");
       continue;
     }
     /* BL/BLR set the continuation before dispatch. Tail calls preserve LR. */
