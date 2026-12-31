@@ -135,7 +135,8 @@ static int a32_multiplier(a32_state *s, char **a, int count, int w, int size) {
   a32_vec src = a32_vreg(a[2]);
   a32_line *line = s->lines + s->index;
   if (count == 3) {
-    return !line->close && src.size == size && a32_vread(s, src, "B", w);
+    return !line->close && !line->write && src.size == size &&
+           a32_vread(s, src, "B", w);
   }
   unsigned lane;
   if (count != 4 || line->close != 4 || line->write || src.size != 64 ||
@@ -178,8 +179,9 @@ static int a32_doubling(a32_state *s, const char *op, char **a, int count, int w
 static int a32_shift_long(a32_state *s, char **a, int count, char kind, int w) {
   a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
   unsigned shift;
-  if (count != 3 || d.size != 128 || src.size != 64 || w > 32 || *a[2] != '#' ||
-      !a32_number(a[2], &shift) || !shift || shift > (unsigned)w ||
+  if (count != 3 || d.size != 128 || src.size != 64 || w > 32 ||
+      s->lines[s->index].close || s->lines[s->index].write ||
+      !a32_neon_shift_amount(a[2], w, &shift) ||
       !(kind == 's' || kind == 'u' || (kind == 'i' && shift == (unsigned)w)) ||
       !a32_vread(s, src, "A", w)) {
     return 0;

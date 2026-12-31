@@ -564,10 +564,12 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
   char *alias[3];
-  if (fp && count == 2 && (!a32_in("vclt vcle", op) || *a[1] == '#') &&
+  int fp_alias =
+      fp && (!a32_in("vclt vcle", op) || *a[1] == '#') &&
       a32_in("vadd vsub vmul vdiv vabd vmax vmin vceq vcgt vcge vclt vcle vacgt vacge "
              "vaclt vacle vrecps vrsqrts",
-             op)) {
+             op);
+  if (count == 2 && (fp_alias || a32_in("vaddw vsubw vqdmulh vqrdmulh", op))) {
     alias[0] = alias[1] = a[0];
     alias[2] = a[1];
     a = alias;
