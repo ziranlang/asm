@@ -49,7 +49,7 @@ def check(*args, **kwargs):
     return result.stdout
 
 
-def main():
+def compare(gas, nasm, faults):
     with tempfile.TemporaryDirectory(prefix='asm-memory-') as folder:
         tmp = Path(folder)
         lower, ref, host = tmp / 'lower', tmp / 'ref', tmp / 'host'
@@ -60,11 +60,11 @@ def main():
                         'mov $getchar,%eax', 'ret\n.data\n.quad main\n.text'):
             bad = run(lower, input=f'main:\n{invalid}\nret\n'.encode())
             assert bad.returncode == 1 and not bad.stdout, (invalid, bad)
-        for name, body in {**GAS, **NASM, **FAULTS}.items():
-            intel = name in NASM
+        for name, body in {**gas, **nasm, **faults}.items():
+            intel = name in nasm
             prefix = 'bits 64\nsection .text\nglobal main' if intel else '.text\n.globl main'
             source = (prefix + '\nmain:\n' + body.replace('; ', '\n') + '\n').encode()
-            if name not in FAULTS:
+            if name not in faults:
                 obj = tmp / 'reference.o'
                 if intel:
                     asm = tmp / 'reference.asm'
@@ -88,7 +88,7 @@ def main():
             assembly.unlink()
             check(READER, direct)
             sdk = run(RUNNER, direct)
-            if name in FAULTS:
+            if name in faults:
                 for actual in (native, zx, sdk):
                     assert actual.returncode == -signal.SIGABRT, (name, actual)
             else:
@@ -99,4 +99,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    compare(GAS, NASM, FAULTS)

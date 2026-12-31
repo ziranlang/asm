@@ -14,6 +14,28 @@ static int vector_clear_upper(Assembler *a, Operand d, int vex) {
          lower_emit(a, "for(i=%d;i<8;++i)z[%d+i]=0;\n", d.width / 64, vector_base(d));
 }
 
+/* Compute the guest address once. The first word checks the entire vector,
+ * including section permissions. Later words use the same checked range. */
+static int vector_memory(Assembler *a, Operand mem, int bits, int aligned,
+                         const char *file, int base, int store) {
+  if (mem.kind != MEM ||
+      (bits != 32 && bits != 64 && bits != 128 && bits != 256 && bits != 512)) {
+    return as_fail(a, "unsupported ZX vector memory operand");
+  }
+  a->portable->stack = 1;
+  if (!lower_memory_address(a, mem) ||
+      (aligned && !lower_emit(a, "if(ma&%d)abort();", bits / 8 - 1)) ||
+      !lower_emit(a, "for(i=0;i<%d;++i)", (bits + 63) / 64)) {
+    return 0;
+  }
+  if (store) {
+    return lower_emit(a, "mem_access(stack,ma+8*i,%d-8*i,1,%s[%d+i]);\n", bits / 8,
+                      file, base);
+  }
+  return lower_emit(a, "%s[%d+i]=mem_access(stack,ma+8*i,%d-8*i,0,0);\n", file, base,
+                    bits / 8);
+}
+
 static int vector_move(Assembler *a, Operand d, Operand s, int vex, int aligned) {
   Operand reg = d.kind == MEM ? s : d;
   int words = reg.width / 64;
@@ -23,21 +45,10 @@ static int vector_move(Assembler *a, Operand d, Operand s, int vex, int aligned)
            vector_clear_upper(a, d, vex);
   }
   Operand mem = d.kind == MEM ? d : s;
-  if (mem.kind != MEM || mem.symbol || mem.index >= 0 || mem.base != 4 ||
-      mem.address == 32 || (mem.value & 7)) {
-    return as_fail(a, "ZX vector moves require a register or aligned stack slot");
-  }
-  a->portable->stack = 1;
-  if (!lower_emit(a, "x=r4+%lluULL;if((x&%d)||x>%d)abort();for(i=0;i<%d;++i)",
-                  (unsigned long long)mem.value, aligned ? words * 8 - 1 : 7,
-                  32768 - words * 8, words)) {
-    return 0;
-  }
-  if (d.kind == MEM) {
-    return lower_emit(a, "stack[(x>>3)+i]=z[%d+i];\n", vector_base(s));
-  }
-  return lower_emit(a, "z[%d+i]=stack[(x>>3)+i];\n", vector_base(d)) &&
-         vector_clear_upper(a, d, vex);
+  return vector_register(reg) &&
+         vector_memory(a, mem, reg.width, aligned, "z", vector_base(reg),
+                       d.kind == MEM) &&
+         (d.kind == MEM || vector_clear_upper(a, d, vex));
 }
 
 static int vector_bits(char c) {
@@ -129,6 +140,22 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   if (n == 2 && !strncmp(op, "cvt", 3)) {
     return vector_convert(a, op, d, s, vex);
   }
+  if (n == 2 && (d.kind == MEM || s.kind == MEM) &&
+      (!strcmp(op, "movss") || !strcmp(op, "movsd") || !strcmp(op, "movd") ||
+       !strcmp(op, "movq"))) {
+    int bits = !strcmp(op, "movss") || !strcmp(op, "movd") ? 32 : 64;
+    int store = d.kind == MEM;
+    Operand reg = store ? s : d;
+    if (!vector_register(reg) ||
+        !vector_memory(a, store ? d : s, bits, 0, "z", vector_base(reg), store)) {
+      return 0;
+    }
+    /* Narrow loads zero the rest of the XMM register. Legacy encodings
+     * preserve the upper YMM/ZMM words, VEX encodings clear them. */
+    return store || reg.kind == MM ||
+           (lower_emit(a, "z[%d]=0;\n", vector_base(d) + 1) &&
+            vector_clear_upper(a, d, vex));
+  }
   if (n == 2 &&
       (!strcmp(op, "movaps") || !strcmp(op, "movapd") || !strcmp(op, "movdqa") ||
        !strcmp(op, "movdqa32") || !strcmp(op, "movdqa64") || !strcmp(op, "movntdq") ||
@@ -164,15 +191,22 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   if (!expr) {
     return vector_lanes(a, op, v, n, vex);
   }
+  int memory = right.kind == MEM;
   if (n != 2 + vex || !vector_register(d) || left.kind != d.kind ||
-      right.kind != d.kind || left.width != d.width || right.width != d.width) {
+      left.width != d.width ||
+      (!memory && (right.kind != d.kind || right.width != d.width))) {
     return as_fail(a, "unsupported ZX vector operation");
   }
-  return lower_emit(
-             a,
-             "m=~0ULL>>%d;h=1ULL<<%d;for(i=0;i<%d;++i){u=z[%d+i];v=z[%d+i];t=0;for(j=0;"
-             "j<64;j+=%d){x=(u>>j)&m;y=(v>>j)&m;t|=((%s)&m)<<j;}z[%d+i]=t;}\n",
-             64 - w, w - 1, d.width / 64, vector_base(left), vector_base(right), w,
-             expr, vector_base(d)) &&
+  /* Snapshot a memory source before modifying any destination word. Legacy
+   * packed SSE operations require alignment, unlike their VEX forms. */
+  if (memory && !vector_memory(a, right, d.width, !vex && d.kind == XMM, "B", 0, 0)) {
+    return 0;
+  }
+  return lower_emit(a,
+                    "m=~0ULL>>%d;h=1ULL<<%d;for(i=0;i<%d;++i){u=z[%d+i];v=%s[%d+i];t=0;"
+                    "for(j=0;"
+                    "j<64;j+=%d){x=(u>>j)&m;y=(v>>j)&m;t|=((%s)&m)<<j;}z[%d+i]=t;}\n",
+                    64 - w, w - 1, d.width / 64, vector_base(left), memory ? "B" : "z",
+                    memory ? 0 : vector_base(right), w, expr, vector_base(d)) &&
          vector_clear_upper(a, d, vex);
 }

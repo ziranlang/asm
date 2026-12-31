@@ -99,9 +99,6 @@ static int lower_memory_prelude(Assembler *a) {
   if (!a->portable->memory) {
     return 1;
   }
-  if (!lower_emit(a, "static unsigned long long ma;\n")) {
-    return 0;
-  }
   for (size_t i = 0; i < a->nsym; ++i) {
     ziran_elf_symbol s = a->symbols[i];
     if (s.section <= a->count && base[s.section] &&
@@ -139,16 +136,16 @@ static int lower_memory_prelude(Assembler *a) {
       return 0;
     }
   }
-  /* Check the entire span before touching even the first byte. Neither
-   * unaligned accesses nor the host's byte order affect the word array. */
-  if (!lower_emit(a,
-                  "#include <stdlib.h>\n"
-                  "static unsigned long long mem_access(unsigned long long *st,"
-                  "unsigned long long p,unsigned n,int store,unsigned long long val){\n"
-                  "unsigned i,k,b;unsigned long long out=0;"
-                  "if(p<=32768-n){for(i=0;i<n;++i){k=(unsigned)(p+i)>>3;b=((p+i)&7)*8;"
-                  "if(store)st[k]=(st[k]&~(255ULL<<b))|(((val>>(8*i))&255ULL)<<b);"
-                  "else out|=((st[k]>>b)&255ULL)<<(8*i);}return out;}\n")) {
+  /* Transfer at most one word, checking the entire remaining span first.
+   * In particular a vector store cannot partially write before trapping. */
+  if (!lower_emit(
+          a, "#include <stdlib.h>\n"
+             "static unsigned long long mem_access(unsigned long long *st,"
+             "unsigned long long p,unsigned span,int store,unsigned long long val){\n"
+             "unsigned i,k,b,n=span>8?8:span;unsigned long long out=0;"
+             "if(p<=32768-span){for(i=0;i<n;++i){k=(unsigned)(p+i)>>3;b=((p+i)&7)*8;"
+             "if(store)st[k]=(st[k]&~(255ULL<<b))|(((val>>(8*i))&255ULL)<<b);"
+             "else out|=((st[k]>>b)&255ULL)<<(8*i);}return out;}\n")) {
     return 0;
   }
   for (unsigned i = 1; i <= a->count; ++i) {
@@ -157,7 +154,7 @@ static int lower_memory_prelude(Assembler *a) {
       continue;
     }
     if (!lower_emit(a,
-                    "if(p>=%uULL&&p<=%uULL-n){k=(unsigned)p-%u;"
+                    "if(p>=%uULL&&p<=%uULL-span){k=(unsigned)p-%u;"
                     "if(store){",
                     (unsigned)base[i], (unsigned)(base[i] + s->size),
                     (unsigned)base[i]) ||
