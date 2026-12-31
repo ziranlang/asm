@@ -623,7 +623,10 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     a64_emit(u, "goto dispatch;");
     return 1;
   }
-  const char *branch_cc = *op == 'b' ? a64_cc(op + (op[1] == '.' ? 2 : 1)) : NULL;
+  /* BC.cond adds a consistency hint without changing the NZCV predicate. */
+  const char *branch_cc = !strncmp(op, "bc.", 3) ? a64_cc(op + 3)
+                          : *op == 'b' ? a64_cc(op + (op[1] == '.' ? 2 : 1))
+                                       : NULL;
   if (a64_is(op, "b bl cbz cbnz tbz tbnz") || branch_cc) {
     if (!n) {
       return 0;

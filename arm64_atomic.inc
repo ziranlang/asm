@@ -32,7 +32,10 @@ static int a64_barrier(a64_unit *u, const char *op, char **v, int n) {
     return 0;
   }
   if (a64_immediate(u, v[0], &imm)) {
-    /* Exclude reserved encodings and the speculation barriers SSBB/PSSBB. */
+    /* DSB #0 and #4 encode SSBB and PSSBB respectively. */
+    if (!strcmp(op, "dsb") && (imm == 0 || imm == 4)) {
+      return 1;
+    }
     return isb ? imm == 15 : imm <= 15 && (imm & 3) != 0;
   }
   for (char *p = v[0]; *p; p++) {
@@ -98,6 +101,11 @@ static void a64_atomic_result(a64_unit *u, int first, int second) {
 #include "arm64_lse.inc"
 
 static int a64_atomic(a64_unit *u, const char *op, char **v, int n) {
+  /* The private guest has no speculative execution or branch history.
+   * These barriers preserve the local monitor and all architectural state. */
+  if (a64_is(op, "sb ssbb pssbb csdb clrbhb")) {
+    return !n;
+  }
   if (a64_is(op, "dmb dsb isb clrex")) {
     return a64_barrier(u, op, v, n);
   }
