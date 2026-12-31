@@ -498,7 +498,9 @@ static int a64_reloc_value(a64_unit *u, char *name, int kind, uint64_t *address)
   }
   a64_label *l = a64_lookup(u, name);
   a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
-  if (!l && !weak && !tls && !suffix) {
+  /* An ABS64 table can bias an imported callback address and undo the
+   * bias before BLR. Instruction relocations still require the entry. */
+  if (!l && !weak && !tls && (!suffix || kind == a64_abs64)) {
     l = a64_import_symbol(u, name);
   }
   if ((!l && (!weak || tls)) || (l && (l->data == 2 || tls != (l->data >= a64_tdata)))) {
@@ -1947,6 +1949,22 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     unsigned number = 0;
     return (!n || a64_subnumber(u, op, n == 1 ? v[0] : NULL, &number)) &&
            a64_select_section(u, op, NULL, number);
+  }
+  /* Protected visibility prevents interposition outside the linked image.
+   * It does not export a local label or change strong/weak resolution.
+   * Unused declarations need no definition; check references at use. */
+  if (!strcmp(op, ".protected")) {
+    for (int i = 0; i < n; i++) {
+      if (isdigit((unsigned char)v[i][0])) {
+        return 0;
+      }
+      for (const char *p = v[i]; *p; p++) {
+        if (!isalnum((unsigned char)*p) && !strchr("_.$", *p)) {
+          return 0;
+        }
+      }
+    }
+    return n != 0;
   }
   if (a64_is(op, ".global .globl .weak .local")) {
     unsigned kind = !strcmp(op, ".weak") ? a64_weak

@@ -80,7 +80,7 @@ def check(tmp, lower):
                       'stxr w0,wzr,[sp]; add sp,sp,#16; cmp x0,#0; fmov d0,x0')
     main, _ = fx['observations'](probes, '\n.text\n', '')
     units['verify'](tmp, lower, [main, code], probes, reference=[compile_unit(REFERENCE)])
-    for body in ('bl memmove8', 'bl memset,x2', 'cbz x0,memcpy', '.data\n.quad memchr+4'):
+    for body in ('bl memmove8', 'bl memset,x2', 'cbz x0,memcpy', '.data\n.word memchr+4'):
         units['reloc']['reject'](lower, body)
     saved = runpy.run_path(str(Path(__file__).with_name('arm64-atomic.py')))['saved']
     for body in ('mov x0,#4095; mov x2,#1; b memset',
