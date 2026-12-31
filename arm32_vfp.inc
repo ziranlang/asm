@@ -73,3 +73,41 @@ static int a32_vfp(a32_state *s, const char *op, char **a, int count, int w) {
   A32_OUT("fpscr|=a64_fpsr;");
   return a32_vwrite(s, d, w);
 }
+
+/* The immediate VFP form encodes just one S or D register. Its low 16 or
+ * 32 bits hold the fixed-point value. Floating results use nearest-even and
+ * integer results truncate, independently of the FPSCR rounding mode. */
+static int a32_fixed(a32_state *s, a32_vec d, a32_vec src, const char *to,
+                     const char *from, unsigned scale) {
+  int floating = *to == 'f';
+  const char *fp = floating ? to : from, *fixed = floating ? from : to;
+  int w = !strcmp(fp, "f64") ? 64 : 32;
+  unsigned bits = fixed[1] == '1' ? 16 : 32;
+  if (!a32_in("f32 f64", fp) || !a32_in("s16 u16 s32 u32", fixed) || scale > bits ||
+      (bits == 32 && !scale) || d.size != w || src.size != w || d.base != src.base ||
+      d.half != src.half || !a32_vread(s, d, "A", w)) {
+    return 0;
+  }
+  long long span = 1LL << bits, bias = *fixed == 's' ? span / 2 : 0;
+  if (floating) {
+    A32_OUT("vp=(double)((long long)((A[0]&%lldULL)^%lldULL)-%lldLL)/%llu.0;", span - 1,
+            bias, bias, 1ULL << scale);
+    if (w == 32) {
+      A32_OUT("vi=0;");
+      if (!a32_pack_single(s, 0)) {
+        return 0;
+      }
+    } else {
+      A32_OUT("R[0]=real_bits(vp,64);");
+    }
+  } else {
+    A32_OUT("a64_fpcr=(unsigned)fpscr;a64_fpsr=0;"
+            "vp=real_value(a64_input(A[0],%d),%d)*%llu.0;fpscr|=a64_fpsr;"
+            "vq=trunc(vp);if(vp!=vp){fpscr|=1;R[0]=0;}"
+            "else if(vq<%lld.0){fpscr|=1;R[0]=%lldLL;}"
+            "else if(vq>%lld.0){fpscr|=1;R[0]=%lldLL;}"
+            "else{if(vq!=vp)fpscr|=16;R[0]=(long long)vq;}",
+            w, w, 1ULL << scale, -bias, -bias, span - bias - 1, span - bias - 1);
+  }
+  return a32_vwrite(s, d, w);
+}

@@ -246,20 +246,22 @@ static int a32_pack_single(a32_state *s, int scalar) {
 #include "arm32_vfp.inc"
 
 static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rounded,
-                       unsigned scale) {
+                       unsigned scale, int immediate) {
   char *from = strchr(type, '.');
   if (!from) {
     return 0;
   }
   *from++ = 0;
+  if (immediate && (d.size == 32 || !strcmp(type, "f64") || !strcmp(from, "f64"))) {
+    return a32_fixed(s, d, src, type, from, scale);
+  }
   const char *types = "f32 f64 s32 u32";
   if (!a32_in(types, type) || !a32_in(types, from) ||
       (!(*type == 'f' || *from == 'f')) || !strcmp(type, from)) {
     return 0;
   }
   int w = type[1] == '6' ? 64 : 32, sw = from[1] == '6' ? 64 : 32;
-  if (scale && (w != 32 || sw != 32 ||
-                (d.size == 32 && (d.base != src.base || d.half != src.half)))) {
+  if (immediate && (!scale || w != 32 || sw != 32)) {
     return 0;
   }
   if ((rounded && (*type == 'f' || d.size != 32)) || !d.size || !src.size ||
@@ -428,11 +430,11 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
   if (a32_in("vcvt vcvtr", op)) {
     unsigned scale = 0;
-    if (count == 3 && (op[4] || a[2][0] != '#' || !a32_number(a[2], &scale) || !scale ||
-                       scale > 32)) {
+    if (count == 3 &&
+        (op[4] || a[2][0] != '#' || !a32_number(a[2], &scale) || scale > 32)) {
       return 0;
     }
-    return a32_convert(s, d, b, type, op[4] != 0, scale);
+    return a32_convert(s, d, b, type, op[4] != 0, scale, count == 3);
   }
   if (!strcmp(op, "vmull") && !strcmp(type, "p8")) {
     if (count != 3 || d.size != 128 || b.size != 64 || !a32_vread(s, b, "A", 8) ||
