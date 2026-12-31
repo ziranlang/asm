@@ -174,13 +174,15 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
   };
 
   int fp = *op == 'f';
-  if (!a64_same(d, x) || (n >= 3 && !a64_same(d, y)) ||
+  /* Indexed half operations reserve one register bit for the lane number. */
+  int indexed = n == 3 && y.lane >= 0 && y.bits == d.bits &&
+                a64_is(op, "fmul fmla fmls") && (d.bits != 16 || y.base < 32);
+  if (!a64_same(d, x) || (n >= 3 && !indexed && !a64_same(d, y)) ||
       (n == 4 && !a64_same(d, third))) {
     return 0;
   }
-  if (fp && (d.bits < 16 || (d.bits == 16 && d.count != 1) ||
-             ((n == 4 || !strcmp(op, "fnmul")) && d.count != 1) ||
-             (d.count == 1 && a64_is(op, "fmla fmls")))) {
+  if (fp && (d.bits < 16 || ((n == 4 || !strcmp(op, "fnmul")) && d.count != 1) ||
+             (d.count == 1 && !indexed && a64_is(op, "fmla fmls")))) {
     return 0;
   }
   int doubling = a64_is(op, "sqdmulh sqrdmulh");
@@ -208,6 +210,9 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
     a64_read_vec(u, n == 4 ? third : d, "D");
     a64_emit(u, "{unsigned w=%d,l=%d;for(i=0;i<l;i++){a=A[i];b=B[i];", d.bits, d.count);
     if (fp) {
+      if (indexed) {
+        a64_emit(u, "b=B[%d];", y.lane);
+      }
       if (!a64_is(op, "fabs fneg")) {
         a64_emit(u, "a=a64_input(a,w);b=a64_input(b,w);");
         if (n == 4 || a64_is(op, "fmla fmls")) {
@@ -254,8 +259,7 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
   a64_vec f = toint ? x : d, j = toint ? d : x;
   const char *gpr = v[toint ? 0 : 1];
   int reg = a64_reg(gpr);
-  if (f.base < 0 || f.bits < 16 || (f.bits == 16 && f.count != 1) || f.lane >= 0 ||
-      reg == 31) {
+  if (f.base < 0 || f.bits < 16 || f.lane >= 0 || reg == 31) {
     return 0;
   }
   if (reg < 0 && !a64_same(f, j)) {
@@ -331,7 +335,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   if (d.base < 0 || a64_is(op, "umov smov")) {
     return 0;
   }
-  if (fp && (d.bits < 16 || (d.bits == 16 && d.count != 1) || d.lane >= 0)) {
+  if (fp && (d.bits < 16 || d.lane >= 0)) {
     return 0;
   }
   if (!strcmp(op, "ins") && d.lane < 0) {
@@ -364,7 +368,8 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     const char *s = v[1] + (*v[1] == '#');
     char *end;
     double val = strtod(s, &end);
-    if (end == s || *end || !isfinite(val)) {
+    if (end == s || *end || !isfinite(val) ||
+        (d.bits == 16 && d.count > 1 && val == 0)) {
       return 0;
     }
     if (d.bits == 16 && val != 0) {
@@ -609,15 +614,20 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
              strstr(name, "add") ? "+" : "-", *name == 'r' ? 1ULL << (d.bits - 1) : 0,
              d.bits);
   } else if (a64_is(name, "fcvtl fcvtn")) {
-    if (n != 2 || scalar || small.bits != 32 || narrow != (name[4] == 'n')) {
+    if (n != 2 || scalar || small.bits < 16 || narrow != (name[4] == 'n')) {
       return 0;
     }
     a64_read_vec(u, x, "A");
     if (narrow && high) {
       a64_read_vec(u, d, "R");
     }
-    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=a64_precision(A[i+%d],%d);", wide.count,
-             narrow ? offset : 0, narrow ? 0 : offset, x.bits);
+    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=", wide.count, narrow ? offset : 0);
+    if (small.bits == 16) {
+      a64_emit(u, "a64_half_precision(A[i+%d],%d,%d);", narrow ? 0 : offset, x.bits,
+               d.bits);
+    } else {
+      a64_emit(u, "a64_precision(A[i+%d],%d);", narrow ? 0 : offset, x.bits);
+    }
   } else if (a64_is(name, "sabdl uabdl sabal uabal")) {
     if (n != 3 || narrow || scalar) {
       return 0;

@@ -45,12 +45,11 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
              "((a&sign)?ax>bx:ax<bx);R[i]=less?%s;}",
              minimum ? "a:b" : "b:a");
   } else {
-    int mul = !strcmp(op, "fmul");
-    a64_emit(u,
-             "else "
-             "R[i]=a64_result(a,b,0,real_bits(real_value(a,%d)%sreal_value(b,%d),%d),%"
-             "d,%d);",
-             bits, mul ? "*" : "+", bits, bits, bits, mul ? 2 : 1);
+    a64_emit(
+        u,
+        "else "
+        "R[i]=a64_result(a,b,0,a64_bits(a64_value(a,%d)+a64_value(b,%d),%d),%d,1);",
+        bits, bits, bits, bits);
   }
   a64_emit(u, "if((a64_fpcr&0x2000000U)&&a64_nan(R[i],%d))R[i]=inf|quiet;}", bits);
 }
@@ -83,16 +82,37 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     return a64_fp_literal(u, d, v[1]);
   }
   int pair = a64_is(op, "faddp fminp fmaxp fminnmp fmaxnmp");
-  int indexed = n == 3 && !strcmp(op, "fmul") && strchr(v[2], '[');
-  if (!pair && !indexed && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
+  int reduce = a64_is(op, "fminv fmaxv fminnmv fmaxnmv");
+  if (!pair && !reduce && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
     return -1;
   }
-  if (d.lane >= 0 || (d.bits != 32 && d.bits != 64 &&
-                      !(d.bits == 16 && d.count == 1 && !pair && !indexed))) {
+  if (d.lane >= 0 || d.bits < 16 || d.bits > 64) {
     return 0;
   }
   a64_vec x = a64_shape(v[1]);
+  if (reduce) {
+    if (n != 2 || d.count != 1 || x.bits != d.bits || x.count < 4 || x.lane >= 0) {
+      return 0;
+    }
+    /* Reduce adjacent pairs in a balanced tree. NaN selection depends on
+     * the order, particularly when a signalling NaN becomes quiet. */
+    a64_read_vec(u, x, "A");
+    a64_emit(u,
+             "{unsigned l;for(l=%d;l>1;l>>=1){for(i=0;i<l/2;i++){a=A[2*i];b=A[2*i+1];",
+             x.count);
+    a64_fp_binary(u, op, d.bits);
+    a64_emit(u, "A[i]=R[i];}}}");
+    return a64_write_vec(u, d);
+  }
   if (pair && d.count == 1) {
+    /* Vn.2H is legal only as a scalar pairwise source. */
+    if (d.bits == 16 && v[1][0] == 'v' && isdigit((unsigned char)v[1][1])) {
+      char *end;
+      long r = strtol(v[1] + 1, &end, 10);
+      if (r <= 31 && !strcmp(end, ".2h")) {
+        x = (a64_vec){2 * r, 16, 2, -1};
+      }
+    }
     if (n != 2 || x.bits != d.bits || x.count != 2) {
       return 0;
     }
@@ -103,7 +123,7 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
       return 0;
     }
     a64_vec y = a64_shape(v[2]);
-    if (indexed ? (y.lane < 0 || y.bits != d.bits) : !a64_same(d, y)) {
+    if (!a64_same(d, y)) {
       return 0;
     }
     a64_read_vec(u, x, "A");
@@ -114,8 +134,6 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
                "if(i<%d){a=A[2*i];b=A[2*i+1];}"
                "else{a=B[2*i-%d];b=B[2*i+1-%d];}",
                d.count / 2, d.count, d.count);
-    } else if (indexed) {
-      a64_emit(u, "a=A[i];b=B[%d];", y.lane);
     } else {
       a64_emit(u, "a=A[i];b=B[i];");
     }

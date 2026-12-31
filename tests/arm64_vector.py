@@ -86,7 +86,7 @@ REJECT = ('sshr s0,s1,#3', 'shl h0,h1,#0', 'sli v0.8b,v1.8b,#8', 'sri d0,d1,#0',
           'ld2 {v0.8b,v1.8b},[sp,#16]', 'st2 {v0.8b,v1.8b},[sp],#8',
           'xtn2 v1.8b,v0.8h', 'sxtl v1.8h,v0.16b', 'saddl2 v0.8h,v1.8b,v2.8b',
           'uqshrn v0.8b,v1.8h,#0', 'shrn v0.8b,v1.8h,#9', 'sqxtn2 b0,h0',
-          'fcvtn v0.4s,v1.2d', 'frinta v0.8h,v1.8h', 'fcvtau x0,v1.2d',
+          'fcvtn v0.4s,v1.2d', 'frinta v0.8h,v1.4h', 'fcvtau x0,v1.2d',
           'add v1.4s,v2.4s,v3.8h', 'umov w0,v1.b[16]', 'fmov d32,#1.0',
           'fadd s1,s2,d3', 'ins v1.s[4],w0', 'shl v1.4s,v2.4s,#32', 'ldr q32,[sp]')
 
