@@ -714,6 +714,13 @@ static int a32_bits(a32_state *s, const char *op, char **a, int count) {
   return 1;
 }
 
+/* Reserve a word-aligned slot per call above code and external pointers.
+ * BL and BLX save the caller's instruction set in LR bit zero, even when
+ * the callee switches modes. BX and loads into PC share this dispatch key. */
+static unsigned a32_link(const a32_state *s, int i) {
+  return 0x30000u + 4u * i + s->lines[i].thumb;
+}
+
 static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (!strcmp(op, "nop")) {
     return count == 0;
@@ -764,7 +771,7 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
       }
       A32_OUT("r15=r%d;", r);
       if (op[1] == 'l') {
-        A32_OUT("r14=%d;", s->index + 2);
+        A32_OUT("r14=%u;", a32_link(s, s->index));
       }
       A32_OUT("goto dispatch;");
       return 1;
@@ -780,13 +787,13 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
         return 0;
       }
       if (op[1] == 'l') {
-        A32_OUT("r14=%d;", s->index + 2);
+        A32_OUT("r14=%u;", a32_link(s, s->index));
       }
       A32_OUT("r15=%u;goto dispatch;", external);
       return 1;
     }
     if (op[1] == 'l') {
-      A32_OUT("r14=%d;", s->index + 2);
+      A32_OUT("r14=%u;", a32_link(s, s->index));
     }
     A32_OUT("goto L%d;", target);
     return 1;
@@ -1106,7 +1113,7 @@ static int a32_generate(a32_state *s) {
       A32_OUT("if(r15==%u)goto L%d;\n", s->lines[i].address, i);
     }
     if (op && a32_in("bl blx", op)) {
-      A32_OUT("if(r15==%d)goto L%d;\n", i + 2, i + 1);
+      A32_OUT("if(r15==%u)goto L%d;\n", a32_link(s, i), i + 1);
     }
   }
   /* AAPCS returns the full int in r0, including EOF. A tail branch keeps LR. */
