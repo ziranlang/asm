@@ -83,6 +83,8 @@ fixed-point conversions and widening fused multiply-add and subtract.
 `tests/arm32_vfp.py` and `tests/arm32_fixed.py` compare ARMv7 and Thumb scalar
 VFP arithmetic and fixed-point conversions against QEMU, including FPSCR
 flags and 16- and 32-bit fixed-point values. Exception traps are unsupported.
+`tests/arm32_soft_convert.py` checks all 18 ARM EABI soft-float conversions
+between integers, single and double precision against armel libgcc in both modes.
 `tests/arm32_gcc_pic.py` and `tests/arm64-pic.py` exercise statically linked
 position-independent GCC and Clang inputs with global offset tables, external
 data and indirect callbacks. `tests/arm64-color.py` compares color conversion

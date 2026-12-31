@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "arm_sections.inc"
+#include "arm32_externals.inc"
 
 typedef struct {
   const char *name;
@@ -39,7 +40,7 @@ typedef struct {
   arm_section_stack stack;
   int *order;
   int count, index, entry, it[4], left;
-  uint64_t externals;
+  unsigned char externals[A32_EXTERNAL_COUNT];
   unsigned tp, tls_align, got_base;
   int exclusive;
   char *out;
@@ -387,64 +388,18 @@ static int a32_in(const char *list, const char *op) {
 
 #include "arm32_tls.inc"
 #include "arm32_sections.inc"
-
-/* Allocate external addresses above all code labels and below saved links.
- * The caller resolves local definitions before consulting this list. */
-enum {
-  A32_PUTCHAR,
-  A32_GETCHAR,
-  A32_IDIV,
-  A32_UIDIV,
-  A32_IDIVMOD,
-  A32_UIDIVMOD,
-  A32_LLSL,
-  A32_LLSR,
-  A32_LASR,
-  A32_LDIVMOD,
-  A32_ULDIVMOD,
-  A32_MEMCPY,
-  A32_MEMMOVE,
-  A32_MEMSET,
-  A32_EABI_COPY,
-  A32_EABI_COPY4,
-  A32_EABI_COPY8,
-  A32_EABI_MOVE,
-  A32_EABI_MOVE4,
-  A32_EABI_MOVE8,
-  A32_EABI_SET,
-  A32_EABI_SET4,
-  A32_EABI_SET8,
-  A32_EABI_CLEAR,
-  A32_EABI_CLEAR4,
-  A32_EABI_CLEAR8,
-  A32_MEMCMP,
-  A32_BCMP,
-  A32_MEMCHR,
-  A32_READ_TP,
-  A32_TLS_GET_ADDR,
-  A32_COPY_CHK,
-  A32_MOVE_CHK,
-  A32_SET_CHK
-};
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+#include "arm32_soft.inc"
+#endif
 
 static unsigned a32_external(a32_state *s, const char *name) {
   name = a32_reference(s, name);
   if (a32_binding_kind(s, name, s->lines[s->index].file) == A32_LOCAL) {
     return 0;
   }
-  static const char *const names[] = {
-      "putchar",         "getchar",          "__aeabi_idiv",     "__aeabi_uidiv",
-      "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_llsl",     "__aeabi_llsr",
-      "__aeabi_lasr",    "__aeabi_ldivmod",  "__aeabi_uldivmod", "memcpy",
-      "memmove",         "memset",           "__aeabi_memcpy",   "__aeabi_memcpy4",
-      "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
-      "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
-      "__aeabi_memclr4", "__aeabi_memclr8",  "memcmp",           "bcmp",
-      "memchr",          "__aeabi_read_tp",  "__tls_get_addr",   "__memcpy_chk",
-      "__memmove_chk",   "__memset_chk"};
-  for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
-    if (!strcmp(name, names[i])) {
-      s->externals |= UINT64_C(1) << i;
+  for (unsigned i = 0; i < A32_EXTERNAL_COUNT; i++) {
+    if (!strcmp(name, a32_external_names[i])) {
+      s->externals[i] = 1;
       return 131072 + 4 * i;
     }
   }
@@ -1691,15 +1646,15 @@ static int a32_memory_calls(a32_state *s) {
   /* Fortified libc calls add the destination size in r3. Check it before
    * any guest access, then share the ordinary helper's copy and return. */
   for (int i = A32_COPY_CHK; i <= A32_SET_CHK; i++) {
-    if (s->externals & (UINT64_C(1) << i)) {
+    if (s->externals[i]) {
       int plain = A32_MEMCPY + (i - A32_COPY_CHK);
-      s->externals |= UINT64_C(1) << plain;
+      s->externals[plain] = 1;
       A32_OUT("if(r15==%d){if(r2>r3)abort();r15=%d;}\n", 131072 + 4 * i,
               131072 + 4 * plain);
     }
   }
   for (int i = A32_MEMCPY; i <= A32_EABI_CLEAR8; i++) {
-    if (!(s->externals & (1u << i))) {
+    if (!s->externals[i]) {
       continue;
     }
     int fill = i == A32_MEMSET || i >= A32_EABI_SET;
@@ -1728,7 +1683,7 @@ static int a32_memory_calls(a32_state *s) {
   /* Inspect unsigned bytes up to the first match or difference. Check each
    * access so an early match never requires a readable suffix. */
   for (int i = A32_MEMCMP; i <= A32_MEMCHR; i++) {
-    if (!(s->externals & (1u << i))) {
+    if (!s->externals[i]) {
       continue;
     }
     A32_OUT("if(r15==%d){k=0;t=0;while(k<r2){if(r0+k>=65536)abort();x=mem[r0+k];",
@@ -2028,16 +1983,16 @@ static int a32_generate(a32_state *s) {
     }
   }
   /* AAPCS returns the full int in r0, including EOF. A tail branch keeps LR. */
-  if (s->externals & (1u << A32_PUTCHAR)) {
+  if (s->externals[A32_PUTCHAR]) {
     A32_OUT("if(r15==131072){r0=(unsigned)putchar((int)r0);r15=r14;goto dispatch;}\n");
   }
-  if (s->externals & (1u << A32_GETCHAR)) {
+  if (s->externals[A32_GETCHAR]) {
     A32_OUT("if(r15==131076){r0=(unsigned)getchar();r15=r14;goto dispatch;}\n");
   }
   /* ARM EABI divmod returns quotient in r0 and remainder in r1. A zero
    * denominator requires a platform __aeabi_idiv0 policy we do not model. */
   for (int i = A32_IDIV; i <= A32_UIDIVMOD; i++) {
-    if (!(s->externals & (1u << i))) {
+    if (!s->externals[i]) {
       continue;
     }
     A32_OUT("if(r15==%d){if(!r1)abort();x=r0;y=r1;", 131072 + 4 * i);
@@ -2052,7 +2007,7 @@ static int a32_generate(a32_state *s) {
   /* Shift counts in the EABI contract are 0..63. Use unsigned operations
    * for sign fill, including at zero where a complementary shift is unsafe. */
   for (int i = A32_LLSL; i <= A32_LASR; i++) {
-    if (!(s->externals & (1u << i))) {
+    if (!s->externals[i]) {
       continue;
     }
     A32_OUT("if(r15==%d){if(r2>=64)abort();x=r0|(r1<<32);", 131072 + 4 * i);
@@ -2066,7 +2021,7 @@ static int a32_generate(a32_state *s) {
   /* Long divmod consumes two register pairs and returns both pairs. Use
    * unsigned magnitudes so negating the most negative operand is defined. */
   for (int i = A32_LDIVMOD; i <= A32_ULDIVMOD; i++) {
-    if (!(s->externals & (1u << i))) {
+    if (!s->externals[i]) {
       continue;
     }
     A32_OUT("if(r15==%d){x=r0|(r1<<32);y=r2|(r3<<32);if(!y)abort();", 131072 + 4 * i);
@@ -2080,11 +2035,11 @@ static int a32_generate(a32_state *s) {
     A32_OUT("r0=t&4294967295u;r1=t>>32;r2=x&4294967295u;r3=x>>32;"
             "r15=r14;goto dispatch;}\n");
   }
-  if (s->externals & (1u << A32_READ_TP)) {
+  if (s->externals[A32_READ_TP]) {
     A32_OUT("if(r15==%d){r0=%u;r15=r14;goto dispatch;}\n", 131072 + 4 * A32_READ_TP,
             s->tp);
   }
-  if (s->externals & (1u << A32_TLS_GET_ADDR)) {
+  if (s->externals[A32_TLS_GET_ADDR]) {
     unsigned base = s->tp + s->tls_align;
     if (!s->tls_align || tls_end <= base) {
       return 0;
@@ -2099,6 +2054,11 @@ static int a32_generate(a32_state *s) {
     }
     A32_OUT("if(r0>=%u)abort();r0+=%u;r15=r14;goto dispatch;}\n", tls_end - base, base);
   }
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  if (!a32_soft_calls(s)) {
+    return 0;
+  }
+#endif
   if (!a32_memory_calls(s)) {
     return 0;
   }
