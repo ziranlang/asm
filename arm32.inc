@@ -27,7 +27,7 @@ typedef struct {
 } a32_line;
 
 typedef struct {
-  const char *name;
+  const char *name, *weak_target;
   int file, kind;
 } a32_binding;
 
@@ -418,6 +418,7 @@ enum {
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
+  name = a32_reference(s, name);
   if (a32_binding_kind(s, name, s->lines[s->index].file) == A32_LOCAL) {
     return 0;
   }
@@ -1477,6 +1478,38 @@ static int a32_weak_word(a32_state *s, const char *expr, unsigned *value) {
          a32_lookup(s, symbol) < 0 && !a32_external(s, symbol);
 }
 
+/* Clang's relative vtables encode each method (or adjustment thunk)
+ * relative to the address point of its subtable. The pointer can be shared
+ * by several slots. Preserve the function's Thumb bit for the following BLX.
+ * Guest code IDs are above data, so these offsets always fit signed PREL31. */
+static int a32_vtable_entry(a32_state *s, const char *expr, unsigned *value) {
+  char method[256], table[256];
+  int end = 0;
+  unsigned offset;
+  if (sscanf(expr, "(%255[^(](prel31)-%255[^)])-%n", method, table, &end) != 2 ||
+      !end || !isdigit((unsigned char)expr[end]) || !a32_number(expr + end, &offset) ||
+      (offset & 3) || offset > 32768) {
+    return 0;
+  }
+  int target = a32_lookup(s, method), base = a32_lookup(s, table);
+  a32_line *entry = s->lines + s->index;
+  if (target < 0 || base < 0 || entry->count != 1 || entry->tls ||
+      s->lines[base].section != entry->section || s->lines[base].tls ||
+      s->lines[base].address > 32768 ||
+      s->lines[base].address + offset > entry->address) {
+    return 0;
+  }
+  if (s->lines[target].redirect) {
+    target = s->lines[target].redirect - 1;
+  }
+  a32_line *fn = s->lines + target;
+  if (fn->address != 65536u + 4u * target + fn->thumb) {
+    return 0;
+  }
+  *value = fn->address - (s->lines[base].address + offset);
+  return 1;
+}
+
 /* PIC switch tables use a data base. GNU computed gotos also subtract
  * two block labels and can load the displacement with LDRSB or LDRSH.
  * Reject narrow differences that would truncate a guest dispatch key. */
@@ -1746,7 +1779,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     } else if (a32_in(".equ .set .equiv .thumb_set", op)) {
       /* GCC groups private objects around .set .LANCHORn, . + N. The
        * location counter belongs to this unit's current data section. */
-      if (!sec->code && !strcmp(op, ".set") && l->count == 4 &&
+      if (!sec->code && !sec->tls && !strcmp(op, ".set") && l->count == 4 &&
           !strcmp(l->arg[1], ".") && !strcmp(l->arg[2], "+")) {
         unsigned offset;
         if (!isdigit((unsigned char)*l->arg[3]) || !a32_number(l->arg[3], &offset) ||
@@ -1805,7 +1838,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
                    ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
                    ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
                    ".fnstart .fnend .cantunwind .save .vsave .pad .hidden .weak .setfp "
-                   ".addrsig .addrsig_sym .local .extern .unreq .object_arch",
+                   ".addrsig .addrsig_sym .local .extern .unreq .object_arch .weakref",
                    op) &&
                strncmp(op, ".cfi_", 5)) {
       return 0;
@@ -1921,6 +1954,7 @@ static int a32_generate(a32_state *s) {
           !a32_relative_entry(s, l->arg[j], width, &value) &&
           !a32_arm_table_entry(s, l->arg[j], width, &value) &&
           (width != 4 || (!a32_weak_word(s, l->arg[j], &value) &&
+                          !a32_vtable_entry(s, l->arg[j], &value) &&
                           !a32_tls_offset(s, l->arg[j], &value) &&
                           !a32_got_offset(s, l->arg[j], &next, &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {

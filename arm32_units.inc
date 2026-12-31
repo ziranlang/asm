@@ -2,17 +2,31 @@
  * object. Numbered .file directives describe source locations within it. */
 enum { A32_PRIVATE, A32_LOCAL, A32_WEAK, A32_COMMON, A32_GLOBAL };
 
-static int a32_binding_kind(const a32_state *s, const char *name, int file) {
+static const a32_binding *a32_find_binding(const a32_state *s, const char *name,
+                                           int file) {
   for (int i = 0; i < s->nbindings; i++) {
     const a32_binding *b = s->bindings + i;
     if (b->file == file && !strcmp(b->name, name)) {
-      return b->kind;
+      return b;
     }
   }
-  return A32_PRIVATE;
+  return NULL;
+}
+
+static int a32_binding_kind(const a32_state *s, const char *name, int file) {
+  const a32_binding *b = a32_find_binding(s, name, file);
+  return b ? b->kind : A32_PRIVATE;
+}
+
+/* A .weakref gives only the alias a weak reference. The target can still
+ * be referenced strongly, and other units cannot see this alias. */
+static const char *a32_reference(const a32_state *s, const char *name) {
+  const a32_binding *b = a32_find_binding(s, name, s->lines[s->index].file);
+  return b && b->weak_target ? b->weak_target : name;
 }
 
 static int a32_lookup(a32_state *s, const char *p) {
+  p = a32_reference(s, p);
   char *end;
   long num = strtol(p, &end, 10);
   int dir = isdigit((unsigned char)*p) && (*end == 'b' || *end == 'f') && !end[1]
@@ -53,7 +67,7 @@ static int a32_declare(a32_state *s, const char *name, int file, int kind) {
   for (int i = 0; i < s->nbindings; i++) {
     a32_binding *b = s->bindings + i;
     if (b->file == file && !strcmp(b->name, name)) {
-      if ((kind == A32_LOCAL) != (b->kind == A32_LOCAL)) {
+      if (b->weak_target || (kind == A32_LOCAL) != (b->kind == A32_LOCAL)) {
         return 0;
       }
       if (kind == A32_WEAK) {
@@ -71,7 +85,7 @@ static int a32_declare(a32_state *s, const char *name, int file, int kind) {
     s->bindings = bindings;
     s->binding_cap = cap;
   }
-  s->bindings[s->nbindings++] = (a32_binding){name, file, kind};
+  s->bindings[s->nbindings++] = (a32_binding){name, NULL, file, kind};
   return 1;
 }
 
@@ -110,6 +124,26 @@ static int a32_bind_units(a32_state *s) {
       }
       l->label = l->arg[0];
     }
+    if (!strcmp(op, ".weakref")) {
+      if (l->count != 2 || l->label || a32_find_binding(s, l->arg[0], file)) {
+        return 0;
+      }
+      for (int j = 0; j < 2; j++) {
+        const char *name = l->arg[j];
+        if (!*name || isdigit((unsigned char)*name)) {
+          return 0;
+        }
+        for (; *name; name++) {
+          if (!isalnum((unsigned char)*name) && !strchr("_.$", *name)) {
+            return 0;
+          }
+        }
+      }
+      if (!a32_declare(s, l->arg[0], file, A32_WEAK)) {
+        return 0;
+      }
+      s->bindings[s->nbindings - 1].weak_target = l->arg[1];
+    }
     if (a32_in(".global .globl .weak .local", op)) {
       int kind = !strcmp(op, ".weak")    ? A32_WEAK
                  : !strcmp(op, ".local") ? A32_LOCAL
@@ -124,12 +158,30 @@ static int a32_bind_units(a32_state *s) {
       }
     }
   }
+  /* Collapse forward alias chains before any relocation lookup. */
+  for (int i = 0; i < s->nbindings; i++) {
+    a32_binding *b = s->bindings + i;
+    for (int depth = 0; b->weak_target; depth++) {
+      const a32_binding *to = a32_find_binding(s, b->weak_target, b->file);
+      if (!to || !to->weak_target) {
+        break;
+      }
+      if (to == b || depth >= 32) {
+        return 0;
+      }
+      b->weak_target = to->weak_target;
+    }
+  }
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
     if (!l->label || !l->label[strspn(l->label, "0123456789")]) {
       continue;
     }
-    l->binding = a32_binding_kind(s, l->label, l->file);
+    const a32_binding *binding = a32_find_binding(s, l->label, l->file);
+    if (binding && binding->weak_target) {
+      return 0;
+    }
+    l->binding = binding ? binding->kind : A32_PRIVATE;
     if (l->op && a32_in(".comm .lcomm", l->op)) {
       int local = !strcmp(l->op, ".lcomm");
       if (l->binding == A32_WEAK || (local && l->binding == A32_GLOBAL) ||
