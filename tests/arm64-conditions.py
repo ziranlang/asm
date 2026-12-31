@@ -178,7 +178,7 @@ def extensions(bits):
     return program
 
 
-def condition_matrix():
+def condition_matrix(branch):
     # Low bits record CSEL, upper bits record B.cond on the same live flags.
     conditions = 'eq ne cs cc hs lo mi pl vs vc hi ls ge lt gt le al nv'.split()
     program = Program()
@@ -186,7 +186,7 @@ def condition_matrix():
                       'mov x0,#0', 'mov x5,#1']
     for index, cc in enumerate(conditions):
         program.lines += [f'csel x4,x5,xzr,{cc}', f'orr x0,x0,x4,lsl #{index}',
-                          f'b.{cc} 2f', 'b 3f', '2:', f'orr x0,x0,x5,lsl #{32+index}', '3:']
+                          f'{branch}{cc} 2f', 'b 3f', '2:', f'orr x0,x0,x5,lsl #{32+index}', '3:']
     program.lines += ['bl observe', 'add x23,x23,#1', 'cmp x23,#16', 'b.lo flags']
     for nzcv in range(16):
         n, z, c, v = (bool(nzcv & bit) for bit in (8, 4, 2, 1))
@@ -274,17 +274,88 @@ def chains():
     return program
 
 
+def bitfields(bits):
+    program = Program()
+    reg = 'w' if bits == 32 else 'x'
+    mask = (1 << bits) - 1
+    a, b = 0x85fec3218fabc987 & mask, 0x7032109987654321 & mask
+    program.lines += [f'.equ last,{bits-1}', '.equ offset,5']
+    for start, length in [(0, bits), (bits-1, 1), (5, 11)]:
+        field_mask = (1 << length) - 1
+        field = (a >> start) & field_mask
+        prefix = f'{reg}0,{reg}2,#{start},#{length}'
+        for op, value in [('ubfx', field), ('sbfx', signed(field, length)),
+                          ('ubfiz', (a & field_mask) << start),
+                          ('sbfiz', signed(a, length) << start),
+                          ('bfxil', (mask ^ field_mask) | field),
+                          ('bfi', (mask ^ (field_mask << start)) | ((a & field_mask) << start))]:
+            program.case(f'{op} {prefix}', a, b, 11, value & mask, 11)
+        program.case(f'bfc {reg}0,#{start},#{length}', a, b, 11,
+                     mask ^ (field_mask << start), 11)
+    for count in [0, 1, bits-1]:
+        joined = (a << bits) | b
+        program.case(f'extr {reg}0,{reg}2,{reg}3,#{count}', a, b, 5, (joined >> count) & mask, 5)
+    # Raw BFM encodings wrap when imms < immr. Check destination merging too.
+    for op, value in [('ubfm', (a & 255) << 5), ('sbfm', signed(a, 8) << 5),
+                      ('bfm', (mask ^ (255 << 5)) | ((a & 255) << 5))]:
+        program.case(f'{op} {reg}0,{reg}2,#{bits-5},#7', a, b, 13, value & mask, 13)
+    program.case(f'sbfx {reg}0,{reg}2,#last,#1', a, b, 6, mask, 6)
+    program.case(f'extr {reg}0,{reg}2,{reg}3,#offset', a, b, 6, (((a << bits) | b) >> 5) & mask, 6)
+    return program
+
+
+def shifts(bits):
+    program = Program()
+    reg = 'w' if bits == 32 else 'x'
+    mask = (1 << bits) - 1
+    for a in [(1 << (bits-1)) + 73, (1 << (bits-1)) - 1]:
+        for count in [0, 1, bits-1, bits, bits+1, mask]:
+            value = signed(a, bits) >> (count % bits)
+            for op in ('asr', 'asrv'):
+                program.case(f'{op} {reg}0,{reg}2,{reg}3', a, count, 12, value & mask, 12)
+            if count < bits:
+                program.case(f'asr {reg}0,{reg}2,#{count}', a, 0, 9, value & mask, 9)
+                program.case(f'add {reg}0,{reg}3,{reg}2,asr {count}', a, 7, 9, (value+7) & mask, 9)
+    return program
+
+
+def rejections(folder):
+    invalid = [
+        'asr w0,w1,#32', 'lsl x0,x1,#64', 'lsr w0,w1,#-1', 'rorv x0,x1,#3',
+        'asrv w0,w1,x2', 'lsl sp,x1,x2', 'asr x0,w1,#4', 'add x0,x1,x2,asr',
+        'add x0,x1,w2,sxtw #5', 'ubfx x0,w1,#4,#7', 'sbfx w0,w1,#31,#2',
+        'bfi x0,x1,#1,#64', 'bfc sp,#1,#4', 'ubfm w0,w1,#32,#0', 'bfxil w0,w1,#1,#0',
+        'extr w0,x1,w2,#3', 'extr x0,x1,x2,#64', 'sxtw w0,w1', 'ccmp w0,#32,#0,eq',
+        'ccmn x0,w1,#1,ne', 'csel x0,w1,x2,eq', 'cset x0,al', 'cneg w0,w1,nv',
+        'csetm sp,ne', 'adcs x0,x1,w2', 'sbc w0,w1,#1', 'cbnz sp,main',
+    ]
+    for i, statement in enumerate(invalid):
+        src, image = folder / f'bad{i}.aarch64.s', folder / f'bad{i}.zx'
+        src.write_text(f'.text\nmain:\n{statement}\nret\n')
+        clang = run('clang-19', '--target=aarch64-linux-gnu', '-c', src, '-o', folder / 'bad.o')
+        if clang.returncode != 1 or b':3:' not in clang.stderr:
+            raise RuntimeError(f'Clang did not reject {statement}: {clang.stderr!r}')
+        zx = run(COMPILER, 'build', src, '--target', 'zx', '-o', image)
+        if zx.returncode <= 0 or image.exists() or b'AArch64 line 3:' not in zx.stderr:
+            raise RuntimeError(f'ZX did not reject {statement}: {zx.stderr!r}')
+    print(f'{len(invalid)} invalid forms rejected by both Clang and the SDK')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='arm64-conditions-') as tmp:
         for bits in (32, 64):
             for subtract, op in [(False, 'adc'), (True, 'sbc')]:
                 carries(bits, subtract).check(Path(tmp), f'{op}{bits}')
+            bitfields(bits).check(Path(tmp), f'fields{bits}')
+            shifts(bits).check(Path(tmp), f'shifts{bits}')
             extensions(bits).check(Path(tmp), f'extend{bits}')
             selects(bits).check(Path(tmp), f'select{bits}')
             compares(bits).check(Path(tmp), f'compare{bits}')
         width_aliases().check(Path(tmp), 'width-aliases')
         chains().check(Path(tmp), 'chains')
-        condition_matrix().check(Path(tmp), 'conditions')
+        condition_matrix('b.').check(Path(tmp), 'conditions')
+        condition_matrix('b').check(Path(tmp), 'undotted')
+        rejections(Path(tmp))
 
 
 if __name__ == '__main__':

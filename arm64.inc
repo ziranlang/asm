@@ -103,6 +103,12 @@ static int a64_reg(const char *s) {
   return !*e && n <= 30 ? (int)n : -1;
 }
 
+/* Scalar data-processing forms encode register 31 as ZR, not SP. */
+static int a64_gpr(const char *s, unsigned width) {
+  int r = a64_reg(s);
+  return r >= 0 && r != 31 && width == (*s == 'w' ? 32u : 64u);
+}
+
 static const char *a64_cc(const char *s) {
   static const char *const names[] = {"eq", "ne", "cs hs", "cc lo", "mi",
                                       "pl", "vs", "vc",    "hi",    "ls",
@@ -178,6 +184,18 @@ static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
   return 1;
 }
 
+static int a64_immediate(a64_unit *u, const char *s, uint64_t *value) {
+  if (a64_num(s, value)) {
+    return 1;
+  }
+  a64_label *label = a64_lookup(u, s + (*s == '#'));
+  if (!label || label->data != 2) {
+    return 0;
+  }
+  *value = label->constant;
+  return 1;
+}
+
 static int a64_value(a64_unit *u, char *s, const char *dst) {
   int r = a64_reg(s);
   uint64_t v;
@@ -192,27 +210,29 @@ static int a64_value(a64_unit *u, char *s, const char *dst) {
       return 0;
     }
     v = address & 4095;
-  } else if (!a64_num(s, &v)) {
-    a64_label *l = a64_lookup(u, s + (*s == '#'));
-    if (!l || l->data != 2) {
-      return 0;
-    }
-    v = l->constant;
+  } else if (!a64_immediate(u, s, &v)) {
+    return 0;
   }
   a64_emit(u, "%s=%lluULL;", dst, (unsigned long long)v);
   return 1;
 }
 
 static int a64_modify(a64_unit *u, char *s, int width) {
-  char *p = strchr(s, '#');
+  /* GNU accepts both ASR #3 and ASR 3. The tokenizer removes spaces. */
+  char *p = s + strspn(s, "abcdefghijklmnopqrstuvwxyz");
   uint64_t shift = 0;
-  if (p) {
-    if (!a64_num(p, &shift) || shift >= (unsigned)width) {
+  if (*p) {
+    if (!a64_immediate(u, p, &shift) || shift >= (unsigned)width) {
       return 0;
     }
     *p = 0;
+  } else if (a64_is(s, "lsl lsr asr ror")) {
+    return 0;
   }
   if (a64_is(s, "uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx")) {
+    if (shift > 4) {
+      return 0;
+    }
     int bits = s[3] == 'b' ? 8 : s[3] == 'h' ? 16 : s[3] == 'w' ? 32 : 64;
     if (bits < 64) {
       a64_emit(u, "b=%s(b<<%d)>>%d;", *s == 's' ? "(long long)" : "", 64 - bits,
@@ -222,7 +242,9 @@ static int a64_modify(a64_unit *u, char *s, int width) {
     a64_emit(u, "b>>=%u;", (unsigned)shift);
     return 1;
   } else if (!strcmp(s, "asr")) {
-    a64_emit(u, "b=(%s)b>>%u;", width == 32 ? "int" : "long long", (unsigned)shift);
+    /* Bias by the sign bit before shifting, then undo the shifted bias. */
+    a64_emit(u, "b=((b^(1ULL<<%d))>>%u)-(1ULL<<%u);", width - 1, (unsigned)shift,
+             (unsigned)width - 1 - (unsigned)shift);
     return 1;
   } else if (!strcmp(s, "ror")) {
     if (shift) {
@@ -332,7 +354,8 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
 static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsigned w) {
   int clear = !strcmp(op, "bfc");
   uint64_t x, y;
-  if (n != 4 - clear || !a64_num(v[n - 2], &x) || !a64_num(v[n - 1], &y) || x >= w ||
+  if (d == 31 || (!clear && !a64_gpr(v[1], w)) || n != 4 - clear ||
+      !a64_immediate(u, v[n - 2], &x) || !a64_immediate(u, v[n - 1], &y) || x >= w ||
       y > w) {
     return 0;
   }
@@ -363,7 +386,7 @@ static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsign
   }
   a64_emit(u, "b=~0ULL>>%u;t=(a>>%u)&b;", 64 - bits, src);
   if (*op == 's') {
-    a64_emit(u, "t=(long long)(t<<%u)>>%u;", 64 - bits, 64 - bits);
+    a64_emit(u, "t=(t^(1ULL<<%u))-(1ULL<<%u);", bits - 1, bits - 1);
   }
   a64_emit(u, "t<<=%u;", dst);
   if (*op == 'b') {
@@ -418,7 +441,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     a64_emit(u, "goto dispatch;");
     return 1;
   }
-  if (a64_is(op, "b bl cbz cbnz tbz tbnz") || !strncmp(op, "b.", 2)) {
+  const char *branch_cc = *op == 'b' ? a64_cc(op + (op[1] == '.' ? 2 : 1)) : NULL;
+  if (a64_is(op, "b bl cbz cbnz tbz tbnz") || branch_cc) {
     if (!n) {
       return 0;
     }
@@ -438,8 +462,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     if (*op == 't' || *op == 'c') {
-      if (d < 0 || n != (*op == 't' ? 3 : 2) ||
-          (*op == 't' && (!a64_num(v[1], &k) || k >= (unsigned)w))) {
+      if (d < 0 || d == 31 || n != (*op == 't' ? 3 : 2) ||
+          (*op == 't' && (!a64_immediate(u, v[1], &k) || k >= (unsigned)w))) {
         return 0;
       }
       if (!a64_value(u, v[0], "a")) {
@@ -451,12 +475,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       a64_emit(u, "if(%sa)", strchr(op, 'n') ? "" : "!");
     } else if (n != 1) {
       return 0;
-    } else if (op[1] == '.') {
-      cc = a64_cc(op + 2);
-      if (!cc) {
-        return 0;
-      }
-      a64_emit(u, "if(%s)", cc);
+    } else if (branch_cc) {
+      a64_emit(u, "if(%s)", branch_cc);
     } else if (!strcmp(op, "bl")) {
       u->targets[u->pc / 4 + 1] = 1;
       a64_emit(u, "r30=%u;", u->pc + 4);
@@ -490,7 +510,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
   } else if (!strcmp(op, "extr")) {
-    if (n != 4 || !a64_num(v[3], &k) || k >= (unsigned)w || !a64_value(u, v[1], "a") ||
+    if (n != 4 || d == 31 || !a64_gpr(v[1], w) || !a64_gpr(v[2], w) ||
+        !a64_immediate(u, v[3], &k) || k >= (unsigned)w || !a64_value(u, v[1], "a") ||
         !a64_value(u, v[2], "b")) {
       return 0;
     }
@@ -527,14 +548,15 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       a64_emit(u, "if(a>>63)t-=b;if(b>>63)t-=a;");
     }
   } else if (a64_is(op, "cset csetm")) {
-    if (n != 2 || !cc) {
+    if (n != 2 || d == 31 || !cc || a64_is(v[1], "al nv")) {
       return 0;
     }
     a64_emit(u, "t=%s(%s);", op[4] ? "-1ULL*" : "", cc);
   } else if (a64_is(op, "csel csinc csinv csneg cinc cinv cneg")) {
     int alias = op[1] != 's';
-    if (!cc || n != 4 - alias || !a64_value(u, v[1], "a") ||
-        !a64_value(u, v[2 - alias], "b")) {
+    if (!cc || n != 4 - alias || d == 31 || !a64_gpr(v[1], w) ||
+        !a64_gpr(v[2 - alias], w) || (alias && a64_is(v[n - 1], "al nv")) ||
+        !a64_value(u, v[1], "a") || !a64_value(u, v[2 - alias], "b")) {
       return 0;
     }
     a64_emit(u, "t=%s(%s)?a:%s;", alias ? "!" : "", cc,
@@ -547,7 +569,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     if (n == 3 && (!strncmp(op, "mov", 3)) &&
-        (strncmp(v[2], "lsl#", 4) || !a64_num(v[2] + 3, &k) || k % 16 ||
+        (strncmp(v[2], "lsl#", 4) || !a64_immediate(u, v[2] + 3, &k) || k % 16 ||
          k >= (unsigned)w)) {
       return 0;
     }
@@ -564,7 +586,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       a64_emit(u, "t=%sb;", a64_is(op, "mvn movn") ? "~" : "");
     }
   } else if (a64_is(op, "sxtb sxth sxtw uxtb uxth uxtw")) {
-    if (n != 2 || !a64_value(u, v[1], "b") || !a64_modify(u, op, w)) {
+    if (n != 2 || d == 31 || (op[3] == 'w' && w != 64) ||
+        (!a64_gpr(v[1], 32) && !(w == 64 && a64_gpr(v[1], 64))) ||
+        !a64_value(u, v[1], "b") || !a64_modify(u, op, w)) {
       return 0;
     }
     a64_emit(u, "t=b;");
@@ -576,7 +600,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     if (conditional) {
-      if (n != 4 || !cc || !a64_num(v[2], &k) || k > 15) {
+      if (n != 4 || d == 31 || !cc ||
+          (!a64_gpr(v[1], w) && (!a64_immediate(u, v[1], &k) || k > 31)) ||
+          !a64_immediate(u, v[2], &k) || k > 15) {
         return 0;
       }
       a64_emit(u, "if(!(%s)){N=%u;Z=%u;C=%u;V=%u;}else{", cc, (unsigned)k >> 3,
@@ -601,15 +627,21 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       a64_emit(u, "t=%s%sa*b;", acc ? "t" : "",
                strstr(op, "sub") || strstr(op, "neg") ? "-" : "+");
     } else if (a64_is(op, "lsl lsr asr ror lslv lsrv asrv rorv")) {
-      if (n != 3) {
+      /* Only register counts wrap. Immediate encodings stop at width-1. */
+      if (n != 3 || d == 31 || !a64_gpr(v[1], w)) {
         return 0;
       }
-      a64_emit(u, "b&=%d;", w - 1);
+      if (a64_gpr(v[2], w)) {
+        a64_emit(u, "b&=%d;", w - 1);
+      } else if (op[3] || !a64_immediate(u, v[2], &k) || k >= (unsigned)w) {
+        return 0;
+      }
       if (*op == 'r') {
         a64_emit(u, "t=(a>>b)|(a<<((-b)&%d));", w - 1);
+      } else if (*op == 'a') {
+        a64_emit(u, "t=((a^(1ULL<<%d))>>b)-((1ULL<<%d)>>b);", w - 1, w - 1);
       } else {
-        a64_emit(u, "t=%sa%sb;", *op == 'a' ? (w == 32 ? "(int)" : "(long long)") : "",
-                 op[2] == 'l' ? "<<" : ">>");
+        a64_emit(u, "t=a%sb;", op[2] == 'l' ? "<<" : ">>");
       }
     } else if (a64_is(op, "udiv sdiv")) {
       if (n != 3) {
@@ -623,6 +655,10 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       }
       a64_emit(u, "t=b?%s:0;", *op == 's' ? "(t?-(a/b):a/b)" : "a/b");
     } else {
+      if (a64_is(op, "adc adcs sbc sbcs") &&
+          (n != 3 || d == 31 || !a64_gpr(v[1], w) || !a64_gpr(v[2], w))) {
+        return 0;
+      }
       if (!conditional && n == 4 - compare && !a64_modify(u, v[n - 1], w)) {
         return 0;
       }
