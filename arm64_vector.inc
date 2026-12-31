@@ -87,7 +87,6 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
 #include "arm64_fp_status.inc"
 #include "arm64_structures.inc"
 #include "arm64_compare.inc"
-#include "arm64_round.inc"
 #include "arm64_recip.inc"
 
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
@@ -241,6 +240,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
   }
   return 0;
 }
+
+#include "arm64_round.inc"
 
 static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u, "%s", vector_helpers);
@@ -1053,7 +1054,7 @@ static int a64_three_reg_form(a64_unit *u, const char *op, char **v, int n) {
     name[i] = (char)tolower((unsigned char)op[i]);
   }
   name[len] = 0;
-  if (dot && a64_is(name, "fadd fsub")) {
+  if (dot && a64_is(name, "fadd fsub fdiv")) {
     a64_vec d = a64_fp_operand(v[0], dot), x = a64_fp_operand(v[1], dot);
     return n == 3 && d.count >= 2 &&
            a64_vec_math(u, name, d, x, a64_fp_operand(v[2], dot), d, n);

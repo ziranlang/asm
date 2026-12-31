@@ -58,7 +58,18 @@ static int a64_round_form(a64_unit *u, const char *op, char **v, int n) {
     a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=a64_odd(A[i]);", x.count, high ? 2 : 0);
     return a64_write_vec(u, d);
   }
-  if (strncmp(op, "frint", 5) || strcspn(op, ".") != 8) {
+  if (strncmp(op, "frint", 5)) {
+    return -1;
+  }
+  size_t len = strcspn(op, ".");
+  if (len == 6 && op[len] == '.') {
+    char mode[7];
+    memcpy(mode, op, len);
+    mode[len] = 0;
+    a64_vec d = a64_fp_operand(v[0], op + len), x = a64_fp_operand(v[1], op + len);
+    return n == 2 && d.count >= 2 && a64_vec_math(u, mode, d, x, x, d, n);
+  }
+  if (len != 8) {
     return -1;
   }
   char name[9];
