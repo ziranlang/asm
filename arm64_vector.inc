@@ -376,10 +376,12 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   return a64_write_vec(u, d);
 }
 
+#include "arm64_structures.inc"
+
 /* A range occupies one comma-separated operand even when it names four
  * registers. Keep the address operand index separate from the transfer count. */
 static int a64_reg_list(a64_unit *u, char **v, int n, a64_vec *regs, int allow_lane,
-                        int *used) {
+                        const char *arrangement, int *used) {
   if (n < 1 || *v[0] != '{') {
     return 0;
   }
@@ -413,12 +415,7 @@ static int a64_reg_list(a64_unit *u, char **v, int n, a64_vec *regs, int allow_l
   }
   for (int j = 0; j < count; j++) {
     const char *s = j == 0 ? v[0] + 1 : range ? range : v[j];
-    char shape[32];
-    if (*s != 'v' ||
-        snprintf(shape, sizeof shape, "%s%s", s, suffix) >= (int)sizeof shape) {
-      return 0;
-    }
-    regs[j] = a64_parse_shape(shape, 1);
+    regs[j] = a64_list_register(s, arrangement, suffix);
     if (regs[j].base < 0 || (*suffix ? regs[j].lane < 0 : regs[j].lane >= 0)) {
       return 0;
     }
@@ -442,7 +439,7 @@ static int a64_reg_list(a64_unit *u, char **v, int n, a64_vec *regs, int allow_l
 
 static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d) {
   a64_vec regs[4], idx = a64_shape(v[n - 1]);
-  int used, count = a64_reg_list(u, v + 1, n - 2, regs, 0, &used);
+  int used, count = a64_reg_list(u, v + 1, n - 2, regs, 0, "", &used);
   if (!count || used != n - 2 || d.bits != 8 || !a64_same(d, idx) || d.count < 2 ||
       regs[0].count != 16) {
     return 0;
@@ -459,18 +456,16 @@ static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d) {
   return a64_write_vec(u, d);
 }
 
-static const char a64_struct_ops[] =
-    "ld1 st1 ld2 st2 ld3 st3 ld4 st4 ld1r ld2r ld3r ld4r";
-
-static int a64_vec_mem(a64_unit *u, char *op, char **v, int n, a64_vec d) {
+static int a64_vec_mem(a64_unit *u, const char *op, char **v, int n, a64_vec d,
+                       const char *arrangement) {
   int load = *op == 'l', pair = a64_is(op, "stp ldp stnp ldnp"),
-      list = a64_is(op, a64_struct_ops);
+      list = arrangement != NULL;
   int count = 1 + pair, replicate = list && op[3] == 'r',
       interleave = list && op[2] != '1';
   int address = count;
   a64_vec regs[4] = {d};
   if (list) {
-    count = a64_reg_list(u, v, n, regs, !replicate, &address);
+    count = a64_reg_list(u, v, n, regs, !replicate, arrangement, &address);
     if (!count ||
         ((interleave || replicate || regs[0].lane >= 0) && count != op[2] - '0')) {
       return 0;
@@ -505,7 +500,7 @@ static int a64_vec_mem(a64_unit *u, char *op, char **v, int n, a64_vec d) {
     if (n == address + 2) {
       char *post = v[address + 1];
       uint64_t step;
-      if (!strcmp(post, "xzr")) {
+      if (a64_reg(post) == 32 && !a64_word_reg(post)) {
         /* Rm=31 encodes the fixed stride, even when spelled as XZR. */
         snprintf(immediate, sizeof immediate, "#%d", total);
         post = immediate;
@@ -843,7 +838,14 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]);
-  if (d.base < 0 && !a64_is(op, a64_struct_ops) &&
+  if (*v[0] == '{') {
+    a64_structure structure;
+    if (!a64_structure_parse(op, &structure)) {
+      return 0;
+    }
+    return a64_vec_mem(u, structure.name, v, n, d, structure.arrangement);
+  }
+  if (d.base < 0 &&
       (x.base < 0 || !a64_is(op, "mov umov smov fmov fcvtzs fcvtzu fcvtns fcvtnu "
                                  "fcvtas fcvtau fcvtms fcvtmu fcvtps fcvtpu"))) {
     return -1;
@@ -851,8 +853,8 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (a64_is(op, "tbl tbx")) {
     return a64_table(u, op, v, n, d);
   }
-  if (a64_is(op, a64_struct_ops) || a64_is(op, "ldr str ldur stur ldp stp ldnp stnp")) {
-    return a64_vec_mem(u, op, v, n, d);
+  if (a64_is(op, "ldr str ldur stur ldp stp ldnp stnp")) {
+    return a64_vec_mem(u, op, v, n, d, NULL);
   }
   if (d.bits > 64 || x.bits > 64 || n > 4) {
     return 0;
