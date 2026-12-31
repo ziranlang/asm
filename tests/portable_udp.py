@@ -144,7 +144,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         tmp = Path(folder)
         api = build_api(tmp)
-        sock.bind(('127.0.0.1', 0))
+        sock.bind(('127.0.0.2', 0))
         sock.settimeout(5)
         for cmd in programs(api, root, tmp, {'main.asm': ERRORS}):
             assert check(*cmd) == b''
@@ -152,12 +152,13 @@ def main():
         for cmd in targets(api, root, tmp, {'restricted.asm': restricted()}, True):
             assert check(*cmd) == b''
         print('invalid spans, flags, protocol and datagram size rejected')
-        # Isolate the resolver from host configuration and public resolvers.
-        # Keep the real query builder, retry logic, parser and syscall wrappers.
+        # Exercise the real configuration parser. The built-in default must
+        # also stay on loopback, on a different address from the fixture.
+        config = tmp / 'resolv.conf'
+        config.write_text('# local fixture\nnameserver 127.0.0.2\n')
         dns = (root / 'src/net/dns.asm').read_text()
-        start = dns.index('    ; 3. Read /etc/resolv.conf')
-        end = dns.index('.build_query:', start)
-        dns = dns[:start] + '    mov dword [rbp - DNS_NS_IP], 0x0100007f\n' + dns[end:]
+        assert dns.count('"/etc/resolv.conf"') == dns.count('0x01010101') == 1
+        dns = dns.replace('"/etc/resolv.conf"', f'"{config}"').replace('0x01010101', '0x0100007f')
         assert dns.count('mov word [rbx + 2], 0x3500') == 1
         dns = dns.replace('mov word [rbx + 2], 0x3500',
                           f'mov word [rbx + 2], {socket.htons(sock.getsockname()[1])}')
