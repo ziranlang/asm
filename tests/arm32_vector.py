@@ -6,6 +6,33 @@ from portable import COMPILER, READER, RUNNER, run
 
 HEADER = '.syntax unified\n.arch armv7-a\n.fpu neon\n.arm\n.text\n.global main\nmain:\n'
 CASES = {
+    'negative_product': ('vmov.f64 d1,#3.5; vmov.f64 d2,#2.0; vnmul.f64 d1,d1,d2; '
+                         'vcvt.s32.f64 s0,d1; vmov r0,s0'),
+    'negative_single': ('vmov.f32 s1,#-4.5; vnmul.f32 s1,s1,s1; '
+                        'vcvt.s32.f32 s0,s1; vmov r0,s0'),
+    'fixed_scalar': 'vmov.f32 s1,#-3.5; vcvt.s32.f32 s1,s1,#4; vmov r0,s1',
+    'fixed_vector': 'vmov.f32 q0,#2.5; vcvt.u32.f32 q1,q0,#3; vmov.32 r0,d3[1]',
+    'fixed_input': ('vmov.i32 d1,#112; vcvt.f32.u32 d0,d1,#4; '
+                    'vcvt.s32.f32 d0,d0; vmov r0,s1'),
+    'fixed_full': ('mov r1,#0x80000000; vdup.32 q1,r1; vcvt.f32.s32 q0,q1,#32; '
+                   'vcvt.s32.f32 q0,q0,#4; vmov r0,s3'),
+    'extend_alias': 'vmov.i8 d1,#254; vmovl.s8 q0,d1; vmov.u8 r0,d1[7]',
+    'narrow_alias': ('vmov.i16 q1,#41; mov r1,#93; vmov.16 d3[3],r1; '
+                     'vmovn.i16 d2,q1; vmov.u8 r0,d2[7]'),
+    'long_sum': 'vmov.i8 d0,#250; vmov.i8 d1,#95; vaddl.u8 q0,d0,d1; vmov.u8 r0,d1[1]',
+    'long_diff': 'vmov.i16 d0,#4; vmov.i16 d1,#8; vsubl.s16 q0,d0,d1; vmov r0,s3',
+    'long_product': ('mvn r1,#0; vdup.32 d0,r1; vmov.i32 d1,#7; vmull.u32 q0,d0,d1; '
+                     'vmov r0,s3'),
+    'long_accumulate': ('vmov.i16 q0,#12; vmov.i8 d2,#251; vmov.i8 d3,#7; '
+                        'vmlal.s8 q0,d2,d3; vmov.u16 r0,d1[3]'),
+    'long_subtract': ('vmov.i32 q0,#102; vmov.i16 d2,#5; vmov.i16 d3,#7; '
+                      'vmlsl.u16 q0,d2,d3; vmov r0,s3'),
+    'zip': ('vmov.i8 q0,#7; vmov.i8 q1,#23; mov r1,#52; vmov.8 d1[4],r1; '
+            'vzip.8 q0,q1; vmov.u8 r0,d3[0]; vmov.u8 r1,d0[1]; add r0,r0,r1'),
+    'unzip': ('vmov.i16 d0,#7; vmov.i16 d1,#23; mov r1,#52; vmov.16 d1[3],r1; '
+              'vuzp.16 d0,d1; vmov.u16 r0,d1[3]; vmov.u16 r1,d0[2]; add r0,r0,r1'),
+    'transpose': ('vmov.i32 q0,#17; vmov.i32 q1,#49; mov r1,#92; vmov.32 d1[1],r1; '
+                  'vtrn.32 q0,q1; vmov r0,s6; vmov r1,s3; add r0,r0,r1'),
     'tiny_up': ('mov r1,#0x400000; vmsr fpscr,r1; mov r2,#1; mov r3,#0; vmov d0,r2,r3; '
                 'vmul.f64 d1,d0,d0; vmov r0,r1,d1; vmrs r2,fpscr; eor r0,r0,r2'),
     'double_up': ('mov r1,#0x400000; vmsr fpscr,r1; vmov.f64 d0,#1.0; vmov.f64 d1,#3.0; '
@@ -84,7 +111,11 @@ def main():
         for invalid in ('vmov r0,s32', 'vadd.i8 q16,q1,q2', 'vadd.i8 q0,d1,q2',
                         'vmov.u8 r0,d0[8]', 'vdup.16 q0,d1[4]', 'vpush {d4-d1}',
                         'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1',
-                        'vcvtr.s32.f32 q0,q1', 'vrev16.16 d0,d1', 'vacge.s32 q0,q1,q2'):
+                        'vcvtr.s32.f32 q0,q1', 'vrev16.16 d0,d1', 'vacge.s32 q0,q1,q2',
+                        'vaddl.s8 d0,d1,d2', 'vmull.i16 q0,d0,d1', 'vmlal.u64 q0,d0,d1',
+                        'vmovl.s8 q0,q1', 'vmovn.i8 d0,q0', 'vzip.64 q0,q1',
+                        'vtrn.8 d0,q1', 'vcvt.f32.u32 q0,q1,#33', 'vcvtr.s32.f32 s0,s0,#1',
+                        'vnmul.f32 q0,q1,q2'):
             source.write_text(HEADER + invalid + '\nbx lr\n')
             rejected = run(COMPILER, 'build', source, '--target', 'zx', '-o', image)
             assert rejected.returncode > 0 and not image.exists(), (invalid, rejected)

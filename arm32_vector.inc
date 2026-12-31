@@ -266,7 +266,7 @@ static int a32_pack_double(a32_state *s, const char *op) {
     A32_OUT(
         "vh=vt-vp;ve=(vp-(vt-vh))+(vq-vh);"
         "if(vt==0&&rm==2&&(vp!=0||real_bits(vp,64)!=real_bits(vq,64)))va=1ULL<<63;");
-  } else if (!strcmp(op, "vmul")) {
+  } else if (a32_in("vmul vnmul", op)) {
     A32_OUT("if(vp==0||vq==0)ve=0;else if(vt==0)ve=(va>>63)?-1:1;"
             "else if(fabs(vt)<0x1p-960)ve=fma(vp*0x1p64,vq,-vt*0x1p64);"
             "else ve=fma(vp,vq,-vt);");
@@ -283,7 +283,8 @@ static int a32_pack_double(a32_state *s, const char *op) {
   return 1;
 }
 
-static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rounded) {
+static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rounded,
+                       unsigned scale) {
   char *from = strchr(type, '.');
   if (!from) {
     return 0;
@@ -295,6 +296,10 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
     return 0;
   }
   int w = type[1] == '6' ? 64 : 32, sw = from[1] == '6' ? 64 : 32;
+  if (scale && (w != 32 || sw != 32 ||
+                (d.size == 32 && (d.base != src.base || d.half != src.half)))) {
+    return 0;
+  }
   if ((rounded && (*type == 'f' || d.size != 32)) || !d.size || !src.size ||
       d.size / w != src.size / sw || !a32_vread(s, src, "A", sw)) {
     return 0;
@@ -304,6 +309,9 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
     A32_OUT("vp=real_value(A[vi],%d);", sw);
   } else {
     A32_OUT("vp=(double)(%s)A[vi];", *from == 's' ? "int" : "unsigned");
+  }
+  if (scale) {
+    A32_OUT("vp=vp%s%llu.0;", *from == 'f' ? "*" : "/", 1ULL << scale);
   }
   if (*type == 'f') {
     if (w == 32) {
@@ -332,6 +340,64 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
   return a32_vwrite(s, d, w);
 }
 
+/* Long operations widen each input before arithmetic. Word arithmetic keeps
+ * even a full unsigned 32 by 32 product and wrapping accumulates defined. */
+static int a32_long_op(a32_state *s, const char *op, char **a, int count, char kind,
+                       int w) {
+  a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
+  int move = !strcmp(op, "vmovl"), accumulate = a32_in("vmlal vmlsl", op);
+  if ((kind != 's' && kind != 'u') || w > 32 || count != 3 - move || d.size != 128 ||
+      b.size != 64 || !a32_vread(s, b, "A", w)) {
+    return 0;
+  }
+  if (!move) {
+    a32_vec c = a32_vreg(a[2]);
+    if (c.size != 64 || !a32_vread(s, c, "B", w)) {
+      return 0;
+    }
+  }
+  if (accumulate && !a32_vread(s, d, "D", 2 * w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){va=A[vi];vb=%s;", 64 / w, move ? "0" : "B[vi]");
+  if (kind == 's') {
+    A32_OUT("va=(long long)(va<<%d)>>%d;vb=(long long)(vb<<%d)>>%d;", 64 - w, 64 - w,
+            64 - w, 64 - w);
+  }
+  const char *expr = move                   ? "va"
+                     : !strcmp(op, "vaddl") ? "va+vb"
+                     : !strcmp(op, "vsubl") ? "va-vb"
+                     : !strcmp(op, "vmlal") ? "D[vi]+va*vb"
+                     : !strcmp(op, "vmlsl") ? "D[vi]-va*vb"
+                                            : "va*vb";
+  A32_OUT("R[vi]=%s;}", expr);
+  return a32_vwrite(s, d, 2 * w);
+}
+
+/* Each permutation has two destinations. Both halves use the same snapshots. */
+static int a32_permute(a32_state *s, const char *op, a32_vec d, a32_vec b, int w) {
+  if (d.size < 64 || d.size != b.size || d.base == b.base || w > 32 ||
+      !a32_vread(s, d, "A", w) || !a32_vread(s, b, "B", w)) {
+    return 0;
+  }
+  int lanes = d.size / w;
+  for (int half = 0; half < 2; half++) {
+    A32_OUT("for(vi=0;vi<%d;vi++){", lanes);
+    if (!strcmp(op, "vzip")) {
+      A32_OUT("va=(vi>>1)+%d;R[vi]=(vi&1)?B[va]:A[va];", half * lanes / 2);
+    } else if (!strcmp(op, "vuzp")) {
+      A32_OUT("va=2*vi+%d;R[vi]=va<%d?A[va]:B[va-%d];", half, lanes, lanes);
+    } else {
+      A32_OUT("va=(vi&~1u)+%d;R[vi]=(vi&1)?B[va]:A[va];", half);
+    }
+    A32_OUT("}");
+    if (!a32_vwrite(s, half ? b : d, w)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (!count) {
     return 0;
@@ -355,8 +421,13 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return r >= 0 && r < 15 && a32_emit(s, "r%d=fpscr;", r);
   }
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
-  if (a32_in("vcvt vcvtr", op) && count == 2) {
-    return a32_convert(s, d, b, type, op[4] != 0);
+  if (a32_in("vcvt vcvtr", op)) {
+    unsigned scale = 0;
+    if (count == 3 && (op[4] || a[2][0] != '#' || !a32_number(a[2], &scale) || !scale ||
+                       scale > 32)) {
+      return 0;
+    }
+    return a32_convert(s, d, b, type, op[4] != 0, scale);
   }
   char kind = *type;
   int fp = kind == 'f';
@@ -366,6 +437,19 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (a32_in("vmovl vaddl vsubl vmull vmlal vmlsl", op)) {
+    return a32_long_op(s, op, a, count, kind, w);
+  }
+  if (!strcmp(op, "vmovn")) {
+    return count == 2 && kind == 'i' && w >= 16 && d.size == 64 && b.size == 128 &&
+           a32_vread(s, b, "R", w) && a32_vwrite(s, d, w / 2);
+  }
+  if (a32_in("vzip vuzp vtrn", op)) {
+    return count == 2 && a32_in("8 16 32", type) && a32_permute(s, op, d, b, w);
+  }
+  if (!strcmp(op, "vnmul") && (!fp || d.size != w)) {
+    return 0;
+  }
   if (a32_in("vmov vmvn vdup", op)) {
     return a32_vmove(s, op, a, count, w, kind);
   }
@@ -425,6 +509,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   } ops[] = {{"vadd", "va+vb", "vp+vq"},
              {"vsub", "va-vb", "vp-vq"},
              {"vmul", "va*vb", "vp*vq"},
+             {"vnmul", NULL, "vp*vq"},
              {"vdiv", NULL, "vp/vq"},
              {"vmla", "D[vi]+va*vb", "vt+vp*vq"},
              {"vmls", "D[vi]-va*vb", "vt-vp*vq"},
@@ -488,7 +573,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     if (!strcmp(op, "vdiv")) {
       A32_OUT("if(vq==0&&vp!=0&&isfinite(vp))fpscr|=2;");
     }
-    if (a32_in("vadd vsub vmul vdiv vsqrt", op)) {
+    if (a32_in("vadd vsub vmul vnmul vdiv vsqrt", op)) {
       if (unary) {
         A32_OUT("vq=0;");
       }
@@ -503,6 +588,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
         }
       } else if (!a32_pack_double(s, op)) {
         return 0;
+      }
+      if (!strcmp(op, "vnmul")) {
+        A32_OUT("R[vi]^=1ULL<<%d;", w - 1);
       }
     } else if (w == 32 && a32_in("vmla vmls", op)) {
       A32_OUT("R[vi]=real_bits(vt%sreal_value(real_bits(vp*vq,32),32),32);",
@@ -549,7 +637,7 @@ static int a32_vector(a32_state *s, char *op, char **a, int count) {
     type = op + strlen(op);
   }
   size_t len = strlen(op);
-  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt", op)
+  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt vmlal", op)
                ? a32_condition(op + len - 2)
                : -1;
   if (s->left && s->it[--s->left] != (cc < 0 ? 14 : cc)) {
