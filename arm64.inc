@@ -82,7 +82,21 @@ static int a64_num(const char *s, uint64_t *v) {
   return e != s && !*e && !errno;
 }
 
+static int a64_word_reg(const char *s) {
+  return *s == 'w' || *s == 'W';
+}
+
 static int a64_reg(const char *s) {
+  /* Normalize locally so labels and immediate constants keep their spelling. */
+  char name[4];
+  size_t len = strlen(s);
+  if (len >= sizeof name) {
+    return -1;
+  }
+  for (size_t i = 0; i <= len; ++i) {
+    name[i] = (char)tolower((unsigned char)s[i]);
+  }
+  s = name;
   if (a64_is(s, "sp wsp")) {
     return 31;
   }
@@ -106,7 +120,7 @@ static int a64_reg(const char *s) {
 /* Scalar data-processing forms encode register 31 as ZR, not SP. */
 static int a64_gpr(const char *s, unsigned width) {
   int r = a64_reg(s);
-  return r >= 0 && r != 31 && width == (*s == 'w' ? 32u : 64u);
+  return r >= 0 && r != 31 && width == (a64_word_reg(s) ? 32u : 64u);
 }
 
 static const char *a64_cc(const char *s) {
@@ -184,23 +198,93 @@ static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
   return 1;
 }
 
-static int a64_immediate(a64_unit *u, const char *s, uint64_t *value) {
-  if (a64_num(s, value)) {
-    return 1;
-  }
-  a64_label *label = a64_lookup(u, s + (*s == '#'));
-  if (!label || label->data != 2) {
+/* Field positions and counts often use expressions such as #(64-WIDTH).
+ * Resolve absolute constants only. Relocatable symbols stay in a64_reloc. */
+static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
+                          unsigned depth, uint64_t *value) {
+  if (depth >= 32) {
     return 0;
   }
-  *value = label->constant;
+  const char *p = *text;
+  uint64_t result;
+  if (*p == '(') {
+    ++p;
+    if (!a64_count_expr(u, &p, 1, depth + 1, &result) || *p != ')') {
+      return 0;
+    }
+    ++p;
+  } else if (*p == '+' || *p == '-') {
+    int neg = *p++ == '-';
+    if (!a64_count_expr(u, &p, 3, depth + 1, &result)) {
+      return 0;
+    }
+    if (neg) {
+      result = 0 - result;
+    }
+  } else if (isdigit((unsigned char)*p)) {
+    int binary = p[0] == '0' && (p[1] == 'b' || p[1] == 'B');
+    if (binary) {
+      p += 2;
+      if (*p != '0' && *p != '1') {
+        return 0;
+      }
+    }
+    char *end;
+    errno = 0;
+    result = strtoull(p, &end, binary ? 2 : 0);
+    if (errno || end == p) {
+      return 0;
+    }
+    p = end;
+  } else {
+    size_t len = strcspn(p, "()+-*");
+    if (!len) {
+      return 0;
+    }
+    unsigned i = 0;
+    for (; i < u->count; i++) {
+      const a64_label *label = u->labels + i;
+      if (label->data == 2 && strlen(label->name) == len &&
+          !memcmp(p, label->name, len)) {
+        result = label->constant;
+        break;
+      }
+    }
+    if (i == u->count) {
+      return 0;
+    }
+    p += len;
+  }
+  for (;;) {
+    char op = *p;
+    unsigned next = op == '*' ? 2 : (op == '+' || op == '-');
+    if (next < priority) {
+      break;
+    }
+    ++p;
+    uint64_t rhs;
+    if (!a64_count_expr(u, &p, next + 1, depth + 1, &rhs)) {
+      return 0;
+    }
+    result = op == '*' ? result * rhs : op == '+' ? result + rhs : result - rhs;
+  }
+  *text = p;
+  *value = result;
   return 1;
+}
+
+static int a64_immediate(a64_unit *u, const char *s, uint64_t *value) {
+  if (*s == '#') {
+    ++s;
+  }
+  return a64_count_expr(u, &s, 1, 0, value) && !*s;
 }
 
 static int a64_value(a64_unit *u, char *s, const char *dst) {
   int r = a64_reg(s);
   uint64_t v;
   if (r >= 0) {
-    a64_emit(u, "%s=%sr%d;", dst, *s == 'w' ? "(unsigned)" : "", r);
+    a64_emit(u, "%s=%sr%d;", dst, a64_word_reg(s) ? "(unsigned)" : "", r);
     return 1;
   }
   int got = !strncmp(s, ":got_lo12:", 10);
@@ -265,7 +349,7 @@ static int a64_modify(a64_unit *u, char *s, int width) {
 static int a64_binary_operands(a64_unit *u, const char *op, char **v, int n,
                                int width) {
   int arithmetic = a64_is(op, "add adds sub subs");
-  if (n < 2 || n > 3 || a64_reg(v[0]) < 0 || (*v[0] == 'w') != (width == 32)) {
+  if (n < 2 || n > 3 || a64_reg(v[0]) < 0 || (a64_word_reg(v[0])) != (width == 32)) {
     return 0;
   }
   if (a64_reg(v[1]) < 0) {
@@ -310,7 +394,7 @@ static int a64_address(a64_unit *u, char **v, int n, int i) {
   }
   *close = 0;
   int base = a64_reg(v[i] + 1);
-  if (base < 0 || base == 32 || v[i][1] == 'w') {
+  if (base < 0 || base == 32 || a64_word_reg(v[i] + 1)) {
     return 0;
   }
   a64_emit(u, "a=r%d;", base);
@@ -330,10 +414,10 @@ static int a64_address(a64_unit *u, char **v, int n, int i) {
 
 static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   int load = *op == 'l', pair = a64_is(op, "ldp stp ldpsw ldnp stnp"), i = 1 + pair;
-  int size = op[strlen(op) - 1] == 'b'          ? 1
-             : op[strlen(op) - 1] == 'h'        ? 2
-             : strstr(op, "sw") || *v[0] == 'w' ? 4
-                                                : 8;
+  int size = op[strlen(op) - 1] == 'b'                ? 1
+             : op[strlen(op) - 1] == 'h'              ? 2
+             : strstr(op, "sw") || a64_word_reg(v[0]) ? 4
+                                                      : 8;
   int sign = strstr(op, "rs") || !strcmp(op, "ldpsw");
   if (n <= i) {
     return 0;
@@ -351,7 +435,7 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     if (literal) {
-      a64_emit(u, "r%d=%sa;", a64_reg(v[0]), *v[0] == 'w' ? "(unsigned)" : "");
+      a64_emit(u, "r%d=%sa;", a64_reg(v[0]), a64_word_reg(v[0]) ? "(unsigned)" : "");
       return 1;
     }
   } else {
@@ -370,7 +454,7 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
       if (sign) {
         a64_emit(u, "t=(long long)(t<<%d)>>%d;", 64 - size * 8, 64 - size * 8);
       }
-      a64_emit(u, "r%d=%st;", r, *v[j] == 'w' ? "(unsigned)" : "");
+      a64_emit(u, "r%d=%st;", r, a64_word_reg(v[j]) ? "(unsigned)" : "");
     } else {
       a64_emit(u, "for(i=0;i<%d;i++)m[a+i]=(unsigned char)(r%d>>(8*i));", size, r);
     }
@@ -437,7 +521,11 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     return vector_result;
   }
 #endif
-  int w = *v[0] == 'w' ? 32 : 64, d = a64_reg(v[0]);
+  /* Fold the mnemonic in place. Operands may name case-sensitive symbols. */
+  for (char *p = op; *p; ++p) {
+    *p = (char)tolower((unsigned char)*p);
+  }
+  int w = a64_word_reg(v[0]) ? 32 : 64, d = a64_reg(v[0]);
   uint64_t k = 0;
   const char *cc = a64_cc(n ? v[n - 1] : "");
   if (!strcmp(op, "nop")) {
@@ -554,8 +642,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     } else {
       a64_emit(u, "t=b;");
     }
-  } else if (a64_is(op, "clz cls rev rev16 rev32 rbit")) {
-    if (n != 2 || !a64_value(u, v[1], "a")) {
+  } else if (a64_is(op, "clz cls rev rev16 rev32 rev64 rbit")) {
+    if (n != 2 || d == 31 || !a64_gpr(v[1], w) ||
+        (w == 32 && a64_is(op, "rev32 rev64")) || !a64_value(u, v[1], "a")) {
       return 0;
     }
     if (*op == 'c') {
@@ -571,7 +660,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
                (1 << step) - 1, group - step);
     }
   } else if (a64_is(op, "umulh smulh")) {
-    if (n != 3 || w != 64 || !a64_value(u, v[1], "a") || !a64_value(u, v[2], "b")) {
+    if (n != 3 || w != 64 || d == 31 || !a64_gpr(v[1], 64) || !a64_gpr(v[2], 64) ||
+        !a64_value(u, v[1], "a") || !a64_value(u, v[2], "b")) {
       return 0;
     }
     /* Carry out of the three middle 32-bit limbs contributes to the high half. */
@@ -756,7 +846,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   }
   uint64_t k;
   if (a64_is(op, ".equ .equiv .set")) {
-    if (n != 2 || !a64_num(v[1], &k)) {
+    if (n != 2 || !a64_immediate(u, v[1], &k)) {
       return 0;
     }
     if (!u->pass) {
