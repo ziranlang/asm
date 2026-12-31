@@ -14,14 +14,14 @@
 typedef struct {
   const char *name;
   int code, tls, limit;
-  unsigned align;
+  unsigned align, root, number, next;
 } a32_section;
 
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
   int file, binding, tls, rank;
-  unsigned section;
+  unsigned section, fragment;
   int table_owner, table_target, alias, redirect;
   unsigned address, pc, common_size, common_align, got_slot;
 } a32_line;
@@ -254,6 +254,23 @@ static int a32_parse(a32_state *s, char *src) {
          !strncmp(l->op, "tbb", 3) || !strncmp(l->op, "tbh", 3)) &&
         !a32_address_syntax(p)) {
       return 0;
+    }
+    /* Preserve a missing fill operand in .p2align N,,max_skip. */
+    if (!strcmp(l->op, ".align") || !strcmp(l->op, ".p2align") ||
+        !strcmp(l->op, ".balign")) {
+      char *comma = strchr(p, ',');
+      if (comma && *a32_skip(comma + 1) == ',') {
+        *comma = 0;
+        char *boundary = a32_skip(p);
+        char *end = boundary + strcspn(boundary, " \t\r");
+        if (*a32_skip(end)) {
+          return 0;
+        }
+        *end = 0;
+        l->arg[l->count++] = boundary;
+        l->arg[l->count++] = "0";
+        p = a32_skip(comma + 1) + 1;
+      }
     }
     int brackets = 0, braces = 0;
     while (*(p = a32_skip(p))) {
@@ -1758,30 +1775,27 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
       if (!l->count || !a32_number(l->arg[0], &k) || k > 32768) {
         return 0;
       }
-      if (a32_in(".zero .space", op)) {
-        unsigned fill = 0;
-        if (l->count > 2 ||
-            (l->count == 2 && (!a32_number(l->arg[1], &fill) || fill > 255))) {
-          return 0;
-        }
-        if (fill && section == A32_TBSS) {
-          return 0;
-        }
-        if (fill && k) {
-          A32_OUT("t=%u;while(t<%u){mem[t]=%u;t++;}", pos, pos + k, fill);
-        }
-        pos += k;
-      } else {
-        if (strcmp(op, ".balign")) {
-          if (k > 15) {
-            return 0;
-          }
-          k = 1u << k;
-        }
-        if (k) {
-          pos = (pos + k - 1) / k * k;
+      int padding = !a32_in(".zero .space", op);
+      unsigned fill = 0, limit = UINT32_MAX;
+      if (l->count > 2 + padding ||
+          (l->count >= 2 && (!a32_number(l->arg[1], &fill) || fill > 255)) ||
+          (l->count == 3 && !a32_number(l->arg[2], &limit)) ||
+          (fill && section == A32_TBSS)) {
+        return 0;
+      }
+      if (padding) {
+        /* The section pass validated the boundary. Apply padding only
+         * after all lower-numbered fragments have advanced the cursor. */
+        unsigned boundary = !strcmp(op, ".balign") ? k : 1u << k;
+        k = (0u - pos) & (boundary - 1);
+        if (k > limit) {
+          k = 0;
         }
       }
+      if (fill && k) {
+        A32_OUT("t=%u;while(t<%u){mem[t]=%u;t++;}", pos, pos + k, fill);
+      }
+      pos += k;
       if (pos > 32768) {
         return 0;
       }

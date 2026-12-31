@@ -101,7 +101,7 @@ helper:
 
 BAD = ('.popsection', '.previous', '.pushsection', '.pushsection .data',
        '.pushsection .data; .popsection 1', '.data; .previous 1',
-       '.pushsection .data,2; .popsection', '.pushsection .data,aw; .popsection',
+       '.pushsection .data,-2; .popsection', '.pushsection .data,aw; .popsection',
        '.pushsection .data; .file "next.s"; .popsection',
        '.data; .file "next.s"; .previous', '.section',
        '.section custom,"ax",%progbits; .section custom,"aw",%progbits',

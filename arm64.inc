@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "arm_sections.inc"
 
 /* Keep code pointers disjoint from guest memory, including the initial SP. */
 enum { a64_text_base = 81920 };
@@ -46,9 +47,7 @@ typedef struct {
   unsigned offset, boundary, limit, padding, next;
 } a64_alignment;
 
-typedef struct {
-  unsigned current, previous, line;
-} a64_section_frame;
+ARM_SUBSECTION_LOOKUP(a64_fragment_before, a64_named_section)
 
 typedef struct {
   char *out;
@@ -59,8 +58,7 @@ typedef struct {
   unsigned nsections, section_cap, first_section, section, previous, next_pc;
   a64_alignment *alignments;
   unsigned nalignments, alignment_cap;
-  a64_section_frame *stack;
-  unsigned depth, stack_cap;
+  arm_section_stack stack;
   unsigned nbindings, binding_cap;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end, got_base;
@@ -1780,10 +1778,10 @@ static void a64_text_at(a64_unit *u, unsigned pc, unsigned size) {
 }
 
 static int a64_stack_closed(a64_unit *u) {
-  if (!u->depth) {
+  if (!u->stack.depth) {
     return 1;
   }
-  u->physical = u->stack[u->depth - 1].line;
+  u->physical = u->stack.frames[u->stack.depth - 1].line;
   strcpy(u->token, ".pushsection without matching .popsection");
   return 0;
 }
@@ -1810,10 +1808,7 @@ static int a64_new_section(a64_unit *u, const char *name, int kind, unsigned roo
 /* Section indices stay in discovery order for source-order replay. Only
  * the layout walk follows the numerically sorted chain within each root. */
 static int a64_subsection(a64_unit *u, unsigned root, unsigned number) {
-  unsigned i = root;
-  while (u->sections[i].next && u->sections[u->sections[i].next].number <= number) {
-    i = u->sections[i].next;
-  }
+  unsigned i = a64_fragment_before(u->sections, root, number);
   if (u->sections[i].number != number) {
     unsigned child = u->nsections;
     if (u->pass || !a64_new_section(u, u->sections[root].name, u->sections[root].kind, root, number)) {
@@ -1917,50 +1912,28 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
            a64_subsection(u, u->sections[u->section].root, number);
   }
   if (!strcmp(op, ".pushsection")) {
-    if (!n) {
-      strcpy(u->token, ".pushsection requires a section name");
+    arm_section_frame frame = {u->section, u->previous, u->physical};
+    int flags;
+    const char *error = arm_section_push(&u->stack, frame, v, n, &flags);
+    if (error) {
+      strcpy(u->token, error);
       return 0;
     }
-    int flags = 1;
     unsigned number = 0;
-    if (n > 1 && (isdigit((unsigned char)*v[1]) || *v[1] == '-' || *v[1] == '+')) {
-      if (!a64_subnumber(u, op, v[1], &number)) {
-        return 0;
-      }
-      flags++;
-    }
-    if (n > flags && *v[flags] != '"') {
-      strcpy(u->token, ".pushsection requires quoted flags");
+    if (flags == 2 && !a64_subnumber(u, op, v[1], &number)) {
       return 0;
     }
-    if (u->depth == u->stack_cap) {
-      unsigned cap = u->depth ? u->depth * 2 : 8;
-      a64_section_frame *p = realloc(u->stack, cap * sizeof *p);
-      if (!p) {
-        return 0;
-      }
-      u->stack = p;
-      u->stack_cap = cap;
-    }
-    u->stack[u->depth++] = (a64_section_frame){u->section, u->previous, u->physical};
     return a64_select_section(u, v[0], n > flags ? v[flags] : NULL, number);
   }
-  if (!strcmp(op, ".popsection")) {
-    if (n || !u->depth) {
-      strcpy(u->token, n ? ".popsection takes no operands" : ".popsection without .pushsection");
+  if (a64_is(op, ".popsection .previous")) {
+    arm_section_frame frame = {u->section, u->previous, u->physical};
+    const char *error = arm_section_restore(&u->stack, op, n, &frame);
+    if (error) {
+      strcpy(u->token, error);
       return 0;
     }
-    a64_section_frame frame = u->stack[--u->depth];
     a64_switch(u, frame.current);
     u->previous = frame.previous;
-    return 1;
-  }
-  if (!strcmp(op, ".previous")) {
-    if (n || u->previous == UINT32_MAX) {
-      strcpy(u->token, n ? ".previous takes no operands" : ".previous without prior section");
-      return 0;
-    }
-    a64_switch(u, u->previous);
     return 1;
   }
   /* LDR =expr materializes the value directly, so no pending pool remains. */
@@ -2452,7 +2425,7 @@ done:
   free(u->bindings);
   free(u->sections);
   free(u->alignments);
-  free(u->stack);
+  free(u->stack.frames);
   free(u->labels);
   free(u->targets);
   free(u->initializers);

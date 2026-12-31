@@ -5,6 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Both readers keep stable section IDs in discovery order. Insert into a
+ * separate numeric chain only on first use, before source-order replay.
+ * Each reader carries different layout metadata in its section records. */
+#define ARM_SUBSECTION_LOOKUP(name, type)                                              \
+  static unsigned name(const type *sections, unsigned root, unsigned number) {         \
+    unsigned i = root;                                                                 \
+    while (sections[i].next && sections[sections[i].next].number <= number) {          \
+      i = sections[i].next;                                                            \
+    }                                                                                  \
+    return i;                                                                          \
+  }
+
 /* Shared ELF section stack from the AArch64 reader. Save both names, never
  * their location counters. Reopening a pushed section appends to it. */
 typedef struct {
