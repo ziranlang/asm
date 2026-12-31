@@ -5,6 +5,23 @@ import tempfile
 from portable import COMPILER, READER, RUNNER, run
 
 CASES = {
+    'long_high': 'movi v0.16b,#1; mov w1,#-7; ins v0.b[13],w1; sxtl2 v0.8h,v0.16b; smov w0,v0.h[5]; neg w0,w0',
+    'long_mul': 'movi v0.8h,#9; movi v1.8b,#253; smlsl v0.8h,v1.8b,v1.8b; umov w0,v0.b[0]',
+    'long_shift': 'movi v0.4s,#255; ushll2 v0.2d,v0.4s,#31; umov w0,v0.b[12]',
+    'long_add': 'movi v0.8b,#255; uaddl v0.8h,v0.8b,v0.8b; umov w0,v0.b[1]',
+    'pack': 'movi v0.8h,#130; sqxtn2 v0.16b,v0.8h; umov w0,v0.b[12]; umov w1,v0.b[0]; eor w0,w0,w1',
+    'negative_pack': 'mov w1,#-129; dup v0.8h,w1; sqxtn v0.8b,v0.8h; umov w0,v0.b[4]',
+    'unsigned_pack': 'mov w1,#-1; dup v0.8h,w1; sqxtun v1.8b,v0.8h; uqxtn v0.8b,v0.8h; eor v0.8b,v1.8b,v0.8b; umov w0,v0.b[7]',
+    'round_shift': 'mov x1,#-1; dup v0.2d,x1; uqrshrn v0.2s,v0.2d,#32; umov w0,v0.b[7]',
+    'round_signed': 'mov w1,#-3; dup v0.4s,w1; sqrshrn v0.4h,v0.4s,#1; umov w0,v0.b[1]',
+    'scalar_pack': 'mov w1,#511; fmov s0,w1; sqrshrun b0,h0,#1; umov w0,v0.b[0]',
+    'sat64': 'mov x1,#0x8000000000000000; fmov d0,x1; sqabs d1,d0; sqsub d0,d0,d1; umov w0,v0.b[7]',
+    'sat8': 'movi v0.16b,#120; sqadd v0.16b,v0.16b,v0.16b; uqadd v0.16b,v0.16b,v0.16b; umov w0,v0.b[15]',
+    'ties': 'fmov d0,#2.5; fcvtns w0,d0; fcvtau w1,d0; add w0,w1,w0,lsl #3',
+    'directed': 'fmov s0,#-2.5; fcvtms w1,s0; fcvtps w0,s0; sub w0,w0,w1',
+    'round_vector': 'fmov v0.4s,#-2.5; frintn v1.4s,v0.4s; frinta v0.4s,v0.4s; fsub v1.4s,v1.4s,v0.4s; fcvtpu v0.4s,v1.4s; umov w0,v0.s[3]',
+    'float_pack': 'fmov v0.4s,#3.5; fcvtl2 v1.2d,v0.4s; fadd v1.2d,v1.2d,v1.2d; fcvtn2 v0.4s,v1.2d; fcvtas v0.4s,v0.4s; addv s0,v0.4s; fmov w0,s0',
+    'nan_convert': 'fmov d0,xzr; fdiv d0,d0,d0; fcvtas x0,d0',
     'float': 'mov w1,#-17; scvtf s0,w1; fmov s1,#2.0; fdiv s2,s0,s1; fabs s3,s2; fcvtzu w0,s3',
     'double': 'fmov d0,#9.0; fsqrt d0,d0; fmul d1,d0,d0; fadd d1,d1,d0; fcvt s2,d1; fcvtzs w0,s2',
     'fused': 'fmov s1,#3.0; fmov s2,#5.0; fmsub s1,s2,s1,s2; fneg s1,s1; fcvtzs w0,s1',
@@ -24,7 +41,10 @@ CASES = {
     'stack': 'movi v0.16b,#33; movi v1.16b,#78; stp q0,q1,[sp,#-32]!; ldp q1,q0,[sp],#32; umov w0,v0.b[13]',
     'list': 'sub sp,sp,#32; movi v0.16b,#33; movi v1.16b,#78; st1 {v0.16b,v1.16b},[sp]; ld1 {v2.16b,v3.16b},[sp],#32; umov w0,v3.b[13]',
 }
-REJECT = ('add v1.4s,v2.4s,v3.8h', 'umov w0,v1.b[16]', 'fmov d32,#1.0',
+REJECT = ('xtn2 v1.8b,v0.8h', 'sxtl v1.8h,v0.16b', 'saddl2 v0.8h,v1.8b,v2.8b',
+          'uqshrn v0.8b,v1.8h,#0', 'shrn v0.8b,v1.8h,#9', 'sqxtn2 b0,h0',
+          'fcvtn v0.4s,v1.2d', 'frinta v0.8h,v1.8h', 'fcvtau x0,v1.2d',
+          'add v1.4s,v2.4s,v3.8h', 'umov w0,v1.b[16]', 'fmov d32,#1.0',
           'fadd s1,s2,d3', 'ins v1.s[4],w0', 'shl v1.4s,v2.4s,#32', 'ldr q32,[sp]')
 
 
