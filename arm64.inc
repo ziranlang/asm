@@ -414,6 +414,76 @@ static int a64_address(a64_unit *u, char **v, int n, int i) {
 
 #include "arm64_atomic.inc"
 
+/* Prefetch hints never read guest data or fault on an inaccessible address.
+ * Validate their encoding even though there is no guest cache to update. */
+static int a64_prefetch(a64_unit *u, char **v, int n, int unscaled) {
+  if (n < 2 || n > 4) {
+    return 0;
+  }
+  uint64_t imm;
+  unsigned address;
+  if (!a64_immediate(u, v[0], &imm)) {
+    char *hint = v[0];
+    for (char *p = hint; *p; p++) {
+      *p = (char)tolower((unsigned char)*p);
+    }
+    if (!a64_is(hint, "pldl1keep pldl1strm pldl2keep pldl2strm pldl3keep pldl3strm "
+                      "plil1keep plil1strm plil2keep plil2strm plil3keep plil3strm "
+                      "pstl1keep pstl1strm pstl2keep pstl2strm pstl3keep pstl3strm "
+                      "pldslckeep pldslcstrm plislckeep plislcstrm pstslckeep pstslcstrm")) {
+      return 0;
+    }
+  } else if (imm > 31) {
+    return 0;
+  }
+  if (unscaled) {
+    return a64_base_imm9(u, v + 1, n - 1, &imm) >= 0;
+  }
+  if (v[1][0] != '[') {
+    if (n != 2) {
+      return 0;
+    }
+    if (a64_immediate(u, v[1], &imm)) {
+      return !(imm & 3) && imm + 1048576 < 2097152;
+    }
+    return a64_reloc(u, v[1], 0, &address) && !(address & 3);
+  }
+  char *end = strchr(v[n - 1], ']');
+  if (!end || end[1]) {
+    return 0;
+  }
+  *end = 0;
+  char *base = v[1] + 1;
+  if (a64_reg(base) < 0 || a64_reg(base) == 32 || a64_word_reg(base)) {
+    return 0;
+  }
+  if (n == 2) {
+    return 1;
+  }
+  if (n == 3) {
+    if (!strncmp(v[2], ":lo12:", 6)) {
+      return a64_reloc(u, v[2] + 6, 0, &address) && !(address & 7);
+    }
+    return a64_gpr(v[2], 64) ||
+           (a64_immediate(u, v[2], &imm) && imm <= 32760 && !(imm & 7));
+  }
+  char *mod = v[3];
+  for (char *p = mod; *p && isalpha((unsigned char)*p); p++) {
+    *p = (char)tolower((unsigned char)*p);
+  }
+  char *shift = mod + strspn(mod, "abcdefghijklmnopqrstuvwxyz");
+  if (*shift) {
+    if (!a64_immediate(u, shift, &imm) || (imm && imm != 3)) {
+      return 0;
+    }
+    *shift = 0;
+  } else if (!strcmp(mod, "lsl")) {
+    return 0;
+  }
+  return (a64_gpr(v[2], 32) && a64_is(mod, "uxtw sxtw")) ||
+         (a64_gpr(v[2], 64) && a64_is(mod, "lsl sxtx"));
+}
+
 static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   int load = *op == 'l', pair = a64_is(op, "ldp stp ldpsw ldnp stnp"), i = 1 + pair;
   int size = op[strlen(op) - 1] == 'b'                ? 1
@@ -551,6 +621,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   int w = a64_word_reg(v[0]) ? 32 : 64, d = a64_reg(v[0]);
   uint64_t k = 0;
   const char *cc = a64_cc(n ? v[n - 1] : "");
+  if (a64_is(op, "prfm prfum")) {
+    return a64_prefetch(u, v, n, op[3] == 'u');
+  }
   if (!strcmp(op, "nop")) {
     return !n;
   }
