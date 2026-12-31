@@ -45,7 +45,7 @@ static int a64_lse(a64_unit *u, const char *op, char **v, int n) {
   }
   int size = *suffix == 'b' ? 1 : *suffix == 'h' ? 2 : a64_word_reg(v[0]) ? 4 : 8;
   int width = size == 8 ? 64 : 32, bytes = size * (1 + pair);
-  int base = a64_atomic_base(u, v + address, 1, NULL);
+  int base = a64_base_imm9(u, v + address, 1, NULL);
   if (base < 0 || !a64_gpr(v[0], width) || (!store && !a64_gpr(v[1], width)) ||
       (pair && (!a64_casp_regs(v, width) || !a64_casp_regs(v + 2, width)))) {
     return 0;

@@ -42,8 +42,8 @@ static int a64_barrier(a64_unit *u, const char *op, char **v, int n) {
                           : "sy ld st ish ishld ishst nsh nshld nshst osh oshld oshst");
 }
 
-/* Only the unscaled RCpc forms accept a nonzero signed imm9. */
-static int a64_atomic_base(a64_unit *u, char **v, int n, uint64_t *imm9) {
+/* Pass NULL for forms that allow only a zero offset. */
+static int a64_base_imm9(a64_unit *u, char **v, int n, uint64_t *imm9) {
   if ((n != 1 && n != 2) || *v[0] != '[') {
     return -1;
   }
@@ -123,7 +123,7 @@ static int a64_atomic(a64_unit *u, const char *op, char **v, int n) {
     width = size == 4 || !word ? 64 : 32;
   }
   uint64_t offset = 0;
-  int base = a64_atomic_base(u, v + address, n - address, unscaled ? &offset : NULL);
+  int base = a64_base_imm9(u, v + address, n - address, unscaled ? &offset : NULL);
   if (base < 0 || !a64_gpr(v[status], width) ||
       (pair && (!a64_gpr(v[status + 1], width) || (load && data == second)))) {
     return 0;

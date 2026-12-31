@@ -424,7 +424,17 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   if (n <= i) {
     return 0;
   }
-  if (*v[i] != '[') {
+  if (op[2] == 't') {
+    /* All guest memory is user memory. LDTR/STTR use ordinary byte accesses
+     * with an unscaled signed offset, no writeback and no atomic alignment. */
+    uint64_t offset;
+    int base = a64_base_imm9(u, v + i, n - i, &offset);
+    int width = size == 8 || (sign && (size == 4 || !a64_word_reg(v[0]))) ? 64 : 32;
+    if (base < 0 || !a64_gpr(v[0], width)) {
+      return 0;
+    }
+    a64_emit(u, "a=r%d+%lluULL;", base, (unsigned long long)offset);
+  } else if (*v[i] != '[') {
     if (!load || pair || n != 2) {
       return 0;
     }
@@ -457,7 +467,7 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
     if (load) {
       a64_emit(u, "t=0;for(i=0;i<%d;i++)t|=(unsigned long long)m[a+i]<<(8*i);", size);
       if (sign) {
-        a64_emit(u, "t=(long long)(t<<%d)>>%d;", 64 - size * 8, 64 - size * 8);
+        a64_emit(u, "t=(t^(1ULL<<%d))-(1ULL<<%d);", size * 8 - 1, size * 8 - 1);
       }
       a64_emit(u, "r%d=%st;", r, a64_word_reg(v[j]) ? "(unsigned)" : "");
     } else {
@@ -660,7 +670,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     return 0;
   }
   if (a64_is(op, "ldr str ldrb strb ldrh strh ldrsw ldrsh ldrsb ldur stur ldurb sturb "
-                 "ldurh sturh ldursb ldursh ldursw ldp stp ldpsw ldnp stnp")) {
+                 "ldurh sturh ldursb ldursh ldursw ldp stp ldpsw ldnp stnp "
+                 "ldtr sttr ldtrb sttrb ldtrh sttrh ldtrsb ldtrsh ldtrsw")) {
     return a64_mem(u, op, v, n);
   }
   if (a64_is(op, "adr adrp")) {
