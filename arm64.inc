@@ -14,13 +14,14 @@ typedef struct {
   unsigned pc, line;
   int data;
   uint64_t constant;
+  unsigned got;
 } a64_label;
 
 typedef struct {
   char *out;
   size_t used, cap;
   a64_label *labels;
-  unsigned count, pc, line, entry, bytes, physical;
+  unsigned count, pc, line, entry, bytes, physical, got_end, text_end;
   char token[64];
   int data, pass, failed, indirect;
   unsigned char *targets;
@@ -138,19 +139,59 @@ static a64_label *a64_lookup(a64_unit *u, const char *s) {
   return hit;
 }
 
-static int a64_value(a64_unit *u, const char *s, const char *dst) {
+/* Apply the addend to S before selecting the page or low twelve bits.
+ * The local GOT follows the data section and contains 8-byte addresses. */
+static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
+  char *suffix = strpbrk(name, "+-");
+  uint64_t delta = 0;
+  if (suffix) {
+    if (got || !a64_num(suffix + 1, &delta) || delta > 65535) {
+      return 0;
+    }
+    if (*suffix == '-') {
+      delta = 0 - delta;
+    }
+    *suffix = 0;
+  }
+  a64_label *l = a64_lookup(u, name);
+  if (!l || l->data == 2) {
+    return 0;
+  }
+  uint64_t value = l->pc + delta;
+  if (value > UINT32_MAX) {
+    return 0;
+  }
+  if (!l->data && value < u->text_end) {
+    u->targets[value / 4] = 1;
+  }
+  if (got) {
+    if (!l->got) {
+      if (u->got_end > 32760) {
+        return 0;
+      }
+      l->got = u->got_end;
+      u->got_end += 8;
+    }
+    value = l->got;
+  }
+  *address = (unsigned)value;
+  return 1;
+}
+
+static int a64_value(a64_unit *u, char *s, const char *dst) {
   int r = a64_reg(s);
   uint64_t v;
   if (r >= 0) {
     a64_emit(u, "%s=%sr%d;", dst, *s == 'w' ? "(unsigned)" : "", r);
     return 1;
   }
-  if (!strncmp(s, ":lo12:", 6)) {
-    a64_label *l = a64_lookup(u, s + 6);
-    if (!l) {
+  int got = !strncmp(s, ":got_lo12:", 10);
+  if (got || !strncmp(s, ":lo12:", 6)) {
+    unsigned address;
+    if (!a64_reloc(u, s + (got ? 10 : 6), got, &address)) {
       return 0;
     }
-    v = l->pc & 4095;
+    v = address & 4095;
   } else if (!a64_num(s, &v)) {
     a64_label *l = a64_lookup(u, s + (*s == '#'));
     if (!l || l->data != 2) {
@@ -382,6 +423,17 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     a64_label *l = a64_lookup(u, v[n - 1]);
+    /* An unresolved console symbol uses the AAPCS64 int argument/result in
+     * W0. BL installs a continuation, whereas B keeps the incoming LR. */
+    if (!l && n == 1 && a64_is(op, "bl b") && a64_is(v[0], "putchar getchar")) {
+      if (!strcmp(op, "bl")) {
+        u->targets[u->pc / 4 + 1] = 1;
+        a64_emit(u, "r30=%u;", u->pc + 4);
+      }
+      a64_emit(u, "r0=(unsigned)%s;a=r30;goto dispatch;",
+               *v[0] == 'p' ? "putchar((int)(unsigned)r0)" : "getchar()");
+      return 1;
+    }
     if (!l || l->data) {
       return 0;
     }
@@ -420,14 +472,17 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     return a64_mem(u, op, v, n);
   }
   if (a64_is(op, "adr adrp")) {
-    a64_label *l = a64_lookup(u, v[1]);
-    if (n != 2 || !l) {
+    unsigned address;
+    int got = !strncmp(v[1], ":got:", 5), page = !strncmp(v[1], ":pg_hi21:", 9);
+    if (n != 2 || w != 64 || ((got || page) && !op[3]) ||
+        !a64_reloc(u,
+                   v[1] + (got    ? 5
+                           : page ? 9
+                                  : 0),
+                   got, &address)) {
       return 0;
     }
-    if (!l->data) {
-      u->targets[l->pc / 4] = 1;
-    }
-    a64_emit(u, "r%d=%u;", d, l->pc & (!op[3] ? ~0u : ~4095u));
+    a64_emit(u, "r%d=%u;", d, address & (op[3] ? ~4095u : ~0u));
     return 1;
   }
   if (a64_is(op, "bfm ubfm sbfm bfc bfi bfxil ubfx sbfx ubfiz sbfiz")) {
@@ -531,7 +586,8 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       d = 32;
       op = !strcmp(op, "tst") ? "ands" : strstr(op, "cmn") ? "adds" : "subs";
     }
-    if (a64_is(op, "madd msub mul mneg smull umull smaddl umaddl smsubl umsubl")) {
+    if (a64_is(op, "madd msub mul mneg smull umull smaddl umaddl smsubl umsubl smnegl "
+                   "umnegl")) {
       int acc = strstr(op, "add") || strstr(op, "sub");
       if (n != 3 + acc) {
         return 0;
@@ -543,7 +599,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
         a64_emit(u, "a=(int)a;b=(int)b;");
       }
       a64_emit(u, "t=%s%sa*b;", acc ? "t" : "",
-               strstr(op, "sub") || !strcmp(op, "mneg") ? "-" : "+");
+               strstr(op, "sub") || strstr(op, "neg") ? "-" : "+");
     } else if (a64_is(op, "lsl lsr asr ror lslv lsrv asrv rorv")) {
       if (n != 3) {
         return 0;
@@ -636,7 +692,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], 0, u->line, 2, k};
+      u->labels[u->count++] = (a64_label){v[0], 0, u->line, 2, k, 0};
     }
     return 1;
   }
@@ -662,7 +718,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0};
+      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0};
     }
     u->bytes += k;
     return 1;
@@ -729,7 +785,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -862,8 +918,9 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #ifdef ZIRAN_ASM_ARM64_VECTOR
   a64_vector_prelude(u);
 #endif
-  a64_emit(u, "#include <stdlib.h>\nint main(void){static unsigned char "
-              "m[65536];unsigned long long a,b,t,lo,p,q;unsigned N=0,Z=0,C=0,V=0,i;\n");
+  a64_emit(
+      u, "#include <stdlib.h>\n#include <stdio.h>\nint main(void){static unsigned char "
+         "m[65536];unsigned long long a,b,t,lo,p,q;unsigned N=0,Z=0,C=0,V=0,i;\n");
   for (int i = 0; i <= 32; i++) {
     a64_emit(u, "unsigned long long r%d=%d;", i, i == 31 ? 65536 : 0);
   }
@@ -872,7 +929,9 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #endif
   for (u->pass = 0; u->pass < 2; u->pass++) {
     if (u->pass) {
-      a64_emit(u, "goto L%u;", u->entry ? u->entry : 4);
+      u->text_end = u->pc;
+      u->got_end = (u->bytes + 7) & ~7u;
+      a64_emit(u, "goto init;");
     }
     u->line = 0;
     u->physical = 1;
@@ -931,7 +990,15 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       a64_emit(u, "if(a==%u)goto L%u;", i, i);
     }
   }
-  a64_emit(u, "abort();}\n");
+  a64_emit(u, "abort();init:;");
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i;
+    if (l->got) {
+      a64_emit(u, "for(i=0;i<8;i++)m[%u+i]=(unsigned char)(%uULL>>(8*i));", l->got,
+               l->pc);
+    }
+  }
+  a64_emit(u, "goto L%u;}\n", u->entry ? u->entry : 4);
   if (!u->failed) {
     *program = u->out;
     ok = 1;

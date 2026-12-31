@@ -6,7 +6,47 @@ import tempfile
 
 MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[1]
+# Freestanding Linux AArch64 reference routines use real stdin and stdout.
+# Keep these separate from the source sent to the ZX frontend.
+CONSOLE = """
+.text
+putchar:
+ sub sp,sp,#16
+ strb w0,[sp]
+ mov x0,#1
+ mov x1,sp
+ mov x2,#1
+ mov x8,#64
+ svc #0
+ b 1f
+getchar:
+ sub sp,sp,#16
+ mov x0,#0
+ mov x1,sp
+ mov x2,#1
+ mov x8,#63
+ svc #0
+1:
+ cmp x0,#1
+ ldrb w0,[sp]
+ csinv w0,w0,wzr,eq
+ add sp,sp,#16
+ ret
+"""
+INPUT = {'echo': b'Z', 'gettail': b'\xfe', 'binary': b'\xff', 'eof': b'', 'puttail': b'', 'nested': b''}
 CASES = {
+    'echo': 'stp x29,x30,[sp,#-16]!; bl getchar; bl putchar; ldp x29,x30,[sp],#16; add w0,w0,#1; ret',
+    'gettail': 'b getchar',
+    'puttail': 'mov w0,#321; b putchar',
+    'nested': 'stp x29,x30,[sp,#-16]!; bl fn; add w0,w0,#3; ldp x29,x30,[sp],#16; ret; fn: mov w0,#65; b putchar',
+    'binary': 'stp x29,x30,[sp,#-16]!; bl getchar; ldp x29,x30,[sp],#16; b putchar',
+    'eof': 'stp x29,x30,[sp,#-16]!; bl getchar; cmn w0,#1; cset w0,eq; ldp x29,x30,[sp],#16; ret',
+    'shadow': 'stp x29,x30,[sp,#-16]!; bl getchar; ldp x29,x30,[sp],#16; b putchar; getchar: mov w0,#21; ret; putchar: add w0,w0,#42; ret',
+    'got': 'adrp x1,:got:item; ldr x1,[x1,:got_lo12:item]; ldr w0,[x1]; ret; .data; .globl item; item: .word 123',
+    'addend': 'adrp x1,item+4100; ldr w0,[x1,:lo12:item+4100]; ret; .data; item: .zero 4100; .word 97',
+    'negative': 'adrp x1,item-4; add x1,x1,:lo12:item-4; ldr w0,[x1]; ret; .data; .word 77; item: .word 33',
+    'negatewide': 'mov w1,#-17; mov w2,#4; smnegl x0,w1,w2; umnegl x3,w1,w2; sub x3,x0,x3; add x0,x0,x3,lsr #32; ret',
+
     'nzcv': 'mov x2,#0xa0000000; msr NZCV,x2; cset w0,mi; mrs x3,NZCV; add x0,x0,x3,lsr #28; ret',
     'retreg': 'adr x1,next; ret x1; mov w0,#0; ret; next: mov w0,#66; ret',
     'tail': 'mov w0,#9; b fn; mov w0,#0; fn: add w0,w0,#7; ret',
@@ -76,8 +116,8 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
             source = '.text\n.global main\nmain: ' + body.replace('; ', '\n') + '\n'
         wrapper = '.text\n.global _start\n_start: bl main\nmov x8,#93\nsvc #0\n'
         check('clang-19', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld-19',
-              '-x', 'assembler', '-', '-o', ref, input=(wrapper + source).encode())
-        expected = run('qemu-aarch64', ref)
+              '-x', 'assembler', '-', '-o', ref, input=(wrapper + source + (CONSOLE if name in INPUT else '')).encode())
+        expected = run('qemu-aarch64', ref, input=INPUT.get(name, b''))
         assert expected.returncode >= 0 and not expected.stderr, expected
         asm = tmp / (name + '.aarch64.s')
         asm.write_text(source)
@@ -86,8 +126,8 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
             check(ROOT / 'build/ziran-compile', 'build', entry, '--target', 'zx', '-o', image)
             entry.unlink()
             check(ROOT / 'spec/zx-spec/build/zx01-check', image)
-            actual = run(ROOT / 'build/ziran-run', image)
+            actual = run(ROOT / 'build/ziran-run', image, input=INPUT.get(name, b''))
             assert (actual.returncode, actual.stdout, actual.stderr) == (
-                expected.returncode, b'', b''), (entry, expected, actual)
+                expected.returncode, expected.stdout, b''), (entry, expected, actual)
             image.unlink()
         print(name, actual.returncode)
