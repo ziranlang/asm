@@ -261,6 +261,45 @@ static a64_label *a64_lookup(a64_unit *u, const char *s) {
   return hit;
 }
 
+/* LLVM global merging emits an interior pointer as (record+field)+index.
+ * Separate one symbolic base from signed numeric offsets, retaining the
+ * base's defining unit for alias chains. The input is pass-local storage. */
+static int a64_offset(char **name, uint64_t *delta) {
+  char *p = *name;
+  unsigned depth = 0;
+  while (*p == '(') {
+    ++depth;
+    ++p;
+  }
+  *name = p;
+  char *end = p + strcspn(p, "()+-");
+  if (end == p) {
+    return 0;
+  }
+  *delta = 0;
+  p = end;
+  while (*p) {
+    if (*p == ')' && depth) {
+      --depth;
+      ++p;
+      continue;
+    }
+    if ((*p != '+' && *p != '-') || !isdigit((unsigned char)p[1])) {
+      return 0;
+    }
+    char *next;
+    errno = 0;
+    long long part = strtoll(p, &next, 0);
+    if (errno || part < -65535 || part > 65535) {
+      return 0;
+    }
+    *delta += (uint64_t)part;
+    p = next;
+  }
+  *end = 0;
+  return !depth;
+}
+
 static int a64_resolve_aliases(a64_unit *u) {
   /* Resolve .set chains before instructions or data refer to them. */
   for (unsigned i = 0; i < u->count; i++) {
@@ -270,10 +309,12 @@ static int a64_resolve_aliases(a64_unit *u) {
     }
     u->physical = l->line;
     snprintf(u->token, sizeof u->token, "%.63s", l->name);
+    uint64_t offset = 0;
     while (target->alias) {
       if (target->data == 3) {
         return 0;
       }
+      offset += target->constant;
       target->data = 3;
       u->file = target->file;
       target = a64_lookup(u, target->alias);
@@ -284,9 +325,16 @@ static int a64_resolve_aliases(a64_unit *u) {
     while (l->alias) {
       u->file = l->file;
       a64_label *next = a64_lookup(u, l->alias);
-      l->pc = target->pc;
+      uint64_t address = target->pc + offset;
+      if (target->data != 2 && ((target->data != 1 && offset) ||
+                                (target->data == 1 && (address < 4096 || address > 32768)))) {
+        return 0;
+      }
+      l->pc = target->data == 2 ? 0 : (unsigned)address;
       l->data = target->data;
-      l->constant = target->constant;
+      uint64_t part = l->constant;
+      l->constant = target->constant + offset;
+      offset -= part;
       l->alias = NULL;
       if (!l->data && (!strcmp(l->name, "main") || (!u->entry && !strcmp(l->name, "_start")))) {
         u->entry = l->pc;
@@ -401,16 +449,10 @@ enum { a64_direct, a64_got, a64_tprel, a64_gottprel };
 static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
   int got = kind == a64_got || kind == a64_gottprel;
   int tls = kind == a64_tprel || kind == a64_gottprel;
-  char *suffix = strpbrk(name, "+-");
+  int suffix = strpbrk(name, "()+-") != NULL;
   uint64_t delta = 0;
-  if (suffix) {
-    if (got || !a64_num(suffix + 1, &delta) || delta > 65535) {
-      return 0;
-    }
-    if (*suffix == '-') {
-      delta = 0 - delta;
-    }
-    *suffix = 0;
+  if (suffix && (got || !a64_offset(&name, &delta))) {
+    return 0;
   }
   a64_label *l = a64_lookup(u, name);
   a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
@@ -1444,7 +1486,7 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
   if (a64_immediate(u, s, value)) {
     return 1;
   }
-  int scaled = *s == '(';
+  int scaled = *s == '(' && strstr(s, ")>>2");
   if (scaled) {
     char *end = strchr(++s, ')');
     if (!end || strcmp(end, ")>>2")) {
@@ -1543,6 +1585,9 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         return 0;
       }
       char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
+      if (alias && !a64_offset(&alias, &k)) {
+        return 0;
+      }
       u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0, 0, 0};
     }
     return 1;
@@ -1597,8 +1642,13 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return 0;
   }
   if (a64_is(op, ".zero .space .skip")) {
-    if (n != 1 || !a64_num(v[0], &k) || k > 32768 - u->bytes) {
+    uint64_t fill = 0;
+    if (n > 2 || !a64_num(v[0], &k) || k > 32768 - u->bytes ||
+        (n == 2 && (!a64_num(v[1], &fill) || fill > 255 || (fill && u->data == a64_tbss)))) {
       return 0;
+    }
+    if (u->pass && fill) {
+      memset(u->initializers + u->bytes, (int)fill, (size_t)k);
     }
     u->bytes += k;
     return 1;
