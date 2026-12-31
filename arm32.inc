@@ -1,3 +1,5 @@
+#ifndef A32_LOWER_INCLUDED
+#define A32_LOWER_INCLUDED
 /* Like portable.inc, emit typed C and direct jumps. ARM needs its own parser:
  * predication, shifter carry and the link register have no x86 equivalent.
  * Only compiler-owned names and parsed numbers enter generated source. */
@@ -380,9 +382,18 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
       return 1;
     }
     A32_OUT("addr=%u;", s->lines[i].address);
-    return a32_transfer(s, 1, d, width, strchr(op, 's') != NULL);
+    return a32_transfer(s, 1, d, width, load && width < 4 && op[3] == 's');
   }
-  int base = a32_reg(a[1]), post = count > l->close;
+  int pair = a32_in("ldrd strd", op), second = -1;
+  if (pair) {
+    second = a32_reg(a[1]);
+    if (second < 0 || second >= 15 || count < 3) {
+      return 0;
+    }
+    a++;
+    count--;
+  }
+  int base = a32_reg(a[1]), post = count + pair > l->close;
   if (base < 0 || base >= 15 || l->close < 2) {
     return 0;
   }
@@ -395,8 +406,14 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
     return 0;
   }
   A32_OUT("k=(x%sy)&4294967295u;addr=%s;", negative ? "-" : "+", post ? "x" : "k");
-  if (!a32_transfer(s, load, d, width, strchr(op, 's') != NULL)) {
+  if (!a32_transfer(s, load, d, width, load && width < 4 && op[3] == 's')) {
     return 0;
+  }
+  if (pair) {
+    A32_OUT("addr+=4;");
+    if (!a32_transfer(s, load, second, 4, 0)) {
+      return 0;
+    }
   }
   if (post || l->write) {
     A32_OUT("r%d=k;", base);
@@ -454,6 +471,104 @@ static int a32_multi(a32_state *s, char *op, char **a, int count) {
   return 1;
 }
 
+/* Preserve all source registers until the full result has been computed. */
+static int a32_multiply(a32_state *s, const char *op, char **a, int count, int flags) {
+  int div = a32_in("udiv sdiv", op), wide = strlen(op) == 5;
+  if (count != (div ? 3 : 4)) {
+    return 0;
+  }
+  int r[4];
+  for (int i = 0; i < count; i++) {
+    r[i] = a32_reg(a[i]);
+    if (r[i] < 0 || r[i] >= 15) {
+      return 0;
+    }
+  }
+  A32_OUT("x=r%d;y=r%d;", r[1 + wide], r[2 + wide]);
+  if (div) {
+    if (*op == 's') {
+      A32_OUT("h=(x^y)>>31;if(x>>31)x=4294967296ULL-x;if(y>>31)y=4294967296ULL-y;");
+    }
+    A32_OUT("t=0;if(y)t=x/y;");
+    if (*op == 's') {
+      A32_OUT("if(h)t=0ULL-t;");
+    }
+  } else if (wide) {
+    A32_OUT("t=x*y;");
+    if (*op == 's') {
+      A32_OUT("if(x>>31)t-=y<<32;if(y>>31)t-=x<<32;");
+    }
+    if (op[3] == 'a') {
+      A32_OUT("t+=r%d+(r%d<<32);", r[0], r[1]);
+    }
+    if (flags) {
+      A32_OUT("n=(t>>63)&1;z=t==0;");
+    }
+    A32_OUT("r%d=(t>>32)&4294967295u;", r[1]);
+  } else {
+    A32_OUT("t=r%d%sx*y;", r[3], op[2] == 's' ? "-" : "+");
+  }
+  A32_OUT("r%d=t&4294967295u;", r[0]);
+  return 1;
+}
+
+static int a32_bits(a32_state *s, const char *op, char **a, int count) {
+  int d = a32_reg(a[0]);
+  if (count < 2 || d < 0 || d >= 15) {
+    return 0;
+  }
+  if (a32_in("ubfx sbfx bfi bfc", op)) {
+    unsigned lo, w;
+    int clear = !strcmp(op, "bfc");
+    if (count != 4 - clear || !a32_number(a[count - 2], &lo) ||
+        !a32_number(a[count - 1], &w) || lo >= 32 || !w || w > 32 - lo) {
+      return 0;
+    }
+    unsigned mask = UINT32_MAX >> (32 - w);
+    if (clear) {
+      A32_OUT("y=0;");
+    } else if (!a32_value(s, "y", a[1])) {
+      return 0;
+    }
+    if (*op == 'b') {
+      A32_OUT("t=(r%d&%uu)|((y&%uu)<<%u);", d, ~(mask << lo), mask, lo);
+    } else {
+      A32_OUT("t=(y>>%u)&%uu;", lo, mask);
+      if (*op == 's') {
+        A32_OUT("if(t&%uu)t|=%uu;", 1u << (w - 1), ~mask);
+      }
+    }
+  } else if (a32_in("uxtb uxth sxtb sxth", op)) {
+    if (!a32_operand(s, a + 1, count - 1)) {
+      return 0;
+    }
+    unsigned mask = op[3] == 'b' ? 255 : 65535;
+    A32_OUT("t=y&%u;", mask);
+    if (*op == 's') {
+      A32_OUT("if(t&%u)t|=%uu;", (mask + 1) / 2, ~mask);
+    }
+  } else {
+    if (count != 2 || !a32_value(s, "y", a[1])) {
+      return 0;
+    }
+    if (!strcmp(op, "clz")) {
+      A32_OUT("t=0;while(t<32&&!(y&2147483648u)){t++;y<<=1;}");
+    } else if (!strcmp(op, "rbit")) {
+      A32_OUT("t=0;k=32;while(k){t=(t<<1)|(y&1);y>>=1;k--;}");
+    } else {
+      A32_OUT("t=((y&16711935)<<8)|((y>>8)&16711935);");
+      if (!strcmp(op, "rev")) {
+        A32_OUT("t=((t&65535)<<16)|(t>>16);");
+      }
+      if (!strcmp(op, "revsh")) {
+        A32_OUT("t&=65535;if(t&32768)t|=4294901760u;");
+      }
+    }
+  }
+  A32_OUT("r%d=t;", d);
+  return 1;
+}
+
 static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (!strcmp(op, "nop")) {
     return count == 0;
@@ -461,10 +576,16 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (!count) {
     return 0;
   }
+  if (a32_in("mla mls umull smull umlal smlal udiv sdiv", op)) {
+    return a32_multiply(s, op, a, count, flags);
+  }
+  if (a32_in("ubfx sbfx bfi bfc uxtb uxth sxtb sxth clz rbit rev rev16 revsh", op)) {
+    return a32_bits(s, op, a, count);
+  }
   if (a32_in("push pop ldm ldmia ldmdb stm stmia stmdb", op)) {
     return a32_multi(s, op, a, count);
   }
-  if (a32_in("ldr str ldrb strb ldrh strh ldrsh ldrsb", op)) {
+  if (a32_in("ldr str ldrb strb ldrh strh ldrsh ldrsb ldrd strd", op)) {
     return a32_memory(s, op, a, count);
   }
   if (a32_in("b bl bx blx cbz cbnz", op)) {
@@ -540,7 +661,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
     return 1;
   }
   int cc = 14;
-  if (len > 2 && !a32_in("adcs sbcs rscs movs bics teq mls lsls muls", op)) {
+  if (len > 2 && !a32_in("adcs sbcs rscs movs bics teq mls lsls muls umulls smulls "
+                         "umlals smlals umlal smlal",
+                         op)) {
     int cond = a32_condition(op + len - 2);
     if (cond >= 0) {
       cc = cond;
@@ -708,3 +831,4 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
   free(s.lines);
   return ok;
 }
+#endif

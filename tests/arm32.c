@@ -1,4 +1,6 @@
+#ifndef ZIRAN_ASM_API
 #define ZIRAN_ASM_API
+#endif
 #include "../arm32.inc"
 
 int main(void) {

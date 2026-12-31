@@ -6,6 +6,14 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parents[2] / 'build'
 CASES = {
+    'divide': 'mvn r1,#122; mov r2,#3; sdiv r0,r1,r2; udiv r3,r1,r2; eor r0,r0,r3',
+    'long': 'mvn r1,#1; mov r2,#7; smull r3,r4,r1,r2; umlal r3,r4,r1,r2; add r0,r3,r4',
+    'accumulate': 'mov r1,#5; mov r2,#8; mla r3,r1,r2,r1; mls r0,r1,r2,r3',
+    'pair': 'mov r2,#29; mov r3,#13; strd r2,r3,[sp,#-8]!; ldrd r0,r1,[sp],#8; sub r0,r0,r1',
+    'bits': 'movw r1,#0xabcd; ubfx r0,r1,#4,#8; bfc r0,#5,#3; bfi r0,r1,#6,#2; sbfx r2,r0,#3,#5; eor r0,r0,r2',
+    'reverse': 'movw r1,#0x8100; rev r0,r1; rbit r2,r0; clz r3,r1; add r0,r2,r3',
+    'extend': 'movw r1,#0x8bff; sxtb r2,r1,ror #8; sxth r3,r1; add r0,r2,r3,asr #8',
+    'borrow': 'mov r0,#1; cmp r0,#2; sbcs r1,r0,#1; adc r0,r1,#29',
     'loop': 'mov r0,#0; mov r1,#9; 1: add r0,r0,r1; subs r1,r1,#1; bne 1b',
     'carry': 'mvn r1,#0; adds r1,r1,#1; adc r0,r1,#37',
     'shift': 'mov r0,#5; mov r2,#32; lsrs r3,r0,r2; adc r0,r3,r0,lsl #3',
@@ -28,7 +36,7 @@ def compare(tmp, name, mode, body):
     expected = run(['qemu-arm', tmp / 'ref'], timeout=5)
     assert expected.returncode >= 0, src
     c = src.with_suffix('.c')
-    c.write_bytes(run([tmp / 'lower'], input=src.read_bytes(), capture_output=True, check=True).stdout)
+    c.write_bytes(run([tmp / 'lower'], input=src.read_bytes(), stdout=-1, check=True).stdout)
     image = c.with_suffix('.zx')
     run([BUILD / 'ziran-compile', 'build', c, '--target', 'zx', '-o', image], check=True)
     actual = run([BUILD / 'ziran-run', image], timeout=5, capture_output=True)
