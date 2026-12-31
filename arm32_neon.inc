@@ -138,3 +138,63 @@ static int a32_doubling(a32_state *s, const char *op, char **a, int count, int w
   A32_OUT("R[vi]=t>>%d;}", high ? w : 0);
   return a32_vwrite(s, d, high ? w : 2 * w);
 }
+
+/* Sign-extend before shifting. At the full source width signed and unsigned
+ * lanes produce the same bits, so the encoding also accepts .iN. */
+static int a32_shift_long(a32_state *s, char **a, int count, char kind, int w) {
+  a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
+  unsigned shift;
+  if (count != 3 || d.size != 128 || src.size != 64 || w > 32 || *a[2] != '#' ||
+      !a32_number(a[2], &shift) || !shift || shift > (unsigned)w ||
+      !(kind == 's' || kind == 'u' || (kind == 'i' && shift == (unsigned)w)) ||
+      !a32_vread(s, src, "A", w)) {
+    return 0;
+  }
+  unsigned bias = kind == 's' ? 1u << (w - 1) : 0;
+  A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=((A[vi]^%uu)-%uu)<<%u;", 64 / w, bias, bias,
+          shift);
+  return a32_vwrite(s, d, 2 * w);
+}
+
+/* VPADDL and VPADAL pair adjacent lanes within one D or Q register. The
+ * non-widening forms instead concatenate the reductions of two D inputs. */
+static int a32_pairwise(a32_state *s, const char *op, char **a, int count, char kind,
+                        int w) {
+  a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
+  int acc = !strcmp(op, "vpadal"), wide = acc || !strcmp(op, "vpaddl");
+  /* In the two-operand spelling of VPADD/VPMIN/VPMAX, Vd is also Vn. */
+  if (!wide && count == 2) {
+    src = d;
+  }
+  if ((wide && count != 2) || w > 32 || d.size < 64 || d.size != src.size ||
+      !(kind == 's' || kind == 'u' || (kind == 'i' && !strcmp(op, "vpadd"))) ||
+      !a32_vread(s, src, "A", w)) {
+    return 0;
+  }
+  unsigned bias = kind == 's' ? 1u << (w - 1) : 0;
+  if (wide) {
+    if (acc && !a32_vread(s, d, "D", 2 * w)) {
+      return 0;
+    }
+    A32_OUT("for(vi=0;vi<%d;vi++){va=(A[2*vi]^%uu)-%uu;vb=(A[2*vi+1]^%uu)-%uu;"
+            "R[vi]=%sva+vb;}",
+            d.size / (2 * w), bias, bias, bias, bias, acc ? "D[vi]+" : "");
+    return a32_vwrite(s, d, 2 * w);
+  }
+  a32_vec right = a32_vreg(a[count - 1]);
+  if (d.size != 64 || right.size != 64 || !a32_vread(s, right, "B", w)) {
+    return 0;
+  }
+  int pairs = 32 / w;
+  for (int i = 0; i < 2; i++) {
+    const char *buf = i ? "B" : "A";
+    A32_OUT("for(vi=0;vi<%d;vi++){va=%s[2*vi];vb=%s[2*vi+1];", pairs, buf, buf);
+    if (!strcmp(op, "vpadd")) {
+      A32_OUT("R[vi+%d]=va+vb;}", i * pairs);
+    } else {
+      A32_OUT("R[vi+%d]=(va^%uu)%s(vb^%uu)?va:vb;}", i * pairs, bias,
+              !strcmp(op, "vpmax") ? ">" : "<", bias);
+    }
+  }
+  return a32_vwrite(s, d, w);
+}

@@ -509,6 +509,12 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (!strcmp(op, "vshll")) {
+    return a32_shift_long(s, a, count, kind, w);
+  }
+  if (a32_in("vpaddl vpadal vpadd vpmax vpmin", op)) {
+    return a32_pairwise(s, op, a, count, kind, w);
+  }
   if (doubling) {
     return kind == 's' && a32_doubling(s, op, a, count, w);
   }
@@ -723,7 +729,7 @@ static int a32_vector(a32_state *s, char *op, char **a, int count) {
     type = op + strlen(op);
   }
   size_t len = strlen(op);
-  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt vmlal vqdmlal vabal", op)
+  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt vmlal vqdmlal vabal vpadal", op)
                ? a32_condition(op + len - 2)
                : -1;
   if (s->left && s->it[--s->left] != (cc < 0 ? 14 : cc)) {
