@@ -1145,24 +1145,39 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
 #include "arm32_vector.inc"
 #endif
-/* Clang emits one inline (target-(anchor+4))/2 per TBB/TBH slot. Keep
+/* Clang subtracts the instruction plus four, GCC the inline table label. Keep
  * code labels as direct control flow: guest label IDs are not byte offsets
  * and truncating their differences to the encoded width would misbranch. */
 static int a32_table_entry(a32_state *s, a32_line *l, int width) {
   char target[256], anchor[256];
   int end = 0;
-  if (l->count != 1 || !l->thumb ||
-      sscanf(l->arg[0], "(%255[^-]-(%255[^+]+4))/2%n", target, anchor, &end) != 2 ||
-      !end || l->arg[0][end]) {
+  if (l->count != 1 || !l->thumb) {
+    return 0;
+  }
+  int clang =
+      sscanf(l->arg[0], "(%255[^-]-(%255[^+]+4))/2%n", target, anchor, &end) == 2 &&
+      end;
+  if (!clang &&
+      sscanf(l->arg[0], "(%255[^-]-%255[^)])/2%n", target, anchor, &end) != 2) {
     return 0;
   }
   int i = a32_lookup(s, anchor), j = a32_lookup(s, target);
-  if (i < 0 || j <= s->index || !s->lines[j].thumb ||
+  if (!end || l->arg[0][end] || i < 0 || i > s->index || j <= s->index ||
+      s->lines[i].file != l->file || s->lines[j].file != l->file ||
       s->lines[j].address != 65537u + 4u * j) {
     return 0;
   }
-  while (i < s->index && !s->lines[i].op) {
-    i++;
+  if (clang) {
+    while (i < s->index && !s->lines[i].op) {
+      i++;
+    }
+  } else {
+    do {
+      i--;
+    } while (i >= 0 && !s->lines[i].op);
+    if (i < 0 || s->lines[i].file != l->file) {
+      return 0;
+    }
   }
   if (i >= s->index || !s->lines[i].thumb ||
       strcmp(s->lines[i].op, width == 1 ? "tbb" : "tbh")) {
@@ -1360,9 +1375,21 @@ static int a32_relative_entry(a32_state *s, const char *expr, int width,
   if (sscanf(expr, "%255[^-]-%255[^-]%n", target, table, &end) != 2 || expr[end]) {
     return 0;
   }
+  /* GCC's Thumb word tables use BX and explicitly set bit zero. Guest
+   * Thumb labels already carry that bit, so consume the tag exactly once. */
+  char *tag = strchr(target, '+');
+  if (tag) {
+    if (width != 4 || strcmp(tag, "+1") || !s->lines[s->index].thumb) {
+      return 0;
+    }
+    *tag = 0;
+  }
   int i = a32_lookup(s, target), j = a32_lookup(s, table);
   if (i < 0 || j < 0 || s->lines[i].address != 65536u + 4u * i + s->lines[i].thumb ||
-      s->lines[j].tls) {
+      s->lines[j].tls ||
+      (tag && (!s->lines[i].thumb || s->lines[j].address >= 32768 ||
+               s->lines[i].file != s->lines[s->index].file ||
+               s->lines[j].file != s->lines[s->index].file))) {
     return 0;
   }
   a32_line *base = &s->lines[j];
