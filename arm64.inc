@@ -1112,7 +1112,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       u->text_end = u->pc;
       u->got_end = (u->bytes + 7) & ~7u;
       if (u->exclusive) {
-        a64_emit(u, ARM_MONITOR_DECL);
+        a64_emit(u, ARM_MONITOR_DECL "unsigned a64_pair=0;");
       }
       a64_emit(u, "goto init;");
     }

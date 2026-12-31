@@ -114,9 +114,9 @@ if __name__ == '__main__':
                                    'stlxrb w0,x2,[sp]', 'ldxrh x1,[sp]', 'stlr sp,[x1]',
                                    'ldaxr x0,[x1]!', 'stxr w0,w2,[x1],#4', 'ldaxr w1,[x0,x2]',
                                    'clrex #16', 'isb ish', 'dmb nonsense', 'dsb #16'], '')
-        # Do not silently approximate pair exclusives, LSE or speculation barriers.
-        for ins in ('ldxp x0,x1,[x2]', 'stlxp w3,x0,x1,[x2]', 'casal x0,x1,[x2]',
-                    'ldadd w0,w1,[x2]', 'dsb #0', 'isb #3', 'ssbb'):
+        # Reject invalid pair and LSE forms and unsupported speculation barriers.
+        for ins in ('ldxp x0,w1,[x2]', 'stlxp w1,x0,x1,[x2]', 'casal x0,w1,[x2]',
+                    'ldadd w0,x1,[x2]', 'dsb #0', 'isb #3', 'ssbb'):
             src = f'.text\nmain:\n{ins}\nret\n'.encode()
             result = run(lower, input=src)
             if result.returncode != 1 or result.stdout or b'AArch64 line 3:' not in result.stderr:
