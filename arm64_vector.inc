@@ -84,6 +84,8 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
   return 1;
 }
 
+#include "arm64_fp_status.inc"
+
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
                         a64_vec third, int n) {
   static const struct {
@@ -154,7 +156,7 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"fadd", "P+Q", 3},
       {"fsub", "P-Q", 3},
       {"fmul", "P*Q", 3},
-      {"fdiv", "P/Q", 3},
+      {"fdiv", "Q==0?0:P/Q", 3},
       {"fsqrt", "sqrt(P)", 2},
       {"fnmul", "-P*Q", 3},
       {"fmadd", "fma(P,Q,T)", 4},
@@ -211,8 +213,12 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
                   "long)(b<<(64-w))>>(64-w);");
     }
     int convert = fp && !a64_is(op, "fabs fneg fcmeq fcmgt fcmge");
-    a64_emit(u, "R[i]=%s%s%s;}}", convert ? "real_bits(" : "", ops[j].expr,
+    a64_emit(u, "R[i]=%s%s%s;", convert ? "real_bits(" : "", ops[j].expr,
              convert ? ",w)" : "");
+    if (fp) {
+      a64_fp_flags(u, op);
+    }
+    a64_emit(u, "}}");
     return a64_write_vec(u, d);
   }
   return 0;
@@ -226,6 +232,7 @@ static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u,
            "static unsigned a64_fpsr;\n"
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
+  a64_emit(u, "%s%s", a64_fp_exact_code, a64_fp_status_code);
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -257,15 +264,15 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
   if (toint) {
     const char *limit = sign ? (w == 32 ? "2147483648.0" : "9223372036854775808.0")
                              : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
-    a64_emit(u, "double P=real_value(A[i],%d),L=%s;", f.bits, limit);
+    a64_emit(u, "double original=real_value(A[i],%d),P=original,L=%s;", f.bits, limit);
     const char *rounding = op[4] == 'n'   ? "rint"
                            : op[4] == 'a' ? "round"
                            : op[4] == 'm' ? "floor"
                            : op[4] == 'p' ? "ceil"
                                           : NULL;
-    if (rounding) {
-      a64_emit(u, "P=%s(P);", rounding);
-    }
+    a64_emit(u, "P=%s(P);", rounding ? rounding : "trunc");
+    a64_emit(u, "if(P!=P||P>=L||P<%s)a64_fpsr|=1;else if(P!=original)a64_fpsr|=16;",
+             sign ? "-L" : "0");
     if (sign) {
       a64_emit(u, "R[i]=P!=P?0:P>=L?%lluULL:P<=-L?%lluULL:(Word)(long long)P;",
                (1ULL << (w - 1)) - 1, 1ULL << (w - 1));
@@ -273,6 +280,12 @@ static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec
       a64_emit(u, "R[i]=!(P>0)?0:P>=L?%lluULL:(Word)P;", ~0ULL >> (64 - w));
     }
   } else {
+    a64_emit(u, "Word mag=%sA[i];", w == 32 ? "(unsigned)" : "");
+    if (sign) {
+      a64_emit(u, "if(mag>>%d)mag=%s(0-mag);", w - 1, w == 32 ? "(unsigned)" : "");
+    }
+    a64_emit(u, "while(mag>=(1ULL<<%d)){if(mag&1)a64_fpsr|=16;mag>>=1;}",
+             f.bits == 32 ? 24 : 53);
     a64_emit(u, "R[i]=real_bits((%s)(%s)A[i],%d);", f.bits == 32 ? "float" : "double",
              sign ? (w == 32 ? "int" : "long long") : (w == 32 ? "unsigned" : "Word"),
              f.bits);
@@ -591,8 +604,8 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     if (narrow && high) {
       a64_read_vec(u, d, "R");
     }
-    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=real_bits(real_value(A[i+%d],%d),%d);",
-             wide.count, narrow ? offset : 0, narrow ? 0 : offset, x.bits, d.bits);
+    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=a64_precision(A[i+%d],%d);", wide.count,
+             narrow ? offset : 0, narrow ? 0 : offset, x.bits);
   } else if (a64_is(name, "sabdl uabdl sabal uabal")) {
     if (n != 3 || narrow || scalar) {
       return 0;
@@ -825,8 +838,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     if (!a64_gpr(v[1], 64)) {
       return 0;
     }
-    /* Preserve the legacy flag field, QC, IDC and the five exception bits. FP
-     * operations do not currently synthesize exception flags. */
+    /* Preserve the legacy flag field, QC, IDC and the five exception bits. */
     a64_emit(u, "a64_fpsr=r%d&0xf800009fU;", a64_reg(v[1]));
     return 1;
   }
@@ -896,6 +908,9 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     } else {
       return 0;
     }
+    int threshold = !strcmp(op, "fcmpe") ? 0 : 1;
+    a64_emit(u, "if(a64_nan(z[%d],%d)>%d||a64_nan(b,%d)>%d)a64_fpsr|=1;", d.base,
+             d.bits, threshold, d.bits, threshold);
     a64_emit(
         u,
         "{double "
@@ -961,7 +976,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   }
   if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
       x.bits + d.bits == 96) {
-    a64_emit(u, "R[0]=real_bits(real_value(z[%d],%d),%d);", x.base, x.bits, d.bits);
+    a64_emit(u, "R[0]=a64_precision(z[%d],%d);", x.base, x.bits);
     return a64_write_vec(u, d);
   }
   if (n == 2 && !strcmp(op, "addv") && d.count == 1 && d.bits == x.bits &&

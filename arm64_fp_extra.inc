@@ -27,8 +27,8 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
   a64_emit(u,
            "{Word sign=1ULL<<%d,inf=%s,quiet=1ULL<<%d;"
            "Word ax=a&~sign,bx=b&~sign;"
-           "if(ax>inf&&!(a&quiet))R[i]=a|quiet;"
-           "else if(bx>inf&&!(b&quiet))R[i]=b|quiet;",
+           "if(ax>inf&&!(a&quiet)){a64_fpsr|=1;R[i]=a|quiet;}"
+           "else if(bx>inf&&!(b&quiet)){a64_fpsr|=1;R[i]=b|quiet;}",
            bits - 1, bits == 32 ? "2139095040ULL" : "9218868437227405312ULL",
            bits == 32 ? 22 : 51);
   if (strstr(op, "nm")) {
@@ -44,10 +44,10 @@ static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
   } else {
     int mul = !strcmp(op, "fmul");
     a64_emit(u,
-             "else if(%s)R[i]=inf|quiet;"
-             "else R[i]=real_bits(real_value(a,%d)%sreal_value(b,%d),%d);",
-             mul ? "(ax==inf&&!bx)||(bx==inf&&!ax)" : "ax==inf&&bx==inf&&a!=b", bits,
-             mul ? "*" : "+", bits, bits);
+             "else "
+             "R[i]=a64_result(a,b,0,real_bits(real_value(a,%d)%sreal_value(b,%d),%d),%"
+             "d,%d);",
+             bits, mul ? "*" : "+", bits, bits, bits, mul ? 2 : 1);
   }
   a64_emit(u, "}");
 }
