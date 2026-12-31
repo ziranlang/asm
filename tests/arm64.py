@@ -7,6 +7,15 @@ import tempfile
 MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[1]
 CASES = {
+    'field': 'mov x0,#-1; mov x1,#5; bfi x0,x1,#9,#4; bfc x0,#13,#4; ubfx x0,x0,#8,#8; ret',
+    'signedfield': 'mov w0,#13; sbfiz w0,w0,#2,#4; sbfx w0,w0,#1,#5; ret',
+    'extract': 'mov x0,#11; movz x1,#0x9000,lsl #48; extr x0,x0,x1,#60; ret',
+    'count': 'mov x0,#-4; cls x0,x0; clz w1,wzr; add w0,w0,w1; ret',
+    'reverse': 'mov w0,#43; rbit w0,w0; rev w0,w0; ret',
+    'high': 'mov x1,#-3; mov x2,#-45; umulh x0,x1,x2; smulh x3,x1,x2; sub x0,x0,x3; ret',
+    'branch': 'mov w0,#4; tbz w0,#2,2f; cbnz w0,1f; 2: mov w0,#0; 1: add w0,w0,#1; ret',
+    'borrow': 'mov x1,#-1; cmp xzr,x1; sbcs x2,xzr,x1; cset w0,cc; cinc w0,w0,eq; ret',
+
     'loop': 'mov w0, #3; mov w1,#5; 1: add w0,w0,w1,lsl #1; subs w1,w1,#1; b.ne 1b; ret',
     'flags': 'mov w1,#-1; adds w2,w1,#1; adcs w0,w2,w2; cset w3,cc; add w0,w0,w3; ret',
     'overflow': 'mov w0,#0x7fffffff; adds w0,w0,#1; b.vc 1f; cset w0,ge; add w0,w0,#33; 1: ret',

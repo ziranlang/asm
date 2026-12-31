@@ -274,6 +274,51 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
 #ifdef ZIRAN_ASM_ARM64_VECTOR
 #include "arm64_vector.inc"
 #endif
+/* Normalize both BFM encodings and assembler aliases to a source slice,
+ * destination shift and width. Avoid every shift by 64, including full masks. */
+static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsigned w) {
+  int clear = !strcmp(op, "bfc");
+  uint64_t x, y;
+  if (n != 4 - clear || !a64_num(v[n - 2], &x) || !a64_num(v[n - 1], &y) || x >= w ||
+      y > w) {
+    return 0;
+  }
+  if (clear) {
+    a64_emit(u, "a=0;");
+  } else if (!a64_value(u, v[1], "a")) {
+    return 0;
+  }
+  unsigned src = 0, dst = 0, bits = y;
+  if (a64_is(op, "bfm ubfm sbfm")) {
+    if (y == w) {
+      return 0;
+    }
+    if (y < x) {
+      dst = w - x;
+      bits = y + 1;
+    } else {
+      src = x;
+      bits = y - x + 1;
+    }
+  } else if (a64_is(op, "ubfx sbfx bfxil")) {
+    src = x;
+  } else {
+    dst = x;
+  }
+  if (!bits || src + bits > w || dst + bits > w) {
+    return 0;
+  }
+  a64_emit(u, "b=~0ULL>>%u;t=(a>>%u)&b;", 64 - bits, src);
+  if (*op == 's') {
+    a64_emit(u, "t=(long long)(t<<%u)>>%u;", 64 - bits, 64 - bits);
+  }
+  a64_emit(u, "t<<=%u;", dst);
+  if (*op == 'b') {
+    a64_emit(u, "t|=r%d&~(b<<%u);", d, dst);
+  }
+  return 1;
+}
+
 static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   int conditional = 0;
 #ifdef ZIRAN_ASM_ARM64_VECTOR
@@ -355,7 +400,48 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     a64_emit(u, "r%d=%u;", d, l->pc & (!op[3] ? ~0u : ~4095u));
     return 1;
   }
-  if (a64_is(op, "cset csetm")) {
+  if (a64_is(op, "bfm ubfm sbfm bfc bfi bfxil ubfx sbfx ubfiz sbfiz")) {
+    if (!a64_field(u, op, v, n, d, w)) {
+      return 0;
+    }
+  } else if (!strcmp(op, "extr")) {
+    if (n != 4 || !a64_num(v[3], &k) || k >= (unsigned)w || !a64_value(u, v[1], "a") ||
+        !a64_value(u, v[2], "b")) {
+      return 0;
+    }
+    if (k) {
+      a64_emit(u, "t=(a<<%u)|(b>>%u);", w - (unsigned)k, (unsigned)k);
+    } else {
+      a64_emit(u, "t=b;");
+    }
+  } else if (a64_is(op, "clz cls rev rev16 rev32 rbit")) {
+    if (n != 2 || !a64_value(u, v[1], "a")) {
+      return 0;
+    }
+    if (*op == 'c') {
+      int sign = op[2] == 's';
+      if (sign) {
+        a64_emit(u, "if(a>>%d)a=~a;", w - 1);
+      }
+      a64_emit(u, "t=0;for(i=%d;i>0;i--){if((a>>(i-1))&1)break;t++;}", w - sign);
+    } else {
+      int group = !strcmp(op, "rev16") ? 16 : !strcmp(op, "rev32") ? 32 : w;
+      int step = op[1] == 'b' ? 1 : 8;
+      a64_emit(u, "t=0;for(i=0;i<%d;i+=%d)t|=((a>>i)&%d)<<(i^%d);", w, step,
+               (1 << step) - 1, group - step);
+    }
+  } else if (a64_is(op, "umulh smulh")) {
+    if (n != 3 || w != 64 || !a64_value(u, v[1], "a") || !a64_value(u, v[2], "b")) {
+      return 0;
+    }
+    /* Carry out of the three middle 32-bit limbs contributes to the high half. */
+    a64_emit(u, "lo=(a&4294967295ULL)*(b&4294967295ULL);p=(a>>32)*(unsigned)b;q=(b>>32)"
+                "*(unsigned)a;t=(a>>32)*(b>>32)+(p>>32)+(q>>32)+(((lo>>32)+(unsigned)p+"
+                "(unsigned)q)>>32);");
+    if (*op == 's') {
+      a64_emit(u, "if(a>>63)t-=b;if(b>>63)t-=a;");
+    }
+  } else if (a64_is(op, "cset csetm")) {
     if (n != 2 || !cc) {
       return 0;
     }
@@ -655,7 +741,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
   a64_vector_prelude(u);
 #endif
   a64_emit(u, "#include <stdlib.h>\nint main(void){static unsigned char "
-              "m[65536];unsigned long long a,b,t;unsigned N=0,Z=0,C=0,V=0,i;\n");
+              "m[65536];unsigned long long a,b,t,lo,p,q;unsigned N=0,Z=0,C=0,V=0,i;\n");
   for (int i = 0; i <= 32; i++) {
     a64_emit(u, "unsigned long long r%d=%d;", i, i == 31 ? 65536 : 0);
   }
