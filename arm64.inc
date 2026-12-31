@@ -306,6 +306,20 @@ static int a64_offset(char **name, uint64_t *delta) {
   return !depth;
 }
 
+/* The assembler fixes .set to the section and offset of a definition in
+ * this object. A different object's strong symbol can override references
+ * to the weak name without changing the address of its independent alias. */
+static a64_label *a64_alias_target(a64_unit *u, const a64_label *alias) {
+  u->file = alias->file;
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i;
+    if (l->file == alias->file && l->binding == a64_weak && !strcmp(l->name, alias->alias)) {
+      return l;
+    }
+  }
+  return a64_lookup(u, alias->alias);
+}
+
 static int a64_resolve_aliases(a64_unit *u) {
   /* Resolve .set chains before instructions or data refer to them. */
   for (unsigned i = 0; i < u->count; i++) {
@@ -322,15 +336,13 @@ static int a64_resolve_aliases(a64_unit *u) {
       }
       offset += target->constant;
       target->data = 3;
-      u->file = target->file;
-      target = a64_lookup(u, target->alias);
+      target = a64_alias_target(u, target);
       if (!target) {
         return 0;
       }
     }
     while (l->alias) {
-      u->file = l->file;
-      a64_label *next = a64_lookup(u, l->alias);
+      a64_label *next = a64_alias_target(u, l);
       uint64_t address = target->pc + offset;
       if (target->data != 2 && ((target->data != 1 && offset) ||
                                 (target->data == 1 && (address < 4096 || address > 32768)))) {
