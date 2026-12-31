@@ -323,6 +323,8 @@ def rejections(folder):
     invalid = [
         'asr w0,w1,#32', 'lsl x0,x1,#64', 'lsr w0,w1,#-1', 'rorv x0,x1,#3',
         'asrv w0,w1,x2', 'lsl sp,x1,x2', 'asr x0,w1,#4', 'add x0,x1,x2,asr',
+        'add x0,x1,w2,asr #3', 'cmp w0,x1', 'adds x0,x1,x2,uxtw #1',
+        'tst x0,w1,lsl #1', 'cmp x0,x1,ror #1', 'subs x0,w1,x2', 'add x0,x1,#1,lsl #2',
         'add x0,x1,w2,sxtw #5', 'ubfx x0,w1,#4,#7', 'sbfx w0,w1,#31,#2',
         'bfi x0,x1,#1,#64', 'bfc sp,#1,#4', 'ubfm w0,w1,#32,#0', 'bfxil w0,w1,#1,#0',
         'extr w0,x1,w2,#3', 'extr x0,x1,x2,#64', 'sxtw w0,w1', 'ccmp w0,#32,#0,eq',

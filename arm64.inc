@@ -235,8 +235,10 @@ static int a64_modify(a64_unit *u, char *s, int width) {
     }
     int bits = s[3] == 'b' ? 8 : s[3] == 'h' ? 16 : s[3] == 'w' ? 32 : 64;
     if (bits < 64) {
-      a64_emit(u, "b=%s(b<<%d)>>%d;", *s == 's' ? "(long long)" : "", 64 - bits,
-               64 - bits);
+      a64_emit(u, "b&=(1ULL<<%d)-1;", bits);
+      if (*s == 's') {
+        a64_emit(u, "b=(b^(1ULL<<%d))-(1ULL<<%d);", bits - 1, bits - 1);
+      }
     }
   } else if (!strcmp(s, "lsr")) {
     a64_emit(u, "b>>=%u;", (unsigned)shift);
@@ -256,6 +258,38 @@ static int a64_modify(a64_unit *u, char *s, int width) {
   }
   a64_emit(u, "b<<=%u;", (unsigned)shift);
   return 1;
+}
+
+/* Shifted registers match the operation width. Byte, halfword and word
+ * extensions select Wm even when the add/subtract result is 64 bits. */
+static int a64_binary_operands(a64_unit *u, const char *op, char **v, int n,
+                               int width) {
+  int arithmetic = a64_is(op, "add adds sub subs");
+  if (n < 2 || n > 3 || a64_reg(v[0]) < 0 || (*v[0] == 'w') != (width == 32)) {
+    return 0;
+  }
+  if (a64_reg(v[1]) < 0) {
+    if (n == 2) {
+      return 1;
+    }
+    uint64_t shift;
+    if (!arithmetic || strncmp(v[2], "lsl", 3) || !a64_immediate(u, v[2] + 3, &shift) ||
+        (shift != 0 && shift != 12)) {
+      return 0;
+    }
+  } else {
+    int extension = n == 3 && (!strncmp(v[2], "sxt", 3) || !strncmp(v[2], "uxt", 3));
+    if (extension && !arithmetic) {
+      return 0;
+    }
+    if (n == 3 && arithmetic && !strncmp(v[2], "ror", 3)) {
+      return 0;
+    }
+    if (!a64_gpr(v[1], extension && v[2][3] != 'x' ? 32 : width)) {
+      return 0;
+    }
+  }
+  return n == 2 || a64_modify(u, v[2], width);
 }
 
 static int a64_address(a64_unit *u, char **v, int n, int i) {
@@ -655,11 +689,12 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       }
       a64_emit(u, "t=b?%s:0;", *op == 's' ? "(t?-(a/b):a/b)" : "a/b");
     } else {
-      if (a64_is(op, "adc adcs sbc sbcs") &&
-          (n != 3 || d == 31 || !a64_gpr(v[1], w) || !a64_gpr(v[2], w))) {
-        return 0;
-      }
-      if (!conditional && n == 4 - compare && !a64_modify(u, v[n - 1], w)) {
+      if (a64_is(op, "adc adcs sbc sbcs")) {
+        if (n != 3 || d == 31 || !a64_gpr(v[1], w) || !a64_gpr(v[2], w)) {
+          return 0;
+        }
+      } else if (!conditional &&
+                 !a64_binary_operands(u, op, v + 1 - compare, n - 1 + compare, w)) {
         return 0;
       }
       if (a64_is(op, "and ands bic bics orr orn eor eon")) {

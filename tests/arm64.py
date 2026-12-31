@@ -114,7 +114,17 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
     volatile unsigned bias = 2;
     int main(void) { return putchar(getchar() + bias); }
     """
+    extract_input = b"""
+    volatile unsigned long a = 0xf123456789abcdefUL, b = 0x54321ffe800abcdeUL;
+    volatile int c = -4097;
+    int main(void) {
+        unsigned long x = a, y = b;
+        int z = c;
+        return ((x << 5) | (y >> 59)) + ((int)(x << 8) >> 19) + (z >> 5);
+    }
+    """
     generated = {
+        'extract_shift': (extract_input, '-O2'),
         'O0': (clang_input, '-O0'), 'O2': (clang_input, '-O2'),
         'pic': (console_input, '-O2', '-fPIC', '-fno-builtin'),
         'direct': (console_input, '-O2', '-fno-pic', '-fno-builtin'),
@@ -125,6 +135,8 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
             code, *flags = generated[name]
             source = check('clang-19', '--target=aarch64-linux-gnu', *flags, '-S', '-x', 'c',
                            '-', '-o', '-', input=code).decode()
+            if name == 'extract_shift':
+                assert 'extr' in source and 'asr #' in source, source
             if name == 'pic':
                 assert ':got:bias' in source and ':got_lo12:bias' in source
             if name == 'direct':
