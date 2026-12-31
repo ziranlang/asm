@@ -45,14 +45,14 @@ static int a64_lse(a64_unit *u, const char *op, char **v, int n) {
   }
   int size = *suffix == 'b' ? 1 : *suffix == 'h' ? 2 : a64_word_reg(v[0]) ? 4 : 8;
   int width = size == 8 ? 64 : 32, bytes = size * (1 + pair);
-  int base = a64_atomic_base(u, v + address, 1);
+  int base = a64_atomic_base(u, v + address, 1, NULL);
   if (base < 0 || !a64_gpr(v[0], width) || (!store && !a64_gpr(v[1], width)) ||
       (pair && (!a64_casp_regs(v, width) || !a64_casp_regs(v + 2, width)))) {
     return 0;
   }
   int src = a64_reg(v[0]), dst = store ? 32 : a64_reg(v[1]);
   unsigned long long mask = ~0ULL >> (64 - size * 8);
-  a64_atomic_address(u, base, bytes);
+  a64_atomic_address(u, base, bytes, 0);
   a64_atomic_read(u, size, pair);
   a64_emit(u, "b=r%d&%lluULL;", src, mask);
   if (cas) {

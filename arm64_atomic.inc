@@ -42,8 +42,8 @@ static int a64_barrier(a64_unit *u, const char *op, char **v, int n) {
                           : "sy ld st ish ishld ishst nsh nshld nshst osh oshld oshst");
 }
 
-/* Only [Xn|SP] and the assembler's explicit zero offset are encodable. */
-static int a64_atomic_base(a64_unit *u, char **v, int n) {
+/* Only the unscaled RCpc forms accept a nonzero signed imm9. */
+static int a64_atomic_base(a64_unit *u, char **v, int n, uint64_t *imm9) {
   if ((n != 1 && n != 2) || *v[0] != '[') {
     return -1;
   }
@@ -52,16 +52,21 @@ static int a64_atomic_base(a64_unit *u, char **v, int n) {
     return -1;
   }
   *end = 0;
-  uint64_t offset;
-  if (n == 2 && (!a64_immediate(u, v[1], &offset) || offset)) {
+  uint64_t offset = 0;
+  if (n == 2 &&
+      (!a64_immediate(u, v[1], &offset) || (imm9 ? offset + 256 > 511 : offset != 0))) {
     return -1;
+  }
+  if (imm9) {
+    *imm9 = offset;
   }
   int base = a64_reg(v[0] + 1);
   return base == 32 || a64_word_reg(v[0] + 1) ? -1 : base;
 }
 
-static void a64_atomic_address(a64_unit *u, int base, int bytes) {
-  a64_emit(u, "a=r%d;if(a<4096||a>%d||(a&%d))abort();", base, 65536 - bytes, bytes - 1);
+static void a64_atomic_address(a64_unit *u, int base, int bytes, uint64_t offset) {
+  a64_emit(u, "a=r%d+%lluULL;if(a<4096||a>%d||(a&%d))abort();", base,
+           (unsigned long long)offset, 65536 - bytes, bytes - 1);
 }
 
 /* Save both words before writing any destination, including a base alias. */
@@ -97,7 +102,10 @@ static int a64_atomic(a64_unit *u, const char *op, char **v, int n) {
     return a64_barrier(u, op, v, n);
   }
   int exclusive = a64_exclusive(op);
-  if (!exclusive && !a64_is(op, "ldar ldarb ldarh stlr stlrb stlrh")) {
+  int unscaled = a64_is(
+      op, "ldapur ldapurb ldapurh ldapursb ldapursh ldapursw stlur stlurb stlurh");
+  if (!exclusive && !unscaled &&
+      !a64_is(op, "ldar ldarb ldarh stlr stlrb stlrh ldapr ldaprb ldaprh")) {
     return a64_lse(u, op, v, n);
   }
   int load = *op == 'l', status = exclusive && !load;
@@ -106,10 +114,16 @@ static int a64_atomic(a64_unit *u, const char *op, char **v, int n) {
   if (n <= address) {
     return 0;
   }
-  int size = suffix == 'b' ? 1 : suffix == 'h' ? 2 : a64_word_reg(v[status]) ? 4 : 8;
+  int sign = unscaled && strstr(op, "rs");
+  int word = a64_word_reg(v[status]);
+  int size = suffix == 'b' ? 1 : suffix == 'h' ? 2 : word || suffix == 'w' ? 4 : 8;
   int bytes = size * (1 + pair), width = size == 8 ? 64 : 32;
   int data = a64_reg(v[status]), second = pair ? a64_reg(v[status + 1]) : -1;
-  int base = a64_atomic_base(u, v + address, n - address);
+  if (sign) {
+    width = size == 4 || !word ? 64 : 32;
+  }
+  uint64_t offset = 0;
+  int base = a64_atomic_base(u, v + address, n - address, unscaled ? &offset : NULL);
   if (base < 0 || !a64_gpr(v[status], width) ||
       (pair && (!a64_gpr(v[status + 1], width) || (load && data == second)))) {
     return 0;
@@ -119,9 +133,14 @@ static int a64_atomic(a64_unit *u, const char *op, char **v, int n) {
       (!a64_gpr(v[0], 32) || result == data || result == second || result == base)) {
     return 0;
   }
-  a64_atomic_address(u, base, bytes);
+  a64_atomic_address(u, base, bytes, offset);
   if (load) {
     a64_atomic_read(u, size, pair);
+    if (sign) {
+      unsigned bit = size * 8 - 1;
+      a64_emit(u, "t=%s((t^(1ULL<<%u))-(1ULL<<%u));", word ? "(unsigned)" : "", bit,
+               bit);
+    }
     if (exclusive) {
       a64_emit(u, ARM_MONITOR_SET("a", "%d") "a64_pair=%d;", bytes, pair);
     }
