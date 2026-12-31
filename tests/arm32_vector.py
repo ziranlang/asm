@@ -42,18 +42,14 @@ CASES = {
 def main():
     with tempfile.TemporaryDirectory(prefix='arm32-vector-') as temp:
         binary = Path(temp) / 'reference'
-        module = Path(__file__).resolve().parents[1]
-        lower = Path(temp) / 'lower'
-        result = run('cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
-                     '-include', module / 'ziran_asm.c',
-                     '-c', module / 'tests/arm32.c', '-o', lower.with_suffix('.o'))
-        assert not result.returncode, result.stderr[:1000]
-        run('cc', lower.with_suffix('.o'), module / '../elf/ziran_elf.c', '-lm', '-o', lower, check=True)
+        source = Path(temp) / 'invalid.arm.s'
+        image = source.with_suffix('.zx')
         for invalid in ('vmov r0,s32', 'vadd.i8 q16,q1,q2', 'vadd.i8 q0,d1,q2',
                         'vmov.u8 r0,d0[8]', 'vdup.16 q0,d1[4]', 'vpush {d4-d1}',
                         'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1'):
-            rejected = run(lower, input=(HEADER + invalid + '\nbx lr\n').encode())
-            assert rejected.returncode == 1 and not rejected.stdout, invalid
+            source.write_text(HEADER + invalid + '\nbx lr\n')
+            rejected = run(COMPILER, 'build', source, '--target', 'zx', '-o', image)
+            assert rejected.returncode > 0 and not image.exists(), (invalid, rejected)
         for mode in ('arm', 'thumb'):
             for name, body in CASES.items():
                 header = HEADER.replace('.arm', '.thumb\n.thumb_func') if mode == 'thumb' else HEADER
@@ -61,25 +57,21 @@ def main():
                     body = body.replace('vmoveq', 'ite eq; vmoveq')
                 if mode == 'thumb' and name == 'compare':
                     body = body.replace('movlt', 'it lt; movlt')
-                source = Path(temp) / (name + '.s')
+                source = Path(temp) / f'{name}-{mode}.arm.s'
                 program = header + body.replace('; ', '\n') + '\nbx lr\n'
                 source.write_text(program)
                 wrapper = '.arm\n.balign 4\n.global _start\n_start:\nbl main\nmov r7,#1\nsvc #0\n'
-                assembled = run('clang-19', '--target=armv7-linux-gnueabihf', '-nostdlib', '-static',
+                assembled = run(
+                    'clang-19', '--target=armv7-linux-gnueabihf', '-nostdlib', '-static',
                     '-fuse-ld=lld', '-x', 'assembler', '-', '-o', binary,
                     input=(program + wrapper).encode())
                 assert not assembled.returncode, (mode, name, assembled.stderr)
                 expected = run('qemu-arm', '-cpu', 'cortex-a15', binary)
                 assert expected.returncode >= 0 and not expected.stderr, (name, expected)
                 image = source.with_suffix('.zx')
-                lowered = run(lower, input=program.encode())
-                assert not lowered.returncode, (name, lowered.stderr)
-                c = source.with_suffix('.c')
-                c.write_bytes(lowered.stdout)
-                build = run(COMPILER, 'build', c, '--target', 'zx', '-o', image)
+                build = run(COMPILER, 'build', source, '--target', 'zx', '-o', image)
                 assert not build.returncode, (name, build.stderr)
                 source.unlink()
-                c.unlink()
                 run(READER, image, check=True)
                 actual = run(RUNNER, image)
                 assert (actual.returncode, actual.stdout, actual.stderr) == (
