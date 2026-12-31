@@ -23,6 +23,26 @@ static Word a64_odd(Word a){
   }
   return sign|packed;
 }
+/* BF16 shares the binary32 exponent. Round the discarded low half once,
+ * preserving the NaN sign and high payload unless default NaNs are enabled. */
+static Word a64_bfloat(Word a){
+  Word hi,lo;
+  unsigned m=a64_mode();
+  int nan;
+  a=a64_input(a,32);
+  hi=a>>16;lo=a&65535;
+  nan=a64_nan(a,32);
+  if(nan){
+    if(nan==2)a64_fpsr|=1;
+    return (a64_fpcr&0x2000000U)?0x7fc0:hi|64;
+  }
+  if(lo){
+    a64_fpsr|=(hi&0x7fff)<128?24:16;
+    if(m?m==(hi>>15?2:1):lo>32768||(lo==32768&&(hi&1)))hi++;
+    if((hi&0x7fff)==0x7f80)a64_fpsr|=4;
+  }
+  return hi;
+}
 /* Test the rounded value against the signed range before raising IXC.
  * Invalid inputs return the signed minimum, including both NaN classes. */
 static Word a64_bounded(Word a,unsigned w,unsigned bits,int zero){
@@ -44,6 +64,22 @@ static Word a64_bounded(Word a,unsigned w,unsigned bits,int zero){
 #undef A64_ROUND_CODE
 
 static int a64_round_form(a64_unit *u, const char *op, char **v, int n) {
+  if (a64_is(op, "bfcvt bfcvtn bfcvtn2 bfcvtn.4h bfcvtn2.8h")) {
+    int scalar = !strcmp(op, "bfcvt"), high = !scalar && op[6] == '2';
+    const char *shape = op + strcspn(op, ".");
+    a64_vec d = a64_fp_operand(v[0], shape), x = a64_fp_operand(v[1], *shape ? ".4s" : "");
+    if (n != 2 || d.base < 0 || x.base < 0 || d.lane >= 0 || x.lane >= 0 ||
+        d.bits != 16 || x.bits != 32 || x.count != (scalar ? 1 : 4) ||
+        d.count != (scalar ? 1 : high ? 8 : 4)) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    if (high) {
+      a64_read_vec(u, d, "R");
+    }
+    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=a64_bfloat(A[i]);", x.count, high ? 4 : 0);
+    return a64_write_vec(u, d);
+  }
   if (a64_is(op, "fcvtxn fcvtxn2")) {
     int high = op[6] == '2';
     a64_vec d = a64_fp_operand(v[0], ""), x = a64_fp_operand(v[1], "");
