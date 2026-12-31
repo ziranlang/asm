@@ -18,8 +18,13 @@ def verify(tmp, units, inputs):
         obj = tmp / f'unit{i}.o'
         run(CLANG + ['-x', 'assembler', '-c', '-', '-o', obj], input=text, check=True)
         objects.append(obj)
-    ref, host = tmp / 'native', tmp / 'host'
+    ref = tmp / 'native'
     run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', *objects, '-o', ref], check=True)
+    return verify_linked(tmp, units, inputs, ref)
+
+
+def verify_linked(tmp, units, inputs, ref):
+    host = tmp / 'host'
     source = b'\n'.join(units)
     c = run([tmp / 'lower'], input=source, check=True, stdout=-1).stdout
     run(['cc', '-std=c99', '-O2', '-x', 'c', '-', '-o', host], input=c, check=True)

@@ -23,18 +23,59 @@ static void a32_tls_modifier(char *kind) {
   }
 }
 
-static int a32_tls_offset(a32_state *s, const char *expr, unsigned *value) {
-  char name[256], kind[16];
+/* GNU2 static relaxation. Resolve the descriptor to a local-exec offset
+ * and remove the paired call before emitting instructions. This preserves
+ * LR and flags. A dynamic resolver or an undefined import cannot be used. */
+static int a32_tlsdesc(a32_state *s, const char *name, const char *suffix) {
+  char anchor[256], mode, target[256], kind[16];
   int end = 0;
-  if (sscanf(expr, "%255[^(](%15[^)])%n", name, kind, &end) != 2 || !end || expr[end]) {
+  a32_line *word = s->lines + s->index;
+  if (word->count != 1 || word->tls || !s->sections[word->section].code ||
+      sscanf(suffix, " + ( . - %255[^ \t+] + %c ) %n", anchor, &mode, &end) != 2 ||
+      !end || suffix[end]) {
+    return 0;
+  }
+  int i = a32_lookup(s, anchor);
+  if (i < 0) {
+    return 0;
+  }
+  a32_line *call = s->lines + i;
+  while (!call->op && call->rank + 1 < s->count && call->section == word->section) {
+    call = s->lines + s->order[call->rank + 1];
+  }
+  end = 0;
+  if (call->section != word->section || call->file != word->file ||
+      mode != (call->thumb ? '1' : '0') || !call->op || strcmp(call->op, "bl") ||
+      call->count != 1 ||
+      sscanf(call->arg[0], "%255[^(](%15[^)])%n", target, kind, &end) != 2 || !end ||
+      call->arg[0][end] || strcmp(target, name)) {
     return 0;
   }
   a32_tls_modifier(kind);
-  if (!a32_in("TPOFF TLSLDO", kind)) {
+  if (strcmp(kind, "TLSCALL")) {
     return 0;
   }
+  call->op = "nop";
+  call->count = 0;
+  return 1;
+}
+
+static int a32_tls_offset(a32_state *s, const char *expr, unsigned *value) {
+  char name[256], kind[16];
+  int end = 0;
+  if (sscanf(expr, "%255[^(](%15[^)])%n", name, kind, &end) != 2 || !end) {
+    return 0;
+  }
+  a32_tls_modifier(kind);
   int i = a32_lookup(s, name);
   if (i < 0 || !s->lines[i].tls) {
+    return 0;
+  }
+  if (!strcmp(kind, "TLSDESC")) {
+    if (!a32_tlsdesc(s, name, expr + end)) {
+      return 0;
+    }
+  } else if (expr[end] || !a32_in("TPOFF TLSLDO", kind)) {
     return 0;
   }
   *value = s->lines[i].address - s->tp - (!strcmp(kind, "TLSLDO") ? s->tls_align : 0);
