@@ -67,7 +67,7 @@ static int lower_ipc_prelude(Assembler *a) {
     ),
     "#endif\n",
     ASM_IPC_C(
-      enum { GUEST_PAIR = 5, IPC_MAX = 131072 };
+      enum { GUEST_PAIR = 5, IPC_MAX = 131072, IPC_SHARED = -2 };
       typedef struct { int peer, packet; FileWord sent, received; } IpcEnd;
       typedef struct { MapFile *file; int to; FileWord start, end; } IpcRight;
       static IpcEnd ipc_end[64];
@@ -190,7 +190,8 @@ static int lower_ipc_prelude(Assembler *a) {
           } else if (r->file && r->to == s && (!right || r->start < right->start)) right = r;
         }
         if (sending && m->file && !right) return -EAGAIN;
-        if (sending && end->peer < 0) return -EPIPE;
+        if (sending && end->peer == -1) return -EPIPE;
+        if (sending && m->file && end->peer == IPC_SHARED) return -EOPNOTSUPP;
         if (!sending && !end->packet && right && right->end - end->received < n)
           n = (unsigned)(right->end - end->received);
         unsigned char *data = malloc(n ? n : 1);
@@ -201,6 +202,7 @@ static int lower_ipc_prelude(Assembler *a) {
         free(data);
         if (len < 0) return len;
         if (sending) {
+          if (end->peer == IPC_SHARED) return len;
           IpcEnd *peer = &ipc_end[end->peer];
           if (right && (len || end->packet)) {
             right->file = m->file;

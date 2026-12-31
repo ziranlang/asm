@@ -2,10 +2,9 @@
 from pathlib import Path
 import tempfile
 
-from nasm_link import SDK, check, run
-from nasm_voyager_linux import build_api, lower
+from nasm_link import run
 from portable_files import call
-from portable_memfd import ROOT
+from voyager_syscalls import compare
 
 
 def fixture(checked):
@@ -177,29 +176,6 @@ def verify(work, *cmd):
     print(cmd[0].name, 'Voyager IPC, queued rights, close/reuse and stream boundaries passed')
 
 
-def main(work):
-    files = ['src/sys.asm', 'src/sys/ipc.asm']
-    driver = work / 'driver.asm'
-    driver.write_text(fixture(False))
-    objects = []
-    for path in [driver, *(ROOT / f for f in files)]:
-        obj = work / (path.stem + '.o')
-        check('nasm', '-felf64', '-I' + str(ROOT / 'include') + '/', path, '-o', obj)
-        objects.append(obj)
-    ref = work / 'reference'
-    check('cc', '-no-pie', '-Wl,-z,noexecstack', *objects, '-o', ref)
-    verify(work, ref)
-    sources = {'driver.asm': fixture(True).encode(), **{f: (ROOT / f).read_bytes() for f in files}}
-    source, native, image = work / 'ipc.c', work / 'native', work / 'ipc.zx'
-    error = lower(build_api(work), ROOT, sources, source)
-    assert not error, error
-    check('cc', '-std=c99', '-pedantic-errors', source, '-lm', '-o', native)
-    verify(work, native)
-    check(SDK / 'build/ziran-compile', 'build', source, '--target', 'zx', '-o', image)
-    check(SDK / 'spec/zx-spec/build/zx01-check', image)
-    verify(work, SDK / 'build/ziran-run', image)
-
-
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='portable-ipc-') as folder:
-        main(Path(folder))
+        compare(Path(folder), fixture, verify)

@@ -181,6 +181,14 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   The guest can retain up to 64 pending file transfers. Host descriptors
   never cross this interface. `tests/portable_ipc.py` checks Voyager's IPC
   wrappers against Linux, including descriptor lifetime and truncated control data.
+- `getpid` (39), `nanosleep` (35), `fork` (57), `wait4` (61) and `kill` (62)
+  support Linux renderer children. Only a single-threaded runtime can fork.
+  Each guest tracks up to 64 direct children. Signals require a positive,
+  owned child PID. Waits return the Linux status word and optional resource
+  usage. Inherited pairs carry bytes and packets between processes. Transfer
+  memory files before forking and consume all queued rights first. Passing
+  rights on an inherited pair returns `-EOPNOTSUPP`. `tests/portable_process.py`
+  checks Voyager's message exchange, shared frame, private data and cleanup.
 - `clock_gettime` (228) accepts `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
   `getrandom` (318) fills a checked writable guest buffer from the OS.
 

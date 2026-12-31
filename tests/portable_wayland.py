@@ -12,7 +12,7 @@ import time
 from nasm_link import SDK, check
 from nasm_voyager_linux import build_api, lower
 from portable_files import call
-from portable_memfd import ROOT
+from voyager_syscalls import ROOT
 
 
 def driver(path, checked, weston):

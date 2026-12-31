@@ -26,11 +26,12 @@ CASES = {
                      b'', (14, b'', b'')),
     'invalid': ('mov eax,1; mov edi,1; mov rsi,-1; mov edx,2; syscall; neg eax; ret',
                 b'', (14, b'', b'')),
+    'pid': ('mov eax,39; syscall; test eax,eax; setle al; movzx eax,al; ret', b'', (0, b'', b'')),
     'unknown': ('mov eax,-1; syscall; neg eax; ret', b'', (38, b'', b'')),
 }
 # Only ZX enforces the guest section boundaries and this restricted call set.
 RESTRICTED = {
-    'denied': ('mov eax,39; syscall; neg eax; ret', 38),
+    'denied': ('mov eax,56; syscall; neg eax; ret', 38),
     'overrun': ('mov eax,1; mov edi,1; lea rsi,[rel msg+1]; mov edx,4; syscall; neg eax; ret', 14),
     'stack_end': ('mov eax,1; mov edi,1; lea rsi,[rsp-1]; mov edx,2; syscall; neg eax; ret', 14),
     'oversize': ('mov eax,1; mov edi,1; lea rsi,[rel msg]; mov rdx,-1; syscall; neg eax; ret', 22),
