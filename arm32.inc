@@ -1315,13 +1315,16 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   if (!end || expr[end] || i < 0 || s->lines[i].tls) {
     return 0;
   }
-  int dynamic = got && !strcmp(kind, "TLSGD");
+  int dynamic = got && a32_in("TLSGD TLSLDM", kind);
   if (dynamic || (got && !strcmp(kind, "GOTTPOFF"))) {
     int target = a32_lookup(s, symbol);
     if (target < 0 || !s->lines[target].tls) {
       return 0;
     }
-    *value = s->lines[target].address - s->tp - (dynamic ? s->tls_align : 0);
+    /* Local-dynamic resolves the module base; TLSLDO supplies the field. */
+    *value = !strcmp(kind, "TLSLDM")
+                 ? 0
+                 : s->lines[target].address - s->tp - (dynamic ? s->tls_align : 0);
   } else if ((got && strcmp(kind, "GOT_PREL")) || !a32_constant(s, symbol, value)) {
     return 0;
   }
@@ -1592,7 +1595,7 @@ static int a32_generate(a32_state *s) {
     for (int j = 0; j < l->count; j++) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
-          (width != 4 || (!a32_tpoff(s, l->arg[j], &value) &&
+          (width != 4 || (!a32_tls_offset(s, l->arg[j], &value) &&
                           !a32_relative_word(s, l->arg[j], &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {
         return 0;

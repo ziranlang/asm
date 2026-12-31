@@ -22,6 +22,18 @@ static int a32_tls_sections(a32_state *s) {
       } else if (!strncmp(name, ".tbss", 5) && (!name[5] || name[5] == '.')) {
         section = A32_TBSS;
       }
+      /* Clang permits arbitrary section names on _Thread_local objects.
+       * SHF_TLS and the ELF section type identify their storage class. */
+      if (!strcmp(op, ".section") && l->count >= 2 && strchr(l->arg[1], 'T')) {
+        if (l->count < 3 || !a32_in("%progbits %nobits", l->arg[2])) {
+          return 0;
+        }
+        int type = !strcmp(l->arg[2], "%nobits") ? A32_TBSS : A32_TDATA;
+        if (section && section != type) {
+          return 0;
+        }
+        section = type;
+      }
       if (section && !s->tls_align) {
         s->tls_align = 8;
       }
@@ -65,16 +77,17 @@ static int a32_read_tp(a32_state *s, char **a, int count) {
          a32_emit(s, "r%d=%u;", dst, s->tp);
 }
 
-static int a32_tpoff(a32_state *s, const char *expr, unsigned *value) {
-  char name[256];
+static int a32_tls_offset(a32_state *s, const char *expr, unsigned *value) {
+  char name[256], kind[16];
   int end = 0;
-  if (sscanf(expr, "%255[^(](TPOFF)%n", name, &end) != 1 || !end || expr[end]) {
+  if (sscanf(expr, "%255[^(](%15[^)])%n", name, kind, &end) != 2 || !end || expr[end] ||
+      !a32_in("TPOFF TLSLDO", kind)) {
     return 0;
   }
   int i = a32_lookup(s, name);
   if (i < 0 || !s->lines[i].tls) {
     return 0;
   }
-  *value = s->lines[i].address - s->tp;
+  *value = s->lines[i].address - s->tp - (!strcmp(kind, "TLSLDO") ? s->tls_align : 0);
   return 1;
 }

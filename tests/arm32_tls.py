@@ -95,7 +95,10 @@ extern int readback(void),update(int),getchar(void);
 int main(void){int x=getchar();int a=readback();int b=update(x);int c=update(7);
     return a+3*b+5*c+readback();}
 '''
-BAD = ('bl __tls_get_addr', 'anchor: add r0,pc,r0; here: .long main(TLSGD)-((anchor+8)-here)',
+BAD = ('.long main(TLSLDO)', '.long absent(TLSLDO)',
+       '.section .custom,"awT",%nobits; .byte 1', '.section .custom,"awT",%note; .byte 1',
+       '.section .tbss,"awT",%progbits; .word 7',
+       'bl __tls_get_addr', 'anchor: add r0,pc,r0; here: .long main(TLSGD)-((anchor+8)-here)',
        'anchor: add r0,pc,r0; here: .long missing(TLSGD)-((anchor+8)-here)',
        'anchor: add r0,pc,r0; here: .long t(TLSGD)-((anchor+8)-here)+4; .tbss; t: .zero 4',
        'anchor: add r0,pc,r1; here: .long main(GOTTPOFF)-((anchor+8)-here)',
@@ -143,6 +146,43 @@ int main(void){int first=guest();int second=guest();return first!=27 || second!=
     run([BUILD / 'ziran-run', image], check=True, timeout=5)
 
 
+def sections(tmp, mode):
+    source = '''
+extern int getchar(void);
+_Thread_local int x=3, y;
+_Thread_local int z __attribute__((section(".cache_line"),aligned(64)))=7;
+int main(void){int n=getchar();y+=n;z+=y;return x+y+z+((unsigned)&z&63);}
+'''
+    compiled = compile_unit(mode, source, '-ftls-model=initial-exec', '-fdata-sections')
+    assert b'.cache_line,' in compiled and b'.tbss.y,' in compiled
+    count = verify(tmp, [compiled], [0, 1, 127, 255])
+    # Clang emits TLSGD even for -ftls-model=local-dynamic. Exercise the
+    # alternate GNU module-base and offset pair against the ELF linker.
+    asm = f'''.syntax unified
+.text
+.global main
+.{mode}
+{'.thumb_func' if mode == 'thumb' else ''}
+main:
+    push {{r4,lr}}
+    ldr r0,pool
+anchor:
+    {'add r0,pc' if mode == 'thumb' else 'add r0,pc,r0'}
+    bl __tls_get_addr
+    ldr r1,offset
+    ldr r0,[r0,r1]
+    pop {{r4,pc}}
+    .balign 4
+pool: .long field(TLSLDM)-((anchor+{4 if mode == 'thumb' else 8})-pool)
+offset: .long field(TLSLDO)
+.section .tdata,"awT",%progbits
+    .balign 4
+    .word 11,13,17
+field: .word 73
+'''
+    return count + verify(tmp, [asm.encode()], [0])
+
+
 def suite(tmp):
     startup = START.replace(b'_start: bl main', b'_start:\n' + SETUP + b'    bl main')
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=startup, check=True)
@@ -152,6 +192,7 @@ def suite(tmp):
         assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
     count = 0
     for mode in ('arm', 'thumb'):
+        count += sections(tmp, mode)
         reentry(tmp, mode)
         for model in ('local-exec', 'initial-exec', 'global-dynamic', 'local-dynamic'):
             for tp in ('soft', 'cp15'):
