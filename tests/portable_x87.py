@@ -95,6 +95,12 @@ def build(tmp, code, sdk, native=True):
     check(COMPILER, 'build', c, '--target', 'zx', '-o', image)
     check(READER, image)
     targets = [(host,), (RUNNER, image)]
+    module = tmp / 'module.c'
+    integrated = tmp / 'module.zx'
+    module.write_bytes(check(tmp / 'lower', 'intel', input=asm.read_bytes()))
+    check(COMPILER, 'build', module, '--target', 'zx', '-o', integrated)
+    check(READER, integrated)
+    targets.append((RUNNER, integrated))
     if sdk:
         direct = tmp / 'direct.zx'
         check(COMPILER, 'build', asm, '--target', 'zx', '-o', direct)
@@ -142,6 +148,9 @@ def main():
         check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic',
               MODULE / 'tests/portable_x87.c', MODULE / '../elf/ziran_elf.c', '-lm',
               '-o', tmp / 'emit')
+        check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic',
+              MODULE / 'tests/portable_memory.c', MODULE / 'ziran_asm.c',
+              MODULE / '../elf/ziran_elf.c', '-lm', '-o', tmp / 'lower')
         angles = [(v,) for v in (0.0, -0.0, 0.25, -0.75, 1.25, 3.0, -6.0, math.nan)]
         compare(tmp, args.sdk, 'CSS power', POWER,
                 [(3, 2), (-2, 2), (0.5, 2), (1.5, 2), (2.4, 0.5), (1/2.4, 0.0031308),
@@ -169,13 +178,16 @@ def main():
                         'fyl2x st0', 'faddp st0,st1', 'fild qword [rsp]'):
             r = run(tmp / 'emit', input=(invalid + '\n').encode())
             assert r.returncode == 1 and not r.stdout and r.stderr, (invalid, r)
+            r = run(tmp / 'lower', 'intel', input=assembly(invalid).encode())
+            assert r.returncode == 1 and not r.stdout and r.stderr, (invalid, r)
             if args.sdk:
                 bad, output = tmp / 'invalid.asm', tmp / 'invalid.zx'
                 bad.write_text(assembly(invalid))
                 r = run(COMPILER, 'build', bad, '--target', 'zx', '-o', output)
                 assert r.returncode > 0 and not output.exists(), (invalid, r)
+        # The complete program also saves r12 above its 32-byte buffer.
         for fault in ('fstp st0', 'fld1\nfyl2x', 'fld1\nfxch st1', 'fld1\n' * 9,
-                      'fld1\n' * 8 + 'fsincos', 'fld qword [rsp + 25]'):
+                      'fld1\n' * 8 + 'fsincos', 'fld qword [rsp + 33]'):
             _, targets = build(tmp, fault.strip(), args.sdk, False)
             for cmd in targets:
                 r = run(*cmd, input=bytes(32))
