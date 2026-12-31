@@ -1,0 +1,421 @@
+/* S registers alias halves of D0..15. Q registers alias adjacent D pairs.
+ * Snapshot operands with portable_lanes before any write, including VDuP. */
+typedef struct {
+  int base, size, half;
+} a32_vec;
+
+static a32_vec a32_vreg(const char *p) {
+  a32_vec bad = {-1, 0, 0};
+  if (!*p || !isdigit((unsigned char)p[1])) {
+    return bad;
+  }
+  char *end;
+  long r = strtol(p + 1, &end, 10);
+  if (*end || r > 31) {
+    return bad;
+  }
+  if (*p == 's') {
+    return (a32_vec){r / 2, 32, r % 2};
+  }
+  if (*p == 'd') {
+    return (a32_vec){r, 64, 0};
+  }
+  if (*p == 'q' && r < 16) {
+    return (a32_vec){2 * r, 128, 0};
+  }
+  return bad;
+}
+
+static int a32_vector_init(a32_state *s) {
+  return a32_emit(s, "unsigned vi;double vp,vq,vt;Word va,vb;long long vs,vu;");
+}
+
+static int a32_vread(a32_state *s, a32_vec reg, const char *buf, int w) {
+  if (reg.size < w || (reg.size == 32 && w != 32)) {
+    return 0;
+  }
+  A32_OUT("read_lanes(%s,%d,%d,%d);", buf, reg.base, w, reg.size == 32 ? 64 : reg.size);
+  if (reg.half) {
+    A32_OUT("%s[0]=%s[1];", buf, buf);
+  }
+  return 1;
+}
+
+static int a32_vwrite(a32_state *s, a32_vec reg, int w) {
+  if (reg.size == 32) {
+    if (w != 32) {
+      return 0;
+    }
+    A32_OUT("va=R[0];read_lanes(R,%d,32,64);R[%d]=va;write_lanes(%d,32,64);", reg.base,
+            reg.half, reg.base);
+    return 1;
+  }
+  return reg.size >= w && a32_emit(s, "write_lanes(%d,%d,%d);", reg.base, w, reg.size);
+}
+
+static int a32_vmem(a32_state *s, char *op, char **a, int count) {
+  int load = a32_in("vldr vld1 vpop", op), stack = a32_in("vpush vpop", op),
+      one = a32_in("vldr vstr", op);
+  a32_line *line = &s->lines[s->index];
+  int last = stack ? count : one ? 1 : line->close - 1;
+  if (last < 1 || last > count || (!stack && last >= count)) {
+    return 0;
+  }
+  int base = stack ? 13 : a32_reg(a[last]);
+  if (base < 0 || base >= 15) {
+    return 0;
+  }
+  char *dash = strchr(a[0], '-');
+  if (dash) {
+    *dash = 0;
+  }
+  a32_vec d = a32_vreg(a[0]);
+  if (!d.size || ((stack || one) && d.size > 64) || (!stack && !one && d.size < 64)) {
+    return 0;
+  }
+  int regs = last;
+  if (dash) {
+    a32_vec end = a32_vreg(dash + 1);
+    if (last != 1 || one || end.size != d.size) {
+      return 0;
+    }
+    regs = 1 + ((end.base - d.base) * 64 + (end.half - d.half) * 32) / d.size;
+  }
+  if (regs < 1 || regs > 32 || (!stack && !one && regs * d.size > 256)) {
+    return 0;
+  }
+  int bytes = regs * d.size / 8;
+  A32_OUT("addr=r%d;", base);
+  if (stack) {
+    if (!load) {
+      A32_OUT("addr-=%d;", bytes);
+    }
+  } else if (count == last + 2) {
+    if (one) {
+      unsigned off;
+      if (!a32_number(a[last + 1], &off)) {
+        return 0;
+      }
+      A32_OUT("addr=(unsigned)(addr+%uu);", off);
+    } else {
+      int post = a32_reg(a[last + 1]);
+      if (post < 0 || post >= 15 || line->write) {
+        return 0;
+      }
+      A32_OUT("r%d=(unsigned)(addr+r%d);", base, post);
+    }
+  } else if (count != last + 1) {
+    return 0;
+  }
+  A32_OUT("if(addr>%du)abort();", 65536 - bytes);
+  for (int j = 0; j < regs; j++) {
+    int bit = d.base * 64 + d.half * 32 + j * d.size;
+    a32_vec cur = {bit / 64, d.size, (bit % 64) / 32};
+    if (cur.base >= (d.size == 32 ? 16 : 32)) {
+      return 0;
+    }
+    if (!dash) {
+      a32_vec arg = a32_vreg(a[j]);
+      if (arg.base != cur.base || arg.size != cur.size || arg.half != cur.half) {
+        return 0;
+      }
+    }
+    int w = d.size == 32 ? 32 : 64;
+    if (!load && !a32_vread(s, cur, "A", w)) {
+      return 0;
+    }
+    for (int i = 0; i < d.size / w; i++) {
+      if (load) {
+        A32_OUT("R[%d]=0;for(vi=0;vi<%d;vi++)R[%d]|=(Word)mem[addr++]<<(vi*8);", i,
+                w / 8, i);
+      } else {
+        A32_OUT("for(vi=0;vi<%d;vi++)mem[addr++]=A[%d]>>(vi*8);", w / 8, i);
+      }
+    }
+    if (load && !a32_vwrite(s, cur, w)) {
+      return 0;
+    }
+  }
+  if (stack && !load) {
+    A32_OUT("r13=addr-%d;", bytes);
+  } else if (stack || line->write) {
+    A32_OUT("r%d=addr;", base);
+  }
+  return 1;
+}
+
+static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char kind) {
+  int dup = !strcmp(op, "vdup"), inv = !strcmp(op, "vmvn");
+  a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
+  int rd = a32_reg(a[0]), rs = a32_reg(a[1]);
+  if (count == 3 && !dup && !inv) {
+    int rt = a32_reg(a[2]);
+    a32_vec last = a32_vreg(a[2]);
+    if (d.size == 64 && rs >= 0 && rs < 15 && rt >= 0 && rt < 15) {
+      A32_OUT("R[0]=r%d;R[1]=r%d;", rs, rt);
+      return a32_vwrite(s, d, 32);
+    }
+    if (last.size == 64 && rd >= 0 && rd < 15 && rs >= 0 && rs < 15) {
+      A32_OUT("read_lanes(A,%d,32,64);r%d=A[0];r%d=A[1];", last.base, rd, rs);
+      return 1;
+    }
+    unsigned lane;
+    if (w > 32) {
+      return 0;
+    }
+    if (rd >= 0 && rd < 15 && src.size == 64 && a32_number(a[2], &lane) &&
+        lane < 64u / w) {
+      A32_OUT("read_lanes(A,%d,%d,64);r%d=(unsigned)((%s)(A[%u]<<%d)>>%d);", src.base,
+              w, rd, kind == 's' ? "long long" : "Word", lane, 64 - w, 64 - w);
+      return 1;
+    }
+    if (d.size == 64 && rt >= 0 && rt < 15 && a32_number(a[1], &lane) &&
+        lane < 64u / w) {
+      A32_OUT("read_lanes(R,%d,%d,64);R[%u]=r%d;", d.base, w, lane, rt);
+      return a32_vwrite(s, d, w);
+    }
+    return 0;
+  }
+  if (count != 2 && !dup) {
+    return 0;
+  }
+  if (!dup && !inv && rd >= 0 && rd < 15 && src.size == 32) {
+    return a32_vread(s, src, "A", 32) && a32_emit(s, "r%d=A[0];", rd);
+  }
+  if (!d.size) {
+    return 0;
+  }
+  if (rs >= 0 && rs < 15 && !inv && count == 2) {
+    if (!dup && d.size != 32) {
+      return 0;
+    }
+    A32_OUT("va=r%d;", rs);
+  } else if (src.size) {
+    if (dup) {
+      unsigned lane;
+      if (count != 3 || src.size != 64 || !a32_number(a[2], &lane) || lane >= 64u / w) {
+        return 0;
+      }
+      A32_OUT("read_lanes(A,%d,%d,64);va=A[%u];", src.base, w, lane);
+    } else {
+      if (src.size != d.size || !a32_vread(s, src, "A", w)) {
+        return 0;
+      }
+      A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=%sA[vi];", d.size / w, inv ? "~" : "");
+      return a32_vwrite(s, d, w);
+    }
+  } else if (!dup && *a[1] == '#') {
+    if (kind == 'f') {
+      char *end;
+      double f = strtod(a[1] + 1, &end);
+      if (*end || end == a[1] + 1 || !(f >= -31 && f <= 31)) {
+        return 0;
+      }
+      A32_OUT("va=real_bits(%.17g,%d);", f, w);
+    } else {
+      unsigned num;
+      if (!a32_number(a[1], &num)) {
+        return 0;
+      }
+      A32_OUT("va=%uu;", num);
+    }
+  } else {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=%sva;", d.size / w, inv ? "~" : "");
+  return a32_vwrite(s, d, w);
+}
+
+static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type) {
+  char *from = strchr(type, '.');
+  if (!from) {
+    return 0;
+  }
+  *from++ = 0;
+  const char *types = "f32 f64 s32 u32";
+  if (!a32_in(types, type) || !a32_in(types, from) ||
+      (!(*type == 'f' || *from == 'f')) || !strcmp(type, from)) {
+    return 0;
+  }
+  int w = type[1] == '6' ? 64 : 32, sw = from[1] == '6' ? 64 : 32;
+  if (!d.size || !src.size || d.size / w != src.size / sw ||
+      !a32_vread(s, src, "A", sw)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){", d.size / w);
+  if (*from == 'f') {
+    A32_OUT("vp=real_value(A[vi],%d);", sw);
+  } else {
+    A32_OUT("vp=(double)(%s)A[vi];", *from == 's' ? "int" : "unsigned");
+  }
+  if (*type == 'f') {
+    A32_OUT("R[vi]=real_bits(vp,%d);", w);
+  } else if (*type == 's') {
+    A32_OUT("R[vi]=vp!=vp?0:vp>=2147483647.0?2147483647u:vp<=-2147483648.0?2147483648u:"
+            "(unsigned)(int)vp;");
+  } else {
+    A32_OUT("R[vi]=!(vp>0)?0:vp>=4294967295.0?4294967295u:(unsigned)vp;");
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}
+
+static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
+  if (!count) {
+    return 0;
+  }
+  if (a32_in("vldr vstr vpush vpop vld1 vst1", op)) {
+    return a32_vmem(s, op, a, count);
+  }
+  if (count < 2 || count > 3) {
+    return 0;
+  }
+  if (!strcmp(op, "vmrs") && count == 2 && !strcmp(a[1], "fpscr")) {
+    if (a32_in("apsr_nzcv apsr", a[0])) {
+      return a32_emit(s,
+                      "n=fpscr>>31;z=(fpscr>>30)&1;c=(fpscr>>29)&1;v=(fpscr>>28)&1;");
+    }
+    int r = a32_reg(a[0]);
+    return r >= 0 && r < 15 && a32_emit(s, "r%d=fpscr;", r);
+  }
+  a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
+  if (!strcmp(op, "vcvt") && count == 2) {
+    return a32_convert(s, d, b, type);
+  }
+  char kind = *type;
+  int fp = kind == 'f';
+  if (*type &&
+      !a32_in("8 16 32 64 i8 i16 i32 i64 s8 s16 s32 s64 u8 u16 u32 u64 f32 f64",
+              type)) {
+    return 0;
+  }
+  int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (a32_in("vmov vmvn vdup", op)) {
+    return a32_vmove(s, op, a, count, w, kind);
+  }
+  if (!d.size || d.size < w || (d.size == 32 && w != 32)) {
+    return 0;
+  }
+  if (a32_in("vcmp vcmpe", op) && fp && count == 2 && d.size == w) {
+    if (!a32_vread(s, d, "A", w)) {
+      return 0;
+    }
+    if (a32_in("#0 #0.0", a[1])) {
+      A32_OUT("B[0]=0;");
+    } else if (b.size != w || !a32_vread(s, b, "B", w)) {
+      return 0;
+    }
+    return a32_emit(s,
+                    "vp=real_value(A[0],%d);vq=real_value(B[0],%d);fpscr=(fpscr&"
+                    "268435455u)|((Word)(vp==vq?6:vp<vq?8:vp>vq?2:3)<<28);",
+                    w, w);
+  }
+  int unary = a32_in("vneg vabs vsqrt", op), shift = a32_in("vshl vshr", op);
+  if (count != 3 - unary || d.size != b.size || !a32_vread(s, b, "A", w) ||
+      !a32_vread(s, d, "D", w)) {
+    return 0;
+  }
+  if (shift) {
+    unsigned amount;
+    if (fp || !a32_number(a[2], &amount) || amount >= (unsigned)w) {
+      return 0;
+    }
+    A32_OUT("vb=%u;", amount);
+  } else if (!unary) {
+    a32_vec other = a32_vreg(a[2]);
+    if (other.size != d.size || !a32_vread(s, other, "B", w)) {
+      return 0;
+    }
+  }
+
+  static const struct {
+    const char *name, *integer, *real;
+  } ops[] = {{"vadd", "va+vb", "vp+vq"},
+             {"vsub", "va-vb", "vp-vq"},
+             {"vmul", "va*vb", "vp*vq"},
+             {"vdiv", NULL, "vp/vq"},
+             {"vmla", "D[vi]+va*vb", "vt+vp*vq"},
+             {"vmls", "D[vi]-va*vb", "vt-vp*vq"},
+             {"vsqrt", NULL, "sqrt(vp)"},
+             {"vneg", "0ULL-va", NULL},
+             {"vabs", "vs<0?0ULL-va:va", NULL},
+             {"vand", "va&vb", NULL},
+             {"vorr", "va|vb", NULL},
+             {"veor", "va^vb", NULL},
+             {"vbic", "va&~vb", NULL},
+             {"vorn", "va|~vb", NULL},
+             {"vbsl", "(D[vi]&va)|(~D[vi]&vb)", NULL},
+             {"vbit", "(va&vb)|(D[vi]&~vb)", NULL},
+             {"vbif", "(va&~vb)|(D[vi]&vb)", NULL},
+             {"vshl", "va<<vb", NULL},
+             {"vshr", "vs>>vb", NULL},
+             {"vmax", "vs>vu?va:vb", "vp>vq?vp:vq"},
+             {"vmin", "vs<vu?va:vb", "vp<vq?vp:vq"},
+             {"vceq", "-(va==vb)", NULL},
+             {"vcgt", "-(vs>vu)", NULL},
+             {"vcge", "-(vs>=vu)", NULL},
+             {"vtst", "-((va&vb)!=0)", NULL},
+             {"vabd", "vs>vu?va-vb:vb-va", NULL},
+             {"vaba", "D[vi]+(vs>vu?va-vb:vb-va)", NULL}};
+
+  const char *expr = NULL;
+  for (size_t i = 0; i < sizeof ops / sizeof *ops; i++) {
+    if (!strcmp(op, ops[i].name)) {
+      expr = fp ? ops[i].real : ops[i].integer;
+    }
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){", d.size / w);
+  if (fp && a32_in("vabs vneg", op)) {
+    A32_OUT("R[vi]=A[vi]%s(1ULL<<%d);", !strcmp(op, "vabs") ? "&~" : "^", w - 1);
+  } else if (!expr) {
+    return 0;
+  } else if (fp) {
+    A32_OUT("vp=real_value(A[vi],%d);vq=real_value(B[vi],%d);vt=real_value(D[vi],%d);",
+            w, w, w);
+    if (w == 32 && a32_in("vmla vmls", op)) {
+      A32_OUT("R[vi]=real_bits(vt%sreal_value(real_bits(vp*vq,32),32),32);",
+              !strcmp(op, "vmla") ? "+" : "-");
+    } else {
+      A32_OUT("R[vi]=real_bits(%s,%d);", expr, w);
+    }
+  } else {
+    A32_OUT("va=A[vi];");
+    if (!shift) {
+      A32_OUT("vb=B[vi];");
+    }
+    if (kind == 's') {
+      A32_OUT("vs=(long long)(va<<%d)>>%d;vu=(long long)(vb<<%d)>>%d;", 64 - w, 64 - w,
+              64 - w, 64 - w);
+    } else {
+      A32_OUT("vs=va;vu=vb;");
+    }
+    if (shift && kind != 's' && !strcmp(op, "vshr")) {
+      expr = "va>>vb";
+    }
+    A32_OUT("R[vi]=%s;", expr);
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}
+
+static int a32_vector(a32_state *s, char *op, char **a, int count) {
+  char *type = strchr(op, '.');
+  if (type) {
+    *type++ = 0;
+  } else {
+    type = op + strlen(op);
+  }
+  size_t len = strlen(op);
+  int cc = len > 4 ? a32_condition(op + len - 2) : -1;
+  if (cc >= 0) {
+    op[len - 2] = 0;
+    A32_OUT("if(%s){", a32_cc[cc]);
+  }
+  if (!a32_vecop(s, op, type, a, count)) {
+    return 0;
+  }
+  if (cc >= 0) {
+    A32_OUT("}");
+  }
+  return 1;
+}
