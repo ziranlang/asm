@@ -16,11 +16,15 @@ final: db "state/data",0
 old: db "old",0
 scratch: db "empty",0
 ; Reject legacy rename, mkdir, rmdir and unlink as in the Voyager sandbox.
-; The guest and both providers must use the *at operations.
+; File metadata must also use stat/fstat. libc may replace either by
+; newfstatat, which Voyager does not allow.
 filter:
     dw 32
     db 0,0
     dd 0
+    dw 21
+    db 4,0
+    dd 262
     dw 21
     db 3,0
     dd 82
@@ -42,12 +46,13 @@ filter:
 payload: db 65,0,255,66
 section .bss
 buf: resb 6
+info: resb 144
 program: resq 2
 section .text
 main:
 push rbx
 xor r8d,r8d
-mov word [rel program],7
+mov word [rel program],8
 lea rax,[rel filter]
 mov [rel program+8],rax
 ''']
@@ -66,6 +71,8 @@ mov [rel program+8],rax
     op(257, -100, '@path', 193, 3, 438)
     op(257, -100, '@path', 193, -17, 438)
     op(257, -100, '@path', 0, 4)
+    op(4, '@path', '@info', 0, 0)
+    op(5, 4, '@info', 0, 0)
     op(77, 4, 0, 0, -22)
     op(77, 3, -1, 0, -22)
     if checked:

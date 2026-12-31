@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 - Read Linux directories from NASM and resume from full-width directory positions.
-- Preserve nanosecond file times and use sandbox-compatible directory and atomic save operations.
+- Preserve nanosecond file times and use sandbox-compatible metadata, directory and atomic save operations.
 - Share size-sealed Linux memory files across renderer processes without per-pixel file I/O.
 - Apply Linux x86-64 renderer restrictions with Landlock and seccomp from NASM and saved ZX.
 - Run Linux NASM renderer children with shared framebuffers, paired sockets, wait status and signal cleanup.

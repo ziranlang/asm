@@ -232,7 +232,17 @@ static int lower_files_prelude(Assembler *a) {
       }
       static int file_info(int fd, const char *path, FileInfo *out) {
         struct stat s;
+    ),
+    "#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && defined(SYS_stat) && defined(SYS_fstat)\n",
+    ASM_FILE_C(
+        if (path ? syscall(SYS_stat, path, &s) : syscall(SYS_fstat, fd, &s)) return -errno;
+    ),
+    "#else\n",
+    ASM_FILE_C(
         if (path ? stat(path, &s) : fstat(fd, &s)) return -errno;
+    ),
+    "#endif\n",
+    ASM_FILE_C(
         out->dev = s.st_dev; out->ino = s.st_ino; out->links = s.st_nlink;
         out->mode = s.st_mode; out->uid = s.st_uid; out->gid = s.st_gid;
         out->rdev = s.st_rdev; out->size = s.st_size; out->blocksize = s.st_blksize;
