@@ -103,7 +103,7 @@ def check(tmp, mode, text, expected):
     src.write_bytes(text)
     obj, ref, host, image = (tmp / name for name in ('a.o', 'ref', 'host', 'saved.zx'))
     run(CLANG + ['-c', src, '-o', obj], check=True)
-    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', tmp / 'div.o', obj, '-o', ref], check=True)
+    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', tmp / 'runtime.o', obj, '-o', ref], check=True)
     code = run([tmp / 'lower'], input=text, check=True, stdout=-1).stdout
     run(['cc', '-std=c99', '-x', 'c', '-', '-o', host], input=code, check=True)
     run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image],
@@ -195,7 +195,7 @@ __aeabi_idiv:
 
 
 def suite(tmp):
-    run(CLANG + ['-mcpu=cortex-a15', '-O2', '-x', 'c', '-c', '-', '-o', tmp / 'div.o'],
+    run(CLANG + ['-mcpu=cortex-a15', '-O2', '-x', 'c', '-c', '-', '-o', tmp / 'runtime.o'],
         input=EABI_REF, check=True)
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START + PAIR_ABI, check=True)
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',

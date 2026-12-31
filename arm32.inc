@@ -335,14 +335,33 @@ enum {
   A32_LLSR,
   A32_LASR,
   A32_LDIVMOD,
-  A32_ULDIVMOD
+  A32_ULDIVMOD,
+  A32_MEMCPY,
+  A32_MEMMOVE,
+  A32_MEMSET,
+  A32_EABI_COPY,
+  A32_EABI_COPY4,
+  A32_EABI_COPY8,
+  A32_EABI_MOVE,
+  A32_EABI_MOVE4,
+  A32_EABI_MOVE8,
+  A32_EABI_SET,
+  A32_EABI_SET4,
+  A32_EABI_SET8,
+  A32_EABI_CLEAR,
+  A32_EABI_CLEAR4,
+  A32_EABI_CLEAR8
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
   static const char *const names[] = {
-      "putchar",         "getchar",          "__aeabi_idiv",    "__aeabi_uidiv",
-      "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_llsl",    "__aeabi_llsr",
-      "__aeabi_lasr",    "__aeabi_ldivmod",  "__aeabi_uldivmod"};
+      "putchar",         "getchar",          "__aeabi_idiv",     "__aeabi_uidiv",
+      "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_llsl",     "__aeabi_llsr",
+      "__aeabi_lasr",    "__aeabi_ldivmod",  "__aeabi_uldivmod", "memcpy",
+      "memmove",         "memset",           "__aeabi_memcpy",   "__aeabi_memcpy4",
+      "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
+      "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
+      "__aeabi_memclr4", "__aeabi_memclr8"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -1206,6 +1225,39 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   return 1;
 }
 
+/* Aligned EABI helpers promise aligned pointers, not a multiple-of-word
+ * length. Keep byte tails and the libc destination return in r0. */
+static int a32_memory_calls(a32_state *s) {
+  for (int i = A32_MEMCPY; i <= A32_EABI_CLEAR8; i++) {
+    if (!(s->externals & (1u << i))) {
+      continue;
+    }
+    int fill = i == A32_MEMSET || i >= A32_EABI_SET;
+    int move = i == A32_MEMMOVE || (i >= A32_EABI_MOVE && i <= A32_EABI_MOVE8);
+    /* memset(dst, byte, count) vs __aeabi_memset(dst, count, byte). */
+    A32_OUT("if(r15==%d){k=%s;if(k){if(k>65536||r0>65536-k)abort();", 131072 + 4 * i,
+            i >= A32_EABI_SET ? "r1" : "r2");
+    if (!fill) {
+      A32_OUT("if(r1>65536-k)abort();");
+    }
+    if (s->exclusive) {
+      A32_OUT(ARM_MONITOR_INVALIDATE("r0", "k"));
+    }
+    if (fill) {
+      A32_OUT("t=%s;while(k){k--;mem[r0+k]=t;}", i == A32_MEMSET       ? "r1&255"
+                                                 : i >= A32_EABI_CLEAR ? "0"
+                                                                       : "r2&255");
+    } else {
+      if (move) {
+        A32_OUT("if(r0>r1){while(k){k--;mem[r0+k]=mem[r1+k];}}else ");
+      }
+      A32_OUT("{t=0;while(t<k){mem[r0+t]=mem[r1+t];t++;}}");
+    }
+    A32_OUT("}r15=r14;goto dispatch;}\n");
+  }
+  return 1;
+}
+
 static int a32_generate(a32_state *s) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
   const char *helpers[] = {
@@ -1438,6 +1490,9 @@ static int a32_generate(a32_state *s) {
     }
     A32_OUT("r0=t&4294967295u;r1=t>>32;r2=x&4294967295u;r3=x>>32;"
             "r15=r14;goto dispatch;}\n");
+  }
+  if (!a32_memory_calls(s)) {
+    return 0;
   }
   A32_OUT("abort();return 1;}\n");
   return 1;
