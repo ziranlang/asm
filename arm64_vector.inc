@@ -87,6 +87,7 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
 #include "arm64_fp_status.inc"
 #include "arm64_structures.inc"
 #include "arm64_compare.inc"
+#include "arm64_round.inc"
 #include "arm64_recip.inc"
 
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
@@ -261,6 +262,7 @@ static void a64_vector_prelude(a64_unit *u) {
            a64_fp_half_code);
   a64_emit(u, "%s", a64_fp_scaled_code);
   a64_emit(u, "%s", a64_estimate_code);
+  a64_emit(u, "%s", a64_narrow_code);
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -986,6 +988,10 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  int rounded = a64_round_form(u, op, v, n);
+  if (rounded >= 0) {
+    return rounded;
   }
   int compare = a64_mask_compare(u, op, v, n);
   if (compare >= 0) {
