@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.
 - Build ARMv7, Thumb and AArch64 sources with scalar and NEON instructions into portable ZX programs.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
 - Link NASM files and run checked x86 memory, string operations and signed or unsigned division in ZX.

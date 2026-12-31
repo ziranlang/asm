@@ -1209,7 +1209,7 @@ static int as_cfi_start(Assembler *a) {
   char label[48];
   snprintf(label, sizeof(label), ".L$cfi$%u$%u", f->text, (unsigned)f->start);
   unsigned symbol = as_label(a, label, 1);
-  f->frame = as_section(a, ".eh_frame", 2, 8);
+  f->frame = as_section(a, ".eh_frame", a->portable ? 0 : 2, 8);
   if (!symbol || !f->frame) {
     return 0;
   }
@@ -1270,6 +1270,13 @@ static int as_cfi(Assembler *a, const char *op, char *args) {
     return as_int(a, 11, 1);
   }
   int64_t offset;
+  if (!strcmp(op, ".cfi_def_cfa_offset")) {
+    if (!asm_eval(args, &offset) || offset < 0 || offset > INT32_MAX) {
+      return 0;
+    }
+    f->cfa = offset;
+    return as_int(a, 14, 1) && as_uleb(a, (uint64_t)offset);
+  }
   if (!strcmp(op, ".cfi_adjust_cfa_offset")) {
     if (!asm_eval(args, &offset) || offset < -f->cfa || offset > INT32_MAX - f->cfa) {
       return 0;
@@ -1289,6 +1296,16 @@ static int as_cfi(Assembler *a, const char *op, char *args) {
   }
   static const unsigned dwarf[] = {0, 2, 1,  3,  7,  6,  4,  5,
                                    8, 9, 10, 11, 12, 13, 14, 15};
+  if (!strcmp(op, ".cfi_def_cfa_register")) {
+    return n == 1 && as_int(a, 13, 1) && as_uleb(a, dwarf[reg]);
+  }
+  if (!strcmp(op, ".cfi_def_cfa")) {
+    if (n != 2 || !asm_eval(p[1], &offset) || offset < 0 || offset > INT32_MAX) {
+      return 0;
+    }
+    f->cfa = offset;
+    return as_int(a, 12, 1) && as_uleb(a, dwarf[reg]) && as_uleb(a, (uint64_t)offset);
+  }
   if (!strcmp(op, ".cfi_restore")) {
     return n == 1 && as_int(a, 0xc0 + dwarf[reg], 1);
   }
@@ -1302,6 +1319,17 @@ static int as_cfi(Assembler *a, const char *op, char *args) {
 static int as_select(Assembler *a, char **p, int n) {
   if (n < 1 || !*p[0]) {
     return 0;
+  }
+  /* A ZX image stores literal pools directly. GNU merge and string flags
+   * permit an ELF linker to coalesce entries but do not require coalescing. */
+  if (a->portable && n == 4 && (!strcmp(p[1], "\"aM\"") || !strcmp(p[1], "\"aMS\""))) {
+    int64_t size;
+    if (strcmp(p[2], "@progbits") || !asm_eval(p[3], &size) || size < 1 ||
+        size > ASM_LIMIT) {
+      return 0;
+    }
+    p[1] = "\"a\"";
+    n = 3;
   }
   unsigned flags = !strcmp(p[0], ".text")                            ? 6
                    : !strcmp(p[0], ".data") || !strcmp(p[0], ".bss") ? 3
@@ -1388,12 +1416,26 @@ static int as_symbol_directive(Assembler *a, const char *op, char **p, int n) {
     if (asm_eval(p[1], &value) && value >= 0) {
       sym->size = (uint64_t)value;
     } else {
-      char *q = p[1];
-      if (*q != '.' || *(q = as_strip(q + 1)) != '-' ||
-          strcmp(as_strip(q + 1), sym->name) || sym->section != a->section) {
+      char *minus = strchr(p[1], '-');
+      if (!minus || strcmp(as_strip(minus + 1), sym->name) ||
+          sym->section != a->section) {
         return 0;
       }
-      sym->size = as_here(a) - sym->value;
+      *minus = 0;
+      const char *end = as_strip(p[1]);
+      uint64_t limit = as_here(a);
+      if (strcmp(end, ".")) {
+        unsigned last = as_symbol(a, end);
+        if (!last || a->symbols[last - 1].section != a->section) {
+          return 0;
+        }
+        limit = a->symbols[last - 1].value;
+        sym = &a->symbols[id - 1];
+      }
+      if (limit < sym->value) {
+        return 0;
+      }
+      sym->size = limit - sym->value;
     }
     return 1;
   }
@@ -1670,10 +1712,23 @@ static int as_statement(Assembler *a, char *line) {
       return 1;
     }
   }
+  if (a->portable && *op == '.') {
+    int metadata = lower_metadata(a, op, s);
+    if (metadata >= 0) {
+      return metadata;
+    }
+  }
   if (a->portable && !lower_statement_allowed(a, op)) {
     return 0;
   }
-  return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
+  if (*op == '.') {
+    return as_directive(a, op, s);
+  }
+  int ok = as_instruction(a, op, s);
+  if (ok && a->portable) {
+    a->portable->text_end = as_here(a);
+  }
+  return ok;
 }
 
 #include "nasm_data.inc"

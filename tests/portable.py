@@ -76,7 +76,8 @@ CASES = {
                 'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
 }
 REJECT = ('syscall', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2', '.code32',
-          'jmp 3f',
+          'jmp 3f', '.file unquoted', '.addrsig junk', '.cfi_startproc',
+          '.size main,.Lmissing-main', '.section .rodata.cst4,"aM",@progbits,0',
           'vpaddd %zmm0,%zmm1,%zmm2{%k3}', '.byte 0x90')
 
 
@@ -105,6 +106,28 @@ def main():
             actual = run(RUNNER, image)
             assert (actual.returncode, actual.stdout, actual.stderr) == (
                 expected.returncode, expected.stdout, b''), (name, expected, actual)
+        # Compile complete translation units including ordinary Clang metadata,
+        # the frame pointer prologue, unwind directives and trailing size labels.
+        for level in ('-O0', '-O2'):
+            src = Path(tmp) / 'clang.s'
+            image = src.with_suffix('.zx')
+            run('clang-19', '-x', 'c', '-S', level, '-fno-stack-protector', '-', '-o', src,
+                input=(b'__attribute__((noinline)) int twice(int x) {return x*2;} '
+                       b'int main(void) {return twice(21);}'), check=True)
+            run('clang-19', src, '-o', reference, check=True)
+            assert run(reference).returncode == 42
+            run(COMPILER, 'build', src, '--target', 'zx', '-o', image, check=True)
+            src.unlink()
+            run(READER, image, check=True)
+            actual = run(RUNNER, image)
+            assert (actual.returncode, actual.stdout, actual.stderr) == (42, b'', b''), actual
+        # A compiler end label can describe a function size but cannot be executed.
+        src = Path(tmp) / 'end.s'
+        src.write_text('main:\njmp end\nret\nend:\n')
+        image = src.with_suffix('.zx')
+        rejected = run(COMPILER, 'build', src, '--target', 'zx', '-o', image)
+        assert rejected.returncode > 0 and b'end of the text' in rejected.stderr, rejected
+        assert not image.exists()
         # NASM comments and scoped labels must coexist with GNU Intel's
         # semicolon-separated instructions in other .asm files.
         for prologue, body, expected in [
@@ -136,7 +159,7 @@ def main():
             result = run(COMPILER, 'build', src, '-o', image)
             assert result.returncode > 0 and b'invalid.s' in result.stderr, (body, result)
             assert not image.exists(), body
-    print(f'{len(CASES)} saved images match GNU x86-64, {len(REJECT)} unsupported cases rejected')
+    print(f'{len(CASES)} GNU and 2 Clang x86-64 images matched, {len(REJECT) + 1} invalid cases rejected')
 
 
 if __name__ == '__main__':

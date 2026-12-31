@@ -5,6 +5,7 @@
 
 typedef struct Portable {
   GasBuffer code;
+  size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory;
 } Portable;
@@ -29,6 +30,29 @@ static const char *lower_condition(int cc) {
   return conditions[cc];
 }
 
+/* These records identify the translation unit or guide native object folding.
+ * Validate their syntax without adding them to the executable guest image. */
+static int lower_metadata(Assembler *a, const char *op, const char *args) {
+  if (!strcmp(op, ".addrsig")) {
+    return !*args;
+  }
+  if (!strcmp(op, ".addrsig_sym")) {
+    return as_ident(args);
+  }
+  if (strcmp(op, ".file") && strcmp(op, ".ident")) {
+    return -1;
+  }
+  if (*args++ != '"') {
+    return as_fail(a, "expected a quoted assembler metadata string");
+  }
+  while (*args && *args != '"') {
+    if (gas_byte(&args) < 0) {
+      return 0;
+    }
+  }
+  return *args == '"' && !args[1];
+}
+
 /* One stream of instructions is lowered in source order. Additional data
  * sections may occur between instructions, but a second executable section
  * would make implicit fall-through depend on the native linker layout. */
@@ -47,6 +71,9 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
   if (*op != '.') {
     return code || as_fail(a, "instruction outside executable section in ZX assembly");
   }
+  if (!strncmp(op, ".cfi_", 5)) {
+    return code;
+  }
   for (size_t i = 0; i < sizeof common / sizeof *common; ++i) {
     if (!strcmp(op, common[i])) {
       return 1;
@@ -63,7 +90,6 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
 }
 
 static int lower_label(Assembler *a, unsigned id) {
-  a->portable->terminal = 0;
   return lower_emit(a, "L%u:;\n", id);
 }
 
@@ -497,12 +523,17 @@ static int lower_body(Assembler *a, GasBuffer body) {
 
 static int lower_finish(Assembler *a, char **program) {
   Portable *p = a->portable;
-  if (a->symbols[p->entry - 1].section != 1) {
+  if (a->symbols[p->entry - 1].section != 1 ||
+      a->symbols[p->entry - 1].value >= p->text_end) {
     return as_fail(a, "ZX assembly requires a main label");
   }
   for (size_t i = 0; i < a->nrel; ++i) {
     const ziran_elf_reloc *r = &a->relocs[i];
     unsigned section = a->symbols[r->symbol - 1].section;
+    if ((r->type == ZX_CALL_TARGET || r->type == ZX_BRANCH_TARGET) && section == 1 &&
+        a->symbols[r->symbol - 1].value >= p->text_end) {
+      return as_fail(a, "ZX branch targets the end of the text section");
+    }
     if (r->type == ZX_CALL_TARGET && section) {
       p->stack = 1;
     }

@@ -28,6 +28,13 @@ chained unwind records and ELF call-frame directives in COFF are unsupported.
 for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
 The x86-64 `main` label is the entry point. Return the status in `%eax`.
 
+Clang output can keep its quoted `.file` and `.ident` records, address
+significance markers, function sizes, frame directives and mergeable read-only
+constant pools. The portable image preserves the constant data. The native
+unwind tables are separate from guest memory. A function end label can define
+its size but cannot be a jump target. Test with `python3 tests/portable.py`
+from this module in a built SDK with Clang 19 and a native x86-64 C compiler.
+
 Choose the input architecture independently of the build machine. Use
 `main.arm.s`, `main.arm32.s` or `main.armv7.s` for ARMv7, with `.arm` or
 `.thumb` in the source. Use `main.aarch64.s` or `main.arm64.s` for AArch64.
