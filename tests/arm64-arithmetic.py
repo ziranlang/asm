@@ -47,6 +47,53 @@ uint16x8_t wrap(uint16x8_t d, uint8x16_t a, uint8x16_t b) { return vmlal_high_u8
     yield asm
 
 
+BAD_LANES = ['sadalp d0,v1.2s', 'uaddlp v0.1d,v1.4s', 'saddlp.8b v0,v1',
+             'saddlv.2s d0,v1', 'sqadd.1d v0,v1,v2', 'sqneg.4h v0,v1.4h',
+             'cmlo.8b v0,v1,#0', 'cmlt v0.2s,v1.2s,#1', 'cmle s0,s1,#0',
+             'cmge v0.2d,v1.2d,v2.d[0]', 'uhsub.2d v0,v1,v2', 'uaba.8b v0,v1']
+
+
+def lanes():
+    asm = generated(b"""
+#include <arm_neon.h>
+int64x1_t pair(int64x1_t d,int32x2_t a){return vpadal_s32(d,a);}
+uint64x1_t sum(uint32x2_t a){return vpaddl_u32(a);}
+int16x8_t sat(int16x8_t a,int16x8_t b){return vqaddq_s16(a,b);}
+int16x8_t half(int16x8_t a,int16x8_t b){return vhsubq_s16(a,b);}
+uint32x4_t negmask(int32x4_t a){return vcltzq_s32(a);}
+""", ['sadalp.1d', 'uaddlp.1d', 'sqadd.8h', 'shsub.8h', 'cmlt.4s'])
+    for fn in ('pair', 'sum', 'sat', 'half', 'negmask'):
+        yield 'bl _' + fn
+    for op in ('saddlp', 'uaddlp', 'sadalp', 'uadalp'):
+        yield f'{op} v0.1d,v0.2s'
+        for shape in ('1d', '2d', '2s', '4s', '4h', '8h'):
+            yield f'{op}.{shape} v0,v0'
+    for op in ('saddlv', 'uaddlv'):
+        yield f'{op}.16b h0,v0'
+        yield f'{op}.4s d0,v0'
+    for op in ('add', 'sub', 'sqadd', 'uqadd', 'sqsub', 'uqsub', 'addp'):
+        for shape in ('8b', '8h', '4s', '2d'):
+            yield f'{op}.{shape} v0,v1,v0'
+    for op in ('neg', 'abs', 'sqneg', 'sqabs'):
+        for shape in ('8b', '8h', '4s', '2d'):
+            yield f'{op}.{shape} v0,v0'
+    for op in ('sabd', 'uabd', 'saba', 'uaba', 'shadd', 'uhadd', 'srhadd', 'urhadd',
+               'shsub', 'uhsub', 'smin', 'smax', 'umin', 'umax', 'sminp', 'smaxp',
+               'uminp', 'umaxp'):
+        yield f'{op}.8h v0,v0,v1'
+    for op in ('cmlt', 'cmle', 'cmgt', 'cmge', 'cmeq'):
+        yield f'{op} d0,d1,#0'
+        yield f'{op} v0.8h,v1.8h,#0'
+        yield f'{op}.4s v0,v0,#0'
+    for op in ('cmlt', 'cmle', 'cmlo', 'cmls', 'cmhi', 'cmhs', 'cmtst'):
+        yield f'{op} d0,d0,d1'
+        yield f'{op}.8b v0,v1,v0'
+    # Saturation must stick across subsequent wrapping and narrowing writes.
+    yield 'sqneg.2d v0,v0; add.2d v0,v0,v0; shrn2.4s v0,v0,#32'
+    yield 'sqrshrun2.8h v0,v0,#16; uqsub.8h v0,v0,v0'
+    yield asm
+
+
 def check(tmp, lower, cases, invalid):
     fx['reject_forms'](lower, invalid, wide['DATA'])
     *instructions, asm = cases()
@@ -62,4 +109,5 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='arm64-arithmetic-') as folder:
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
+        check(tmp, lower, lanes, BAD_LANES)
         check(tmp, lower, widening, BAD)

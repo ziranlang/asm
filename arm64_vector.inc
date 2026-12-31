@@ -853,8 +853,8 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
 
 /* MINV/MAXV reduce one vector to a scalar. MINP/MAXP concatenate the
  * adjacent-pair results from both inputs, even when the destination aliases. */
-static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
-                       a64_vec x) {
+static int a64_extrema(a64_unit *u, const char *op, int n, a64_vec d, a64_vec x,
+                       a64_vec y) {
   int across = op[4] == 'v';
   if (x.bits > 32 || x.bits != d.bits || x.count < 2 ||
       (across ? n != 2 || d.count != 1 || x.count < 4 : n != 3 || !a64_same(d, x))) {
@@ -867,7 +867,6 @@ static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     a64_emit(u, "a=A[0];for(i=1;i<%d;i++){b=A[i];if((b^%uULL)%s(a^%uULL))a=b;}R[0]=a;",
              x.count, bias, cmp, bias);
   } else {
-    a64_vec y = a64_shape(v[2]);
     if (!a64_same(x, y)) {
       return 0;
     }
@@ -880,6 +879,8 @@ static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
   }
   return a64_write_vec(u, d);
 }
+
+#include "arm64_arithmetic.inc"
 
 /* A dot-product lane selects four bytes, even for a 64-bit result.
  * Snapshot all three registers before writing an overlapping accumulator. */
@@ -988,6 +989,10 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  int arithmetic = a64_arithmetic_form(u, op, v, n);
+  if (arithmetic >= 0) {
+    return arithmetic;
   }
   int rounded = a64_round_form(u, op, v, n);
   if (rounded >= 0) {
@@ -1149,26 +1154,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return a64_lane_bits(u, op, d, x);
   }
   if (a64_is(op, "sminv smaxv uminv umaxv sminp smaxp uminp umaxp")) {
-    return a64_extrema(u, op, v, n, d, x);
-  }
-  if (n == 2 && a64_is(op, "saddlv uaddlv saddlp uaddlp sadalp uadalp")) {
-    int across = op[5] == 'v', accumulate = op[3] == 'a';
-    if (d.bits != 2 * x.bits || (across ? (d.count != 1 || x.count < 4)
-                                        : (d.count < 2 || x.count != 2 * d.count))) {
-      return 0;
-    }
-    a64_read_vec(u, x, "A");
-    if (accumulate) {
-      a64_read_vec(u, d, "R");
-    } else {
-      a64_emit(u, "for(i=0;i<%d;i++)R[i]=0;", d.count);
-    }
-    a64_emit(u, "for(i=0;i<%d;i++){a=A[i];", x.count);
-    if (*op == 's') {
-      a64_emit(u, "a=(long long)(a<<%d)>>%d;", 64 - x.bits, 64 - x.bits);
-    }
-    a64_emit(u, "R[%s]+=a;}", across ? "0" : "i/2");
-    return a64_write_vec(u, d);
+    return a64_extrema(u, op, n, d, x, n == 3 ? a64_shape(v[2]) : x);
   }
   if (d.bits != x.bits && strcmp(op, "fcvt")) {
     return a64_resize(u, op, v, n, d, x);
