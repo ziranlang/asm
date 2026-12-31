@@ -1,5 +1,5 @@
 /* S registers alias halves of D0..15. Q registers alias adjacent D pairs.
- * Snapshot operands with portable_lanes before any write, including VDuP. */
+ * Snapshot operands with portable_lanes before any write, including VDUP. */
 typedef struct {
   int base, size, half;
 } a32_vec;
@@ -407,6 +407,9 @@ static int a32_vector(a32_state *s, char *op, char **a, int count) {
   }
   size_t len = strlen(op);
   int cc = len > 4 ? a32_condition(op + len - 2) : -1;
+  if (s->left && s->it[--s->left] != (cc < 0 ? 14 : cc)) {
+    return 0;
+  }
   if (cc >= 0) {
     op[len - 2] = 0;
     A32_OUT("if(%s){", a32_cc[cc]);
