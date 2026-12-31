@@ -4,7 +4,6 @@ import runpy
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-MODULE = HERE.parent
 fx = runpy.run_path(str(HERE / 'arm64-fp-extra.py'))
 checked, clang = fx['checked'], fx['CLANG']
 SOURCE = b'''
@@ -31,24 +30,6 @@ DATA = '\n.section .rodata\n.p2align 4\ninputs:\n' + ''.join(
     f'.xword {word:#x}\n' for word in WORDS) + '.text\n'
 REGS = [WORDS[i] | WORDS[i+1] << 64 for i in (0, 2, 4)]
 LOAD = 'ldr q0,inputs; ldr q1,inputs+16; ldr q2,inputs+32; '
-
-
-def lower_driver(tmp):
-    # Inject the dispatch only into cc's stdin while production inputs are held.
-    core = (MODULE / 'arm64.inc').read_text()
-    anchor = '#include "arm64_vector.inc"'
-    call = 'vector_result = a64_vector(u, op, v, n);'
-    if core.count(anchor) != 1 or core.count(call) != 1:
-        raise RuntimeError('Review AArch64 dispatch before testing')
-    core = core.replace(anchor, anchor + '\n#include "arm64_widen.inc"')
-    core = core.replace(call, '''vector_result = a64_widen(u, op, v, n);
-    if (vector_result < 0) vector_result = a64_vector(u, op, v, n);''')
-    unit = (MODULE / 'ziran_asm.c').read_text().replace('#include "arm64.inc"', core)
-    lower = tmp / 'lower'
-    checked('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-DA64_TEST_MODULE',
-            '-ffunction-sections', '-Wl,--gc-sections', HERE / 'arm64.c', '-I', MODULE,
-            '-x', 'c', '-', '-lm', '-o', lower, data=unit.encode())
-    return lower
 
 
 def lane(reg, bits, i, signed=True):
@@ -146,10 +127,10 @@ def workload():
 
 
 def main(tmp):
-    lower = lower_driver(tmp)
+    lower = fx['lower_driver'](tmp)
     fx['reject_forms'](lower, BAD, DATA)
     source, probes, expected = workload()
-    fx['verify'](tmp, False, lower, source, probes)
+    fx['verify'](tmp, True, lower, source, probes)
     output = checked('qemu-aarch64', tmp / 'native')
     for i, wanted in enumerate(expected):
         sample = output[18*i:18*i+18]
