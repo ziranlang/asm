@@ -398,6 +398,50 @@ static int a32_permute(a32_state *s, const char *op, a32_vec d, a32_vec b, int w
   return 1;
 }
 
+/* VFPv4 negates operands before fusion. Only VFMA and VFMS have packed
+ * forms. Snapshot the accumulator too, since either input may alias it. */
+static int a32_fused(a32_state *s, const char *op, char **a, int w) {
+  a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]), c = a32_vreg(a[2]);
+  int negative = op[2] == 'n';
+  if (d.size < w || b.size != d.size || c.size != d.size ||
+      (d.size != w && (negative || w != 32)) || !a32_vread(s, d, "D", w) ||
+      !a32_vread(s, b, "A", w) || !a32_vread(s, c, "B", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){va=A[vi];vb=B[vi];"
+          "vp=%sreal_value(va,%d);vq=real_value(vb,%d);vt=%sreal_value(D[vi],%d);",
+          d.size / w, a32_in("vfms vfnma", op) ? "-" : "", w, w, negative ? "-" : "",
+          w);
+  if (!a32_nan_flag(s, w, 0)) {
+    return 0;
+  }
+  A32_OUT("if((vt!=vt&&!(D[vi]&(1ULL<<%d)))||"
+          "(vp==0&&isinf(vq))||(vq==0&&isinf(vp)))fpscr|=1;",
+          w == 32 ? 22 : 51);
+  if (w == 32) {
+    /* A binary32 product is exact in binary64. Recover the addition error
+     * and round the intermediate to odd, keeping the direction of a tiny
+     * addend when the high part is exactly a binary32 midpoint. */
+    A32_OUT("vh=vp*vq;vp=vh+vt;"
+            "if(isfinite(vp)){ve=fabs(vh)>=fabs(vt)?(vh-vp)+vt:(vt-vp)+vh;"
+            "va=real_bits(vp,64);if(ve!=0&&!(va&1)){"
+            "if((ve>0)==(vp>0))va++;else va--;vp=real_value(va,64);}"
+            "if(vp==0&&%d&&((fpscr>>22)&3)==2&&"
+            "(vh!=0||real_bits(vh,64)!=real_bits(vt,64)))vp=real_value(1ULL<<63,64);"
+            "}else if(vp!=vp&&vh==vh&&vt==vt)fpscr|=1;",
+            d.size == 32);
+    if (!a32_pack_single(s, d.size == 32)) {
+      return 0;
+    }
+  } else {
+    A32_OUT("vh=fma(vp,vq,vt);if(vh!=vh&&vp==vp&&vq==vq&&vt==vt)fpscr|=1;"
+            "if(isinf(vh)&&isfinite(vp)&&isfinite(vq)&&isfinite(vt))fpscr|=20;"
+            "R[vi]=real_bits(vh,64);");
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}
+
 static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (!count) {
     return 0;
@@ -437,6 +481,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (a32_in("vfma vfms vfnma vfnms", op)) {
+    return count == 3 && fp && a32_fused(s, op, a, w);
+  }
   if (a32_in("vmovl vaddl vsubl vmull vmlal vmlsl", op)) {
     return a32_long_op(s, op, a, count, kind, w);
   }

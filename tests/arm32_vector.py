@@ -103,25 +103,29 @@ for mode in range(4):
             'vcvtr.s32.f32 s1,s0; vmov r0,s1; vmrs r2,fpscr; eor r0,r0,r2')
 
 
-def main():
+INVALID = ('vmov r0,s32', 'vadd.i8 q16,q1,q2', 'vadd.i8 q0,d1,q2',
+           'vmov.u8 r0,d0[8]', 'vdup.16 q0,d1[4]', 'vpush {d4-d1}',
+           'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1',
+           'vcvtr.s32.f32 q0,q1', 'vrev16.16 d0,d1', 'vacge.s32 q0,q1,q2',
+           'vaddl.s8 d0,d1,d2', 'vmull.i16 q0,d0,d1', 'vmlal.u64 q0,d0,d1',
+           'vmovl.s8 q0,q1', 'vmovn.i8 d0,q0', 'vzip.64 q0,q1',
+           'vtrn.8 d0,q1', 'vcvt.f32.u32 q0,q1,#33', 'vcvtr.s32.f32 s0,s0,#1',
+           'vnmul.f32 q0,q1,q2')
+
+
+def verify(cases, invalid_cases, fpu):
+    base = HEADER.replace(".fpu neon", ".fpu " + fpu)
     with tempfile.TemporaryDirectory(prefix='arm32-vector-') as temp:
         binary = Path(temp) / 'reference'
         source = Path(temp) / 'invalid.arm.s'
         image = source.with_suffix('.zx')
-        for invalid in ('vmov r0,s32', 'vadd.i8 q16,q1,q2', 'vadd.i8 q0,d1,q2',
-                        'vmov.u8 r0,d0[8]', 'vdup.16 q0,d1[4]', 'vpush {d4-d1}',
-                        'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1',
-                        'vcvtr.s32.f32 q0,q1', 'vrev16.16 d0,d1', 'vacge.s32 q0,q1,q2',
-                        'vaddl.s8 d0,d1,d2', 'vmull.i16 q0,d0,d1', 'vmlal.u64 q0,d0,d1',
-                        'vmovl.s8 q0,q1', 'vmovn.i8 d0,q0', 'vzip.64 q0,q1',
-                        'vtrn.8 d0,q1', 'vcvt.f32.u32 q0,q1,#33', 'vcvtr.s32.f32 s0,s0,#1',
-                        'vnmul.f32 q0,q1,q2'):
-            source.write_text(HEADER + invalid + '\nbx lr\n')
+        for invalid in invalid_cases:
+            source.write_text(base + invalid + '\nbx lr\n')
             rejected = run(COMPILER, 'build', source, '--target', 'zx', '-o', image)
             assert rejected.returncode > 0 and not image.exists(), (invalid, rejected)
         for mode in ('arm', 'thumb'):
-            for name, body in CASES.items():
-                header = HEADER.replace('.arm', '.thumb\n.thumb_func') if mode == 'thumb' else HEADER
+            for name, body in cases.items():
+                header = base.replace('.arm', '.thumb\n.thumb_func') if mode == 'thumb' else base
                 if mode == 'thumb' and name == 'predicate':
                     body = body.replace('vmoveq', 'ite eq; vmoveq')
                 if mode == 'thumb' and name == 'compare':
@@ -145,8 +149,8 @@ def main():
                 actual = run(RUNNER, image)
                 assert (actual.returncode, actual.stdout, actual.stderr) == (
                     expected.returncode, expected.stdout, b''), (name, expected, actual)
-    print(f'{2 * len(CASES)} ARMv7 VFP/NEON saved images match qemu-arm')
+    print(f'{2 * len(cases)} ARMv7 VFP/NEON saved images match qemu-arm')
 
 
 if __name__ == '__main__':
-    main()
+    verify(CASES, INVALID, 'neon')
