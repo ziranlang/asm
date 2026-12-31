@@ -141,6 +141,40 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
   return 1;
 }
 
+/* Consecutive S registers may straddle two different D registers. */
+static int a32_vmove_pair(a32_state *s, char **a) {
+  int to_core = a32_reg(a[0]) >= 0;
+  int r = a32_reg(a[to_core ? 0 : 2]), t = a32_reg(a[to_core ? 1 : 3]);
+  a32_vec x = a32_vreg(a[to_core ? 2 : 0]), y = a32_vreg(a[to_core ? 3 : 1]);
+  if (r < 0 || r >= 15 || t < 0 || t >= 15 || (to_core && r == t) || x.size != 32 ||
+      y.size != 32 || 2 * x.base + x.half + 1 != 2 * y.base + y.half) {
+    return 0;
+  }
+  if (to_core) {
+    return a32_vread(s, x, "A", 32) && a32_vread(s, y, "B", 32) &&
+           a32_emit(s, "r%d=A[0];r%d=B[0];", r, t);
+  }
+  A32_OUT("R[0]=r%d;", r);
+  if (!a32_vwrite(s, x, 32)) {
+    return 0;
+  }
+  A32_OUT("R[0]=r%d;", t);
+  return a32_vwrite(s, y, 32);
+}
+
+static int a32_vswap(a32_state *s, a32_vec x, a32_vec y) {
+  if (x.size != y.size || x.base == y.base || !a32_vread(s, x, "A", 64) ||
+      !a32_vread(s, y, "B", 64)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=A[vi];", x.size / 64);
+  if (!a32_vwrite(s, y, 64)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=B[vi];", x.size / 64);
+  return a32_vwrite(s, x, 64);
+}
+
 static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char kind) {
   int dup = !strcmp(op, "vdup"), inv = !strcmp(op, "vmvn");
   a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
@@ -450,6 +484,16 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   }
   if (a32_in("vtbl vtbx", op)) {
     return !strcmp(type, "8") && a32_table(s, op, a, count);
+  }
+  if (!strcmp(op, "vswp") || (!strcmp(op, "vmov") && count == 4)) {
+    if (s->lines[s->index].close || s->lines[s->index].write) {
+      return 0;
+    }
+    if (!strcmp(op, "vmov")) {
+      return !*type && a32_vmove_pair(s, a);
+    }
+    return count == 2 && (!*type || a32_in("8 16 32 64", type)) &&
+           a32_vswap(s, a32_vreg(a[0]), a32_vreg(a[1]));
   }
   int indexed = count == 4 && a32_in("vmul vmla vmls", op);
   int doubling = a32_in("vqdmull vqdmlal vqdmlsl vqdmulh vqrdmulh", op);
