@@ -100,6 +100,31 @@ static char *a32_skip(char *p) {
   return p;
 }
 
+/* A single bracketed address with no writeback or post-index. Check the
+ * separators before the general tokenizer discards them. */
+static int a32_address_syntax(char *p) {
+  p = a32_skip(p);
+  if (*p != '[') {
+    return 0;
+  }
+  int fields = 0;
+  do {
+    if (++fields > 3) {
+      return 0;
+    }
+    p = a32_skip(p + 1);
+    size_t n = strcspn(p, ",[]{}! \t\r");
+    if (!n) {
+      return 0;
+    }
+    p = a32_skip(p + n);
+  } while (*p == ',');
+  if (fields == 3 && *p == '#') {
+    p = a32_skip(p + strcspn(p, ",[]{}! \t\r"));
+  }
+  return *p == ']' && !*a32_skip(p + 1);
+}
+
 static int a32_parse(a32_state *s, char *src) {
   int line = 1, thumb = 0;
   while (*src) {
@@ -189,6 +214,10 @@ static int a32_parse(a32_state *s, char *src) {
       l->atomic = 1;
       s->exclusive = 1;
       continue;
+    }
+    if ((!strncmp(l->op, "pld", 3) || !strncmp(l->op, "pli", 3)) &&
+        !a32_address_syntax(p)) {
+      return 0;
     }
     int brackets = 0, braces = 0;
     while (*(p = a32_skip(p))) {
@@ -521,6 +550,43 @@ static int a32_transfer(a32_state *s, int load, int r, int width, int sign) {
     A32_OUT("r%d=t;", r);
   }
   return 1;
+}
+
+/* Preload hints have no architectural register, flag or memory effect.
+ * In particular they must not issue a checked load for an unmapped address. */
+static int a32_preload(const a32_line *l) {
+  char *const *a = l->arg;
+  int base = a32_reg(a[0]);
+  if (base < 0 || (base == 15 && !strcmp(l->op, "pldw"))) {
+    return 0;
+  }
+  if (l->count == 1) {
+    return 1;
+  }
+  unsigned n;
+  if (*a[1] == '#') {
+    return l->count == 2 && a32_number(a[1], &n) &&
+           (n <= 4095 || 0u - n <= (l->thumb && base != 15 ? 255u : 4095u));
+  }
+  int neg = *a[1] == '-';
+  int index = a32_reg(a[1] + neg);
+  if (index < 0 || index == 15 || (l->thumb && (neg || index == 13 || base == 15))) {
+    return 0;
+  }
+  if (l->count == 2) {
+    return 1;
+  }
+  if (l->count == 3) {
+    return !l->thumb && !strcmp(a[2], "rrx");
+  }
+  if (l->count != 4 || *a[3] != '#' || !a32_number(a[3], &n)) {
+    return 0;
+  }
+  if (!strcmp(a[2], "lsl")) {
+    return n <= (l->thumb ? 3u : 31u);
+  }
+  return !l->thumb && n &&
+         ((a32_in("lsr asr", a[2]) && n <= 32) || (!strcmp(a[2], "ror") && n <= 31));
 }
 
 static int a32_memory(a32_state *s, char *op, char **a, int count) {
@@ -915,6 +981,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
       len -= 2;
       op[len] = 0;
     }
+  }
+  if (a32_in("pld pldw pli", op)) {
+    return cc == 14 && !s->left && l->count && a32_preload(l);
   }
   if (l->atomic && l->thumb && !s->left && cc != 14) {
     return 0;
