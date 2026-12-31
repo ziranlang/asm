@@ -581,6 +581,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       return 0;
     }
   }
+  if (a32_in("vqadd vqsub", op)) {
+    return a32_saturating_addsub(s, op[2] == 's', a, count, kind, w);
+  }
   if (a32_in("vcnt vclz vcls vqabs vqneg", op)) {
     return count == 2 && a32_neon_unary(s, op, type, d, b, w);
   }
@@ -720,8 +723,6 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
              {"vhadd", "(vs+vu)>>1"},
              {"vrhadd", "(vs+vu+1)>>1"},
              {"vhsub", "(vs-vu)>>1"},
-             {"vqadd", "vs+vu"},
-             {"vqsub", "vs-vu"},
              {"vtst", "-((va&vb)!=0)"},
              {"vabd", "vs>vu?va-vb:vb-va"},
              {"vaba", "D[vi]+(vs>vu?va-vb:vb-va)"}};
@@ -766,18 +767,10 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     } else {
       A32_OUT("vs=va;vu=vb;");
     }
-    if (a32_in("vhadd vhsub vrhadd vqadd vqsub", op) &&
-        (w > 32 || (kind != 's' && kind != 'u'))) {
+    if (a32_in("vhadd vhsub vrhadd", op) && (w > 32 || (kind != 's' && kind != 'u'))) {
       return 0;
     }
-    if (a32_in("vqadd vqsub", op)) {
-      long long lo = kind == 's' ? -(1LL << (w - 1)) : 0, hi = (1LL << w) + lo - 1;
-      A32_OUT("vr=%s;if(vr<%lldLL){vr=%lldLL;fpscr|=134217728;}"
-              "if(vr>%lldLL){vr=%lldLL;fpscr|=134217728;}R[vi]=vr;",
-              expr, lo, lo, hi, hi);
-    } else {
-      A32_OUT("R[vi]=%s;", expr);
-    }
+    A32_OUT("R[vi]=%s;", expr);
   }
   A32_OUT("}");
   return a32_vwrite(s, d, w);

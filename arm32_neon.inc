@@ -55,6 +55,31 @@ static int a32_table(a32_state *s, const char *op, char **a, int count) {
   return a32_vwrite(s, d, 8);
 }
 
+/* Keep the sum unsigned even for signed lanes. Signed overflow changes
+ * the left sign when the operand signs agree (add) or differ (subtract). */
+static int a32_saturating_addsub(a32_state *s, int sub, char **a, int count, char kind,
+                                 int w) {
+  a32_vec d = a32_vreg(a[0]), left = count == 2 ? d : a32_vreg(a[1]),
+          right = a32_vreg(a[count - 1]);
+  if ((kind != 's' && kind != 'u') || d.size < 64 || left.size != d.size ||
+      right.size != d.size || s->lines[s->index].close || s->lines[s->index].write ||
+      !a32_vread(s, left, "A", w) || !a32_vread(s, right, "B", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){Word top=1ULL<<%d,mask=top+(top-1);"
+          "va=A[vi];vb=B[vi];R[vi]=(va%svb)&mask;",
+          d.size / w, w - 1, sub ? "-" : "+");
+  if (kind == 's') {
+    A32_OUT("if((va^R[vi])&%s(va^vb)&top){R[vi]=(va&top)?top:top-1;fpscr|=134217728;}",
+            sub ? "" : "~");
+  } else {
+    A32_OUT("if(%s){R[vi]=%s;fpscr|=134217728;}", sub ? "va<vb" : "R[vi]<va",
+            sub ? "0" : "mask");
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}
+
 /* Narrow Q to D. Round after shifting so a carry out of a full-width source
  * survives until saturation. QC remains set until explicitly cleared. */
 static int a32_narrow(a32_state *s, const char *op, char **a, int count, char kind,
