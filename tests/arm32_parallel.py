@@ -10,7 +10,10 @@ from arm32_dsp import load, signed
 BAD = ('sadd8 r1,r2', 'uadd16 r0,r1,#1', 'sasx pc,r1,r2', 'shsub8 r0,pc,r2',
        'qsub16 r0,r1,r2,r3', 'sel r0,r1,pc', 'sel r0,r1', 'usub8s r1,r2,r3',
        'uqadd32 r1,r2,r3', '.thumb; sel sp,r0,r1', '.thumb; uhsax r1,r2,sp',
-       'msr APSR_g,pc', 'msr APSR_nzcvqg,#0', 'msr APSR_gg,r2')
+       'msr APSR_g,pc', 'msr APSR_nzcvqg,#0', 'msr APSR_gg,r2', 'smuad r1,r2',
+       'smusdx pc,r2,r3', 'smlad r1,r2,r3', 'smlsdx r0,r1,r2,pc', 'smlald r1,r1,r2,r3',
+       '.thumb; smlsldx r1,r2,sp,r3', 'usada8 r0,r1,r2', 'usad8 r1,r2,r3,r4',
+       'usad8s r0,r1,r2', 'smuads r0,r1,r2')
 
 
 def reference(prefix, kind, a, b, flags):
@@ -39,7 +42,39 @@ def reference(prefix, kind, a, b, flags):
     return result, flags
 
 
+def packed_sums():
+    # Include the one positive sum that overflows int32 before accumulation,
+    # then cancel it with -1 to distinguish final from intermediate overflow.
+    vectors = ((0x80008000, 0x80008000, 0), (0x80008000, 0x80008000, 0xffffffff),
+               (0x7fff8000, 0x80007fff, 0x7fffffff), (0xffff0001, 0x00010002, 0x80000000),
+               (0x00000000, 0xffffffff, 0xfffffffe), (0x80007fff, 0x00020003, 17))
+    for i, (x, y, acc) in enumerate(vectors):
+        flags = 0x98050000 if i == 5 else 0x600a0000
+        setup = load('r1', x) + load('r2', y) + load('r3', acc)
+        setup += load('r4', flags) + ['msr APSR_nzcvqg,r4']
+        distance = sum(abs(((x >> j) & 255) - ((y >> j) & 255)) for j in range(0, 32, 8))
+        yield setup + ['usad8 r2,r1,r2'], {'r2': distance}, flags
+        yield setup + ['usada8 r3,r1,r2,r3'], {'r3': distance + acc}, flags
+        for swap, sub in product((False, True), repeat=2):
+            rhs = (y >> 16) | (y << 16) if swap else y
+            lo = signed(x, 16) * signed(rhs, 16)
+            hi = signed(x >> 16, 16) * signed(rhs >> 16, 16)
+            pair = lo - hi if sub else lo + hi
+            operation = 's' if sub else 'a'
+            suffix = 'dx' if swap else 'd'
+            for prefix, args, dst, result in (
+                    ('smu', 'r1,r1,r2', 'r1', pair),
+                    ('sml', 'r3,r1,r2,r3', 'r3', pair + signed(acc, 32))):
+                instruction = f'{prefix}{operation}{suffix} {args}'
+                overflow = result != signed(result, 32)
+                yield setup + [instruction], {dst: result}, flags | (int(overflow) << 27)
+            wide = (x << 32) + acc + pair
+            instruction = f'sml{operation}l{suffix} r3,r1,r1,r2'
+            yield setup + [instruction], {'r3': wide, 'r1': wide >> 32}, flags
+
+
 def cases():
+    yield from packed_sums()
     inputs = ((0x7fff8000, 0x0001ffff), (0xff00807f, 0x01ff807f),
               (0x80007fff, 0x80000001), (0xffffffff, 0xffffffff), (0, 0x00010001))
     for prefix, kind in product(('s', 'u', 'sh', 'uh', 'q', 'uq'),
@@ -49,18 +84,18 @@ def cases():
             result, flags = reference(prefix, kind, a, b, before)
             dst = ('r1', 'r2', 'r3')[i % 3]
             yield (load('r1', a) + load('r2', b) + load('r4', before) +
-                   ['msr APSR_nzcvqg,r4', f'{prefix}{kind} {dst},r1,r2']), dst, result, flags
+                   ['msr APSR_nzcvqg,r4', f'{prefix}{kind} {dst},r1,r2']), {dst: result}, flags
     for ge in range(16):
         # Partial status writes must preserve the other group. Exercise both
         # outcomes of a predicated operation without changing the seeded GE.
         flags = (0x48000000 if ge & 1 else 0x90000000) | (ge << 16)
         setup = load('r1', 0) + load('r2', 0) + load('r3', ge << 16)
         setup += ['msr APSR_g,r3'] + load('r4', flags & 0xf8000000) + ['msr APSR_nzcvq,r4']
-        yield setup + ['it eq', 'usub8eq r1,r1,r2'], 'r1', 0, flags | (0xf0000 if ge & 1 else 0)
+        yield setup + ['it eq', 'usub8eq r1,r1,r2'], {'r1': 0}, flags | (0xf0000 if ge & 1 else 0)
         # Reverse the writes and test SEL against every possible GE mask.
         setup = load('r1', flags & 0xf8000000) + ['msr APSR_nzcvq,r1']
         setup += load('r2', ge << 16) + ['msr APSR_g,r2']
-        yield setup, 'r2', ge << 16, flags
+        yield setup, {'r2': ge << 16}, flags
 
 
 def assembly(mode, rows):
@@ -68,14 +103,15 @@ def assembly(mode, rows):
     if mode == 'thumb':
         lines.append('.thumb_func')
     lines.append('main:')
-    for i, (setup, dst, result, flags) in enumerate(rows, 1):
+    for i, (setup, results, flags) in enumerate(rows, 1):
         lines += setup + ['mrs r5,APSR'] + load('r6', 0x12345678) + load('r7', 0xabcdef90)
         lines += ['sel r6,r6,r7', 'mrs r8,APSR', f'movw r0,#{i}']
         mask = sum(255 << (8 * j) for j in range(4) if flags & (1 << (16 + j)))
         selected = (0x12345678 & mask) | (0xabcdef90 & ~mask)
         # QEMU's MRS also exposes the user mode bits below APSR.GE.
         lines += ['lsr r5,r5,#16', 'lsr r8,r8,#16']
-        for reg, expected in ((dst, result), ('r5', flags >> 16), ('r6', selected), ('r8', flags >> 16)):
+        checks = {**results, 'r5': flags >> 16, 'r6': selected, 'r8': flags >> 16}
+        for reg, expected in checks.items():
             lines += load('r9', expected) + [f'cmp {reg},r9', 'bne .Lbad']
     return '\n'.join(lines + ['movw r0,#73', '.Lbad:', 'bx lr', '']).encode()
 

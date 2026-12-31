@@ -157,6 +157,58 @@ static int a32_half_multiply(a32_state *s, const char *op, char **a, int count) 
   return 1;
 }
 
+#define A32_DUAL_MULTIPLY                                                              \
+  "smuad smuadx smusd smusdx smlad smladx smlsd smlsdx "                               \
+  "smlald smlaldx smlsld smlsldx"
+
+/* Reduce two signed halfword products or four unsigned byte distances.
+ * Consume all sources before writing either half of an overlapping result. */
+static int a32_packed_sum(a32_state *s, const char *op, char **a, int count) {
+  int distance = *op == 'u';
+  int accumulate = distance ? !strcmp(op, "usada8") : op[2] == 'l';
+  int wide = op[4] == 'l';
+  if (count != 3 + accumulate) {
+    return 0;
+  }
+  int r[4];
+  for (int i = 0; i < count; i++) {
+    r[i] = a32_dsp_reg(s, a[i]);
+    if (r[i] < 0) {
+      return 0;
+    }
+  }
+  if (wide && r[0] == r[1]) {
+    return 0;
+  }
+  if (distance) {
+    A32_OUT("t=0;");
+    for (int shift = 0; shift < 32; shift += 8) {
+      A32_OUT("x=(r%d>>%d)&255;y=(r%d>>%d)&255;t+=x>y?x-y:y-x;", r[1], shift, r[2],
+              shift);
+    }
+    if (accumulate) {
+      A32_OUT("t+=r%d;", r[3]);
+    }
+  } else {
+    int swap = strchr(op, 'x') != NULL;
+    for (int lane = 0; lane < 2; lane++) {
+      A32_OUT("x=(((r%d>>%d)&65535)^32768)-32768;y=(((r%d>>%d)&65535)^32768)-32768;",
+              r[1 + wide], 16 * lane, r[2 + wide], 16 * (lane ^ swap));
+      A32_OUT("t%s=x*y;", !lane ? "" : op[3] == 's' ? "-" : "+");
+    }
+    if (wide) {
+      A32_OUT("t+=r%d+(r%d<<32);r%d=t>>32;", r[0], r[1], r[1]);
+    } else {
+      if (accumulate) {
+        A32_OUT("t+=(r%d^2147483648u)-2147483648u;", r[3]);
+      }
+      /* Only the final signed 32-bit result can set sticky Q. */
+      A32_OUT("if(t+2147483648u>4294967295u)q=1;");
+    }
+  }
+  return a32_emit(s, "r%d=t&4294967295u;", r[0]);
+}
+
 static int a32_status(a32_state *s, const char *op, char **a, int count) {
   if (count != 2) {
     return 0;

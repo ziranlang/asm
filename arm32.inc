@@ -752,6 +752,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (a32_in(A32_SATURATE, op)) {
     return !flags && a32_saturate(s, op, a, count);
   }
+  if (a32_in(A32_DUAL_MULTIPLY " usad8 usada8", op)) {
+    return !flags && a32_packed_sum(s, op, a, count);
+  }
   if (a32_in(A32_HALF_MULTIPLY, op)) {
     return !flags && a32_half_multiply(s, op, a, count);
   }
