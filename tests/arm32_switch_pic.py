@@ -1,4 +1,5 @@
 """PIC switches in independently compiled, interworking ARM and Thumb units."""
+from os import environ
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -37,6 +38,26 @@ BAD = ('.thumb; tbb [pc,r0]; tab: .byte (dest-tab)/4; dest: bx lr',
        '.arm; dest: bx lr; tab: .word dest+1-tab')
 
 
+ARM_TABLE = ('.arm; ldrb r0,[r1,r0]; add pc,pc,r0,lsl #2; anchor: nop; '
+             '.section .rodata; tab: .byte (dest-anchor-4)/4; .text; dest: bx lr')
+BAD += tuple(ARM_TABLE.replace(old, new) for old, new in (
+    ('lsl #2', 'lsl #1'), ('r0,lsl', 'r2,lsl'), ('/4', '/2'), ('-4)', '-8)'),
+    ('nop', 'mov r0,r0'), ('.byte', '.short'), ('.rodata', '.data'),
+    ('.text', '.section .text.other'), ('dest-', 'missing-'), ('anchor-', 'other-'),
+    ('dest:', '.thumb; dest:'), ('dest:', 'nop; ' * 256 + 'dest:')))
+
+
+def sections(tmp):
+    flags = ['-ffunction-sections', '-fdata-sections']
+    compiler = environ.get('ARM_GCC', 'arm-linux-gnueabihf-gcc')
+    first = run([compiler, '-march=armv7-a', '-mfloat-abi=soft', '-marm', '-O2',
+                 '-ffreestanding', '-fPIC', *flags, '-S', '-x', 'c', '-', '-o', '-'],
+                input=switch('first', DENSE).encode(), check=True, stdout=-1).stdout
+    assert b'.rodata.first' in first and b'-.Lrtx' in first
+    second = compile_unit('thumb', switch('second', DENSE), *flags)
+    return verify(tmp, [compile_unit('arm', MAIN), first, second], range(120, 138))
+
+
 def matrix(tmp, mode):
     other = 'thumb' if mode == 'arm' else 'arm'
     count = 0
@@ -62,8 +83,9 @@ if __name__ == '__main__':
     with TemporaryDirectory(prefix='arm32-switch-') as folder:
         tmp = Path(folder)
         setup(tmp)
+        run([tmp / "lower"], input=ARM_TABLE.encode(), check=True, stdout=-1)
         for text in BAD:
             bad = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, text
-        count = matrix(tmp, 'thumb')
+        count = matrix(tmp, 'thumb') + matrix(tmp, 'arm') + sections(tmp)
         print(f'{count} PIC switches matched QEMU, C99 and both saved ZX paths; {len(BAD)} rejections')

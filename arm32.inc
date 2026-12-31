@@ -1145,6 +1145,113 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
 #include "arm32_vector.inc"
 #endif
+static const char *a32_table_section(a32_line *l) {
+  if (!l->op) {
+    return NULL;
+  }
+  if (!strcmp(l->op, ".section")) {
+    return l->count ? l->arg[0] : "";
+  }
+  return a32_in(".text .rodata .data .bss .tdata .tbss", l->op) ? l->op : NULL;
+}
+
+/* GCC places A32 PIC tables in .rodata and anchors each offset at the
+ * NOP immediately after ADD pc,pc,Rm. The architectural PC is one word
+ * past that NOP. Narrow entries count instructions, full words count bytes.
+ * Keep the actual loaded offset in Rm and map it to a direct C branch. */
+static int a32_arm_table_entry(a32_state *s, const char *expr, int width,
+                               unsigned *value) {
+  char target[256], anchor[256];
+  int end = 0;
+  const char *format =
+      width == 4 ? "%255[^-]-%255[^-]-4%n" : "(%255[^-]-%255[^-]-4)/4%n";
+  a32_line *entry = s->lines + s->index;
+  if (entry->thumb || entry->count != 1 || entry->tls ||
+      sscanf(expr, format, target, anchor, &end) != 2 || !end || expr[end]) {
+    return 0;
+  }
+  int i = a32_lookup(s, anchor), j = a32_lookup(s, target);
+  if (i < 2 || i >= s->index || j <= s->index || s->lines[i].file != entry->file ||
+      s->lines[j].file != entry->file || s->lines[j].address != 65536u + 4u * j) {
+    return 0;
+  }
+  int nop = i;
+  while (nop < s->index && !s->lines[nop].op) {
+    nop++;
+  }
+  if (nop >= s->index || s->lines[nop].thumb || strcmp(s->lines[nop].op, "nop")) {
+    return 0;
+  }
+  a32_line *add = s->lines + i - 1, *load = add - 1;
+  const char *op = width == 4 ? "ldr" : width == 2 ? "ldrh" : "ldrb";
+  if (!load->op || strcmp(load->op, op) || load->count < 3 || load->thumb ||
+      load->close != load->count || load->write || load->file != entry->file ||
+      add->file != entry->file || !add->op || strcmp(add->op, "add") || add->thumb ||
+      add->count != (width == 4 ? 3 : 5) || a32_reg(add->arg[0]) != 15 ||
+      a32_reg(add->arg[1]) != 15 || a32_reg(add->arg[2]) < 0 ||
+      a32_reg(add->arg[2]) >= 15 || a32_reg(add->arg[2]) != a32_reg(load->arg[0]) ||
+      (width != 4 && (strcmp(add->arg[3], "lsl") || strcmp(add->arg[4], "#2")))) {
+    return 0;
+  }
+  const char *code = ".text";
+  for (int k = i - 3; k >= 0 && s->lines[k].file == entry->file; k--) {
+    const char *section = a32_table_section(s->lines + k);
+    if (section) {
+      code = section;
+      break;
+    }
+  }
+  if (strcmp(code, ".text") && strncmp(code, ".text.", 6)) {
+    return 0;
+  }
+  unsigned offset = 0;
+  int text = 1;
+  for (int k = nop + 1; k < j; k++) {
+    a32_line *l = s->lines + k;
+    if (!l->op) {
+      continue;
+    }
+    const char *section = a32_table_section(l);
+    if (section) {
+      text = !strcmp(section, code);
+      if (!text && strcmp(section, ".rodata") && strncmp(section, ".rodata.", 8)) {
+        return 0;
+      }
+    } else if (text) {
+      if (a32_in(".align .p2align", l->op) && l->count && !strcmp(l->arg[0], "2")) {
+        continue;
+      }
+      if (*l->op == '.' || l->thumb) {
+        return 0;
+      }
+      offset += width == 4 ? 4 : 1;
+    }
+    if (k == s->index && text) {
+      return 0;
+    }
+  }
+  if (!text || (width == 1 && offset > 255) || (width == 2 && offset > 65535)) {
+    return 0;
+  }
+  entry->table_owner = i;
+  entry->table_target = j;
+  entry->pc = *value = offset;
+  add->table_owner = i;
+  return 1;
+}
+
+static int a32_arm_table_branch(a32_state *s, a32_line *add) {
+  int reg = a32_reg(add->arg[2]);
+  for (int i = s->index + 1; i < s->count; i++) {
+    a32_line *entry = s->lines + i;
+    if (entry->table_owner == s->index + 1) {
+      A32_OUT("if(r%d==%u)goto L%d;", reg, entry->pc, entry->table_target);
+    }
+  }
+  A32_OUT("abort();\n");
+  return 1;
+}
+
 /* Clang subtracts the instruction plus four, GCC the inline table label. Keep
  * code labels as direct control flow: guest label IDs are not byte offsets
  * and truncating their differences to the encoded width would misbranch. */
@@ -1228,6 +1335,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
     return a32_vector(s, op, l->arg, l->count);
   }
 #endif
+  if (l->table_owner == s->index + 1 && !l->thumb) {
+    return a32_arm_table_branch(s, l);
+  }
   if (a32_in("tbb tbh", op)) {
     return a32_table_branch(s, l);
   }
@@ -1798,6 +1908,7 @@ static int a32_generate(a32_state *s) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
           !a32_relative_entry(s, l->arg[j], width, &value) &&
+          !a32_arm_table_entry(s, l->arg[j], width, &value) &&
           (width != 4 || (!a32_weak_word(s, l->arg[j], &value) &&
                           !a32_tls_offset(s, l->arg[j], &value) &&
                           !a32_got_offset(s, l->arg[j], &next, &value) &&
