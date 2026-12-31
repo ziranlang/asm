@@ -581,18 +581,24 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
   return 1;
 }
 
-/* ELF MOVW_UABS_Gn relocations select a halfword of S+A. The _nc variants
- * truncate without checking the high bits. Never shift a 32-bit address. */
-static int a64_movw_reloc(a64_unit *u, char *s, int width, uint64_t *shift) {
-  if (strncmp(s, ":abs_g", 6) || s[6] < '0' || s[6] > '3') {
+/* MOVW groups select one halfword after applying the addend. Local-exec
+ * TLS uses a TP-relative offset, with a checked MOVZ followed by zero or
+ * more unchecked MOVKs. The guest TLS block uses nonnegative offsets. */
+static int a64_movw_reloc(a64_unit *u, char *s, int width, int keep, uint64_t *shift) {
+  int tls = !strncmp(s, ":tprel_g", 8);
+  if (!tls && strncmp(s, ":abs_g", 6)) {
     return 0;
   }
-  unsigned bits = 16u * (s[6] - '0');
-  s += 7;
+  s += tls ? 8 : 6;
+  if (*s < '0' || *s > (tls ? '2' : '3')) {
+    return 0;
+  }
+  unsigned bits = 16u * (*s++ - '0');
   int truncate = !strncmp(s, "_nc:", 4);
   unsigned address;
-  if (bits >= (unsigned)width || (truncate ? bits == 48 : *s != ':') ||
-      !a64_reloc(u, s + (truncate ? 4 : 1), 0, &address) ||
+  if (bits >= (unsigned)width || (truncate ? bits == (tls ? 32u : 48u) : *s != ':') ||
+      (tls && keep != truncate) ||
+      !a64_reloc(u, s + (truncate ? 4 : 1), tls ? a64_tprel : a64_direct, &address) ||
       (!truncate && bits == 0 && address > 65535)) {
     return 0;
   }
@@ -1249,13 +1255,17 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 1;
     }
   }
-  if (n == 3 && !strcmp(op, "add") && !strncmp(v[2], ":tprel_", 7)) {
-    int high = !strncmp(v[2], ":tprel_hi12:", 12);
-    int low = !strncmp(v[2], ":tprel_lo12:", 12);
+  /* GCC spells the implicit high-group shift explicitly. It is part of
+   * the relocation, so do not apply the shift twice. */
+  char *rel = n >= 3 ? v[2] + (*v[2] == '#') : NULL;
+  if (rel && !strcmp(op, "add") && !strncmp(rel, ":tprel_", 7)) {
+    int high = !strncmp(rel, ":tprel_hi12:", 12);
+    int low = !strncmp(rel, ":tprel_lo12:", 12);
     unsigned offset;
-    if ((!high && !low && strncmp(v[2], ":tprel_lo12_nc:", 15)) ||
+    if ((n != 3 && !(n == 4 && high && a64_is(v[3], "lsl#12 lsl12"))) ||
+        (!high && !low && strncmp(rel, ":tprel_lo12_nc:", 15)) ||
         !a64_gpr(v[0], 64) || !a64_gpr(v[1], 64) ||
-        !a64_reloc(u, v[2] + (high || low ? 12 : 15), a64_tprel, &offset) ||
+        !a64_reloc(u, rel + (high || low ? 12 : 15), a64_tprel, &offset) ||
         (low && offset >= 4096) || (high && offset >= 16777216)) {
       return 0;
     }
@@ -1480,7 +1490,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     char *operand = v[1] + (*v[1] == '#');
     if (*operand == ':') {
       if (n != 2 || d == 31 || !a64_is(op, "movz movk") ||
-          !a64_movw_reloc(u, operand, w, &k)) {
+          !a64_movw_reloc(u, operand, w, !strcmp(op, "movk"), &k)) {
         return 0;
       }
     } else if ((n != 2 && n != 3) || !a64_value(u, v[1], "b")) {
