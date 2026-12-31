@@ -67,6 +67,7 @@ typedef struct {
   a64_label *descriptor;
   unsigned desc_stage;
   char token[64];
+  const char *reason;
   int data, pass, failed, indirect, exclusive;
   unsigned char *targets, *initializers;
 } a64_unit;
@@ -538,6 +539,13 @@ static int a64_reloc_value(a64_unit *u, char *name, int kind, uint64_t *address)
     return 1;
   }
   a64_label *l = a64_lookup(u, name);
+  /* A TLSIE slot contains a real TP offset. An unresolved weak symbol
+   * cannot use the ordinary zero-address GOT convention here. */
+  if (kind == a64_gottprel && (!l || l->data < a64_tdata)) {
+    u->reason = l ? "initial-exec reference to non-TLS symbol" : "unresolved initial-exec TLS symbol";
+    snprintf(u->token, sizeof u->token, "%.63s", name);
+    return 0;
+  }
   a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
   /* An ABS64 table can bias an imported callback address and undo the
    * bias before BLR. Instruction relocations still require the entry. */
@@ -958,7 +966,7 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
     /* Tiny-model PIC addresses the GOT entry directly with a literal LDR. */
     int tls = !strncmp(s, ":gottprel:", 10);
     if (tls || !strncmp(s, ":got:", 5)) {
-      if (literal || strcmp(op, "ldr") ||
+      if (literal || (tls && word) || strcmp(op, "ldr") ||
           !a64_reloc(u, s + (tls ? 10 : 5), tls ? a64_gottprel : a64_got, &address)) {
         return 0;
       }
@@ -1889,7 +1897,8 @@ static int a64_subnumber(a64_unit *u, const char *op, const char *s, unsigned *n
 
 /* GCC switches back from .rodata with a bare .section name. Remember
  * the ELF flags within this input unit, including non-.text code sections. */
-static int a64_select_section(a64_unit *u, char *name, const char *flags, unsigned number) {
+static int a64_select_section(a64_unit *u, char *name, const char *flags,
+                              const char *type, unsigned number) {
   if (*name == '"') {
     size_t len = strlen(name);
     if (len < 3 || name[len - 1] != '"') {
@@ -1907,17 +1916,25 @@ static int a64_select_section(a64_unit *u, char *name, const char *flags, unsign
   } else if (!strncmp(name, ".tbss", 5) && (!name[5] || name[5] == '.')) {
     kind = a64_tbss;
   }
-  if (flags) {
-    if (kind >= a64_tdata) {
-      if (strchr(flags, 'x')) {
-        return 0;
-      }
-    } else {
-      if (strchr(flags, 'T')) {
-        return 0;
-      }
-      kind = !strchr(flags, 'x');
+  /* A section attribute can give TLS objects arbitrary ELF names. The T
+   * flag selects TLS and the section type distinguishes template from BSS. */
+  if (flags && (strchr(flags, 'T') || kind >= a64_tdata)) {
+    if (strchr(flags, 'x') || !strchr(flags, 'a')) {
+      return 0;
     }
+    if (type) {
+      if (a64_is(type, "@nobits %nobits")) {
+        kind = a64_tbss;
+      } else if (a64_is(type, "@progbits %progbits")) {
+        kind = a64_tdata;
+      } else {
+        return 0;
+      }
+    } else if (kind < a64_tdata) {
+      kind = a64_tdata;
+    }
+  } else if (flags) {
+    kind = !strchr(flags, 'x');
   }
   unsigned i = u->first_section;
   while (i < u->nsections && strcmp(name, u->sections[i].name)) {
@@ -1952,7 +1969,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       }
       u->file++;
       u->first_section = u->nsections;
-      if (!a64_select_section(u, ".text", NULL, 0)) {
+      if (!a64_select_section(u, ".text", NULL, NULL, 0)) {
         return 0;
       }
       u->previous = UINT32_MAX;
@@ -1976,7 +1993,8 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     if (flags == 2 && !a64_subnumber(u, op, v[1], &number)) {
       return 0;
     }
-    return a64_select_section(u, v[0], n > flags ? v[flags] : NULL, number);
+    return a64_select_section(u, v[0], n > flags ? v[flags] : NULL,
+                              n > flags + 1 ? v[flags + 1] : NULL, number);
   }
   if (a64_is(op, ".popsection .previous")) {
     arm_section_frame frame = {u->section, u->previous, u->physical};
@@ -1995,11 +2013,11 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   }
   if (a64_is(op, ".text .data .rodata .bss .section .tdata .tbss")) {
     if (!strcmp(op, ".section")) {
-      return a64_select_section(u, v[0], n > 1 ? v[1] : NULL, 0);
+      return a64_select_section(u, v[0], n > 1 ? v[1] : NULL, n > 2 ? v[2] : NULL, 0);
     }
     unsigned number = 0;
     return (!n || a64_subnumber(u, op, n == 1 ? v[0] : NULL, &number)) &&
-           a64_select_section(u, op, NULL, number);
+           a64_select_section(u, op, NULL, NULL, number);
   }
   /* Protected visibility prevents interposition outside the linked image.
    * It does not export a local label or change strong/weak resolution.
@@ -2393,7 +2411,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     u->file = 0;
     u->section = UINT32_MAX;
     u->first_section = u->nsections = 0;
-    if (!a64_select_section(u, ".text", NULL, 0)) {
+    if (!a64_select_section(u, ".text", NULL, NULL, 0)) {
       goto done;
     }
     u->data = 0;
@@ -2490,8 +2508,8 @@ done:
     free(u->out);
     if (error && capacity) {
       snprintf(error, capacity,
-               "AArch64 line %u: invalid or unsupported statement %.63s", u->physical,
-               u->token);
+               "AArch64 line %u: %s %.63s", u->physical,
+               u->reason ? u->reason : "invalid or unsupported statement", u->token);
     }
   }
   free(text);
