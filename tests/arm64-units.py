@@ -21,9 +21,9 @@ def compile_unit(source, *flags):
                    '-o', '-', data=source)
 
 
-def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19'):
+def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19', reference=()):
     objects = []
-    for i, unit in enumerate(units):
+    for i, unit in enumerate([*units, *reference]):
         obj = tmp / f'unit{i}.o'
         checked(*CLANG, '-c', '-x', 'assembler', '-', '-o', obj, data=unit)
         objects.append(obj)
