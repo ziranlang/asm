@@ -666,6 +666,25 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (x.base < 0 || x.lane >= 0) {
     return 0;
   }
+  if (n == 2 && a64_is(op, "saddlv uaddlv saddlp uaddlp sadalp uadalp")) {
+    int across = op[5] == 'v', accumulate = op[3] == 'a';
+    if (d.bits != 2 * x.bits || (across ? (d.count != 1 || x.count < 4)
+                                        : (d.count < 2 || x.count != 2 * d.count))) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    if (accumulate) {
+      a64_read_vec(u, d, "R");
+    } else {
+      a64_emit(u, "for(i=0;i<%d;i++)R[i]=0;", d.count);
+    }
+    a64_emit(u, "for(i=0;i<%d;i++){a=A[i];", x.count);
+    if (*op == 's') {
+      a64_emit(u, "a=(long long)(a<<%d)>>%d;", 64 - x.bits, 64 - x.bits);
+    }
+    a64_emit(u, "R[%s]+=a;}", across ? "0" : "i/2");
+    return a64_write_vec(u, d);
+  }
   if (d.bits != x.bits && strcmp(op, "fcvt")) {
     return a64_resize(u, op, v, n, d, x);
   }

@@ -5,6 +5,13 @@ import tempfile
 from portable import COMPILER, READER, RUNNER, run
 
 CASES = {
+    'popcount': 'mov w1,#255; fmov s0,w1; cnt v0.8b,v0.8b; uaddlv h0,v0.8b; fmov w0,s0',
+    'wide_sum': 'movi v0.16b,#255; uaddlv h0,v0.16b; umov w0,v0.b[1]',
+    'signed_sum': 'mov w1,#-32768; dup v0.4h,w1; saddlv s0,v0.4h; umov w0,v0.b[2]',
+    'wide_words': 'mov w1,#-1; dup v0.4s,w1; uaddlv d0,v0.4s; umov w0,v0.b[4]',
+    'pair_acc': 'movi v0.8b,#255; saddlp v1.4h,v0.8b; uadalp v1.4h,v0.8b; umov w0,v1.b[1]',
+    'pair_alias': 'movi v0.16b,#128; sadalp v0.8h,v0.16b; umov w0,v0.b[15]',
+
     'clang_pack': 'mov x9,x30; movi v0.8h,#129; movi v1.8h,#7; bl pack; mov x30,x9; umov w0,v0.b[6]',
     'lane_pair': 'mov w1,#0x3129; str w1,[sp,#-16]!; ld2 {v31.b,v0.b}[15],[sp]; add sp,sp,#16; umov w0,v0.b[15]',
     'table': 'movi v31.16b,#13; movi v0.16b,#29; movi v1.16b,#31; tbl v0.16b,{v31.16b,v0.16b},v1.16b; umov w0,v0.b[15]',
@@ -49,7 +56,9 @@ CASES = {
     'stack': 'movi v0.16b,#33; movi v1.16b,#78; stp q0,q1,[sp,#-32]!; ldp q1,q0,[sp],#32; umov w0,v0.b[13]',
     'list': 'sub sp,sp,#32; movi v0.16b,#33; movi v1.16b,#78; st1 {v0.16b,v1.16b},[sp]; ld1 {v2.16b,v3.16b},[sp],#32; umov w0,v3.b[13]',
 }
-REJECT = ('tbl v0.16b,{v1.8b},v0.16b', 'tbx v1.8b,{v0.16b,v2.16b},v1.8b',
+REJECT = ('uaddlv s0,v0.8b', 'saddlv d0,v1.2s', 'uaddlv v0.4h,v1.8b',
+          'sadalp v0.8h,v1.8b', 'uaddlp d0,v1.2s',
+          'tbl v0.16b,{v1.8b},v0.16b', 'tbx v1.8b,{v0.16b,v2.16b},v1.8b',
           'ld3 {v0.4s,v1.4s},[sp]', 'ld1r {v0.4s},[sp],#16', 'st1 {v0.b}[16],[sp]',
           'ld2 {v0.8b,v1.8b},[sp,#16]', 'st2 {v0.8b,v1.8b},[sp],#8',
           'xtn2 v1.8b,v0.8h', 'sxtl v1.8h,v0.16b', 'saddl2 v0.8h,v1.8b,v2.8b',
