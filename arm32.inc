@@ -14,7 +14,7 @@
 typedef struct {
   const char *name;
   int code, tls, limit;
-  unsigned align, root, number, next, base;
+  unsigned align, root, number, next, base, end;
 } a32_section;
 
 typedef struct {
@@ -227,6 +227,16 @@ static int a32_parse(a32_state *s, char *src) {
         return 0;
       }
       continue;
+    }
+    /* Preserve GNU TLS pool arithmetic as a single relocation operand. */
+    if (!strcmp(l->op, ".word") || !strcmp(l->op, ".long") ||
+        !strcmp(l->op, ".4byte")) {
+      char *close = strchr(p, ')');
+      char *suffix = close ? a32_skip(close + 1) : NULL;
+      if (suffix && *suffix == '+' && *a32_skip(suffix + 1) == '(' && !strchr(p, ',')) {
+        l->arg[l->count++] = a32_skip(p);
+        continue;
+      }
     }
     if (!strcmp(l->op, ".ascii") || !strcmp(l->op, ".asciz") ||
         !strcmp(l->op, ".string")) {
@@ -1606,15 +1616,16 @@ static int a32_got_offset(a32_state *s, const char *expr, unsigned *next,
 static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   char symbol[256], anchor[256], place[256], bias, kind[16];
   int end = 0;
-  int got = sscanf(expr, "%255[^ (](%15[^)])-((%255[^+]+%c)-%255[^)])%n", symbol, kind,
-                   anchor, &bias, place, &end) == 5;
+  int gcc_tls = a32_gcc_tls_pool(expr, symbol, kind, anchor, &bias);
+  int got = gcc_tls || sscanf(expr, "%255[^ (](%15[^)])-((%255[^+]+%c)-%255[^)])%n",
+                              symbol, kind, anchor, &bias, place, &end) == 5;
   if (!got) {
     if (sscanf(expr, "%255[^-]-(%255[^+]+%c)%n", symbol, anchor, &bias, &end) != 3) {
       return 0;
     }
   }
   int i = a32_lookup(s, anchor);
-  if (!end || expr[end] || i < 0 || s->lines[i].tls) {
+  if ((!gcc_tls && (!end || expr[end])) || i < 0 || s->lines[i].tls) {
     return 0;
   }
   int dynamic = got && a32_in("TLSGD TLSLDM", kind);
@@ -1644,11 +1655,12 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
     return 0;
   }
   a32_line *ins = s->lines + i;
-  if (bias != (ins->thumb ? '4' : '8')) {
+  if (bias != (ins->thumb ? '4' : '8') ||
+      (gcc_tls && !a32_gcc_tls_anchor(s, ins, kind))) {
     return 0;
   }
   if (got) {
-    int j = a32_lookup(s, place);
+    int j = gcc_tls ? s->index : a32_lookup(s, place);
     if (j < 0 || s->lines[j].address != s->lines[s->index].address ||
         (dynamic && *next > 32760u)) {
       return 0;
@@ -1739,11 +1751,18 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
   for (int k = 0; k < s->count; k++) {
     s->index = s->order[k];
     a32_line *l = s->lines + s->index;
+    /* A GCC .set .LANCHORn, . + N follows its TLS section cursor. */
+    if (l->op && !strcmp(l->op, ".set") && l->count == 4 && !strcmp(l->arg[1], ".")) {
+      l->tls = s->sections[l->section].tls;
+    }
     if (l->tls != section) {
       continue;
     }
     a32_section *sec = s->sections + l->section;
     if (prior != l->section) {
+      if (prior != UINT32_MAX) {
+        s->sections[prior].end = pos;
+      }
       prior = l->section;
       pos = (pos + sec->align - 1) & ~(sec->align - 1);
       sec->base = pos;
@@ -1782,7 +1801,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     } else if (a32_in(".equ .set .equiv .thumb_set", op)) {
       /* GCC groups private objects around .set .LANCHORn, . + N. The
        * location counter belongs to this unit's current data section. */
-      if (!sec->code && !sec->tls && !strcmp(op, ".set") && l->count == 4 &&
+      if (!sec->code && !strcmp(op, ".set") && l->count == 4 &&
           !strcmp(l->arg[1], ".") && !strcmp(l->arg[2], "+")) {
         unsigned offset;
         if (!isdigit((unsigned char)*l->arg[3]) || !a32_number(l->arg[3], &offset) ||
@@ -1847,6 +1866,9 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
       return 0;
     }
   }
+  if (prior != UINT32_MAX) {
+    s->sections[prior].end = pos;
+  }
   *cursor = pos;
   return section != A32_DATA || instructions;
 }
@@ -1910,6 +1932,13 @@ static int a32_generate(a32_state *s) {
     }
   } else {
     s->tp = (pos + 7) & ~7u;
+  }
+  for (s->index = 0; s->index < s->count; s->index++) {
+    a32_line *l = s->lines + s->index;
+    if (l->tls && l->op && !strcmp(l->op, ".set") && l->count == 4 &&
+        l->address >= s->sections[l->section].end) {
+      return 0;
+    }
   }
   unsigned tls_end = pos;
   unsigned next = (pos + 3) & ~3u;
