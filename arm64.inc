@@ -544,6 +544,43 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   if (!strcmp(op, "nop")) {
     return !n;
   }
+  if (a64_is(op, "cfinv axflag xaflag")) {
+    if (n) {
+      return 0;
+    }
+    if (*op == 'c') {
+      a64_emit(u, "C^=1;");
+    } else if (*op == 'a') {
+      a64_emit(u, "N=0;Z|=V;C&=!V;V=0;");
+    } else {
+      /* Compute N and V before replacing the input C and Z. */
+      a64_emit(u, "N=!(C|Z);V=Z&!C;t=C|Z;Z&=C;C=t;");
+    }
+    return 1;
+  }
+  if (a64_is(op, "setf8 setf16")) {
+    if (n != 1 || !a64_gpr(v[0], 32)) {
+      return 0;
+    }
+    unsigned bits = op[4] == '8' ? 8 : 16;
+    a64_emit(u, "a=r%d;N=(a>>%u)&1;Z=!(a&%u);V=N^((a>>%u)&1);", d, bits - 1,
+             (1u << bits) - 1, bits);
+    return 1;
+  }
+  if (!strcmp(op, "rmif")) {
+    uint64_t mask;
+    if (n != 3 || !a64_gpr(v[0], 64) || !a64_immediate(u, v[1], &k) || k > 63 ||
+        !a64_immediate(u, v[2], &mask) || mask > 15) {
+      return 0;
+    }
+    /* Each selected bit comes from the low nibble after rotating right. */
+    for (unsigned bit = 0; bit < 4; bit++) {
+      if (mask & (1u << bit)) {
+        a64_emit(u, "%c=(r%d>>%u)&1;", "VCZN"[bit], d, (unsigned)(k + bit) & 63);
+      }
+    }
+    return 1;
+  }
   if (!strcmp(op, "mrs")) {
     if (n != 2 || d < 0 || w != 64 || !a64_is(v[1], "nzcv NZCV")) {
       return 0;
