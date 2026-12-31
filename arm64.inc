@@ -692,6 +692,36 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     if (!a64_field(u, op, v, n, d, w)) {
       return 0;
     }
+  } else if (a64_is(op, "abs cnt ctz")) {
+    if (n != 2 || d == 31 || !a64_gpr(v[1], w) || !a64_value(u, v[1], "a")) {
+      return 0;
+    }
+    if (*op == 'a') {
+      /* Unsigned negation preserves the most negative two's-complement value. */
+      a64_emit(u, "t=(a>>%d)?0ULL-a:a;", w - 1);
+    } else if (op[1] == 'n') {
+      a64_emit(u, "t=0;while(a){a&=a-1;t++;}");
+    } else {
+      a64_emit(u, "t=0;while(t<%d&&!(a&1)){a>>=1;t++;}", w);
+    }
+  } else if (a64_is(op, "smin smax umin umax")) {
+    int sign = *op == 's';
+    if (n != 3 || d == 31 || !a64_gpr(v[1], w) || !a64_value(u, v[1], "a")) {
+      return 0;
+    }
+    if (a64_gpr(v[2], w)) {
+      if (!a64_value(u, v[2], "b")) {
+        return 0;
+      }
+    } else {
+      if (!a64_immediate(u, v[2], &k) || k + (sign ? 128 : 0) > 255) {
+        return 0;
+      }
+      a64_emit(u, "b=%lluULL;", (unsigned long long)(w == 32 ? (uint32_t)k : k));
+    }
+    unsigned long long bias = sign ? 1ULL << (w - 1) : 0;
+    a64_emit(u, "t=(a^%lluULL)%c(b^%lluULL)?a:b;", bias, op[2] == 'i' ? '<' : '>',
+             bias);
   } else if (a64_is(op, "crc32b crc32h crc32w crc32x crc32cb crc32ch crc32cw crc32cx")) {
     char size = op[strlen(op) - 1];
     int bits = size == 'b' ? 8 : size == 'h' ? 16 : size == 'w' ? 32 : 64;
