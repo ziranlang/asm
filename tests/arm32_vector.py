@@ -6,6 +6,36 @@ from portable import COMPILER, READER, RUNNER, run
 
 HEADER = '.syntax unified\n.arch armv7-a\n.fpu neon\n.arm\n.text\n.global main\nmain:\n'
 CASES = {
+    'tiny_up': ('mov r1,#0x400000; vmsr fpscr,r1; mov r2,#1; mov r3,#0; vmov d0,r2,r3; '
+                'vmul.f64 d1,d0,d0; vmov r0,r1,d1; vmrs r2,fpscr; eor r0,r0,r2'),
+    'double_up': ('mov r1,#0x400000; vmsr fpscr,r1; vmov.f64 d0,#1.0; vmov.f64 d1,#3.0; '
+                  'vdiv.f64 d2,d0,d1; vmov r0,r1,d2; vmrs r2,fpscr; eor r0,r0,r2'),
+    'double_add': ('mov r1,#0x400000; vmsr fpscr,r1; vmov.f64 d0,#1.0; mov r2,#1; '
+                   'mov r3,#0; vmov d1,r2,r3; vadd.f64 d2,d0,d1; vmov r0,r1,d2'),
+    'double_sqrt': 'vmov.f64 d0,#2.0; vsqrt.f64 d1,d0; vmrs r0,fpscr',
+    'double_overflow': ('mov r1,#0; movt r1,#0x7fe0; mov r2,#0; vmov d1,r2,r1; '
+                        'vmul.f64 d2,d1,d1; vmrs r0,fpscr'),
+    'sticky': ('veor d0,d0,d0; vmov.f32 s2,#1.0; vdiv.f32 s3,s2,s0; '
+               'vdiv.f32 s4,s0,s1; vcmp.f32 s2,s2; vmrs r0,fpscr'),
+    'invalid': 'vmov.f64 d0,#-1.0; vsqrt.f64 d1,d0; vmrs r0,fpscr',
+    'quiet': 'mov r1,#0; movt r1,#0x7fc0; vmov s0,r1; vcmp.f32 s0,#0; vmrs r0,fpscr',
+    'signal': 'mov r1,#0; movt r1,#0x7fc0; vmov s0,r1; vcmpe.f32 s0,#0; vmrs r0,fpscr',
+    'snan': 'mov r1,#0; movt r1,#0x7fa0; vmov s0,r1; vcmp.f32 s0,#0; vmrs r0,fpscr',
+    'inexact': 'vmov.f32 s0,#3.0; vmov.f32 s1,#1.0; vdiv.f32 s2,s1,s0; vmrs r0,fpscr',
+    'overflow': 'mov r1,#0x7f000000; vmov s0,r1; vmul.f32 s1,s0,s0; vmrs r0,fpscr',
+    'underflow': 'mov r1,#0x00800000; vmov s0,r1; vmul.f32 s1,s0,s0; vmrs r0,fpscr',
+    'unsigned_invalid': 'vmov.f64 d0,#-1.0; vcvt.u32.f64 s2,d0; vmrs r0,fpscr',
+    'ties': 'vmov.f64 d0,#2.5; vcvtr.s32.f64 s2,d0; vmov r0,s2',
+    'up_single': ('mov r1,#0x400000; vmsr fpscr,r1; mov r1,#0x1000000; add r1,r1,#1; '
+                  'vmov s0,r1; vcvt.f32.s32 s1,s0; vmov r0,s1'),
+    'absolute': 'vmov.f32 q0,#-4.0; vmov.f32 q1,#3.0; vacge.f32 q1,q0,q1; vmov r0,s7',
+    'zero_mask': 'vmov.f32 q0,#-2.0; vclt.f32 q0,q0,#0; vmov r0,s3',
+    'signed_mask': 'vmov.i8 d0,#255; vcle.s8 d0,d0,#0; vmov.u8 r0,d0[7]',
+    'reverse': 'vmov.i8 q0,#1; mov r1,#76; vmov.8 d1[0],r1; vrev64.8 q0,q0; vmov.u8 r0,d1[7]',
+    'sat': 'vmov.i8 d0,#120; vqadd.s8 d0,d0,d0; vmov.u8 r0,d0[6]',
+    'qc': 'vmov.i8 q0,#200; vmov.i8 q1,#1; vqsub.u8 q1,q1,q0; vmrs r0,fpscr; lsr r0,r0,#27',
+    'rounded_half': 'vmov.i8 q0,#253; vmov.i8 q1,#2; vrhadd.u8 q0,q0,q1; vmov.u8 r0,d1[1]',
+    'half_sub': 'vmov.i16 d0,#1; vmov.i16 d1,#6; vhsub.s16 d0,d0,d1; vmov.u16 r0,d0[1]',
     'overlap': 'mov r1,#31; mov r2,#43; vmov d1,r1,r2; vmov s2,r2; vmov r0,s3',
     'single': ('mov r1,#13; vmov s1,r1; vcvt.f32.s32 s1,s1; vmov.f32 s2,#2.0; '
                'vdiv.f32 s3,s1,s2; vcvt.s32.f32 s4,s3; vmov r0,s4'),
@@ -39,6 +69,13 @@ CASES = {
 }
 
 
+for mode in range(4):
+    for sign, value in [('positive', '3.5'), ('negative', '-3.5')]:
+        CASES[f'round_{mode}_{sign}'] = (
+            f'mov r1,#{mode << 22}; vmsr fpscr,r1; vmov.f32 s0,#{value}; '
+            'vcvtr.s32.f32 s1,s0; vmov r0,s1; vmrs r2,fpscr; eor r0,r0,r2')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='arm32-vector-') as temp:
         binary = Path(temp) / 'reference'
@@ -46,7 +83,8 @@ def main():
         image = source.with_suffix('.zx')
         for invalid in ('vmov r0,s32', 'vadd.i8 q16,q1,q2', 'vadd.i8 q0,d1,q2',
                         'vmov.u8 r0,d0[8]', 'vdup.16 q0,d1[4]', 'vpush {d4-d1}',
-                        'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1'):
+                        'vshl.i16 q0,q1,#16', 'vcvt.f32.f64 s0,s1',
+                        'vcvtr.s32.f32 q0,q1', 'vrev16.16 d0,d1', 'vacge.s32 q0,q1,q2'):
             source.write_text(HEADER + invalid + '\nbx lr\n')
             rejected = run(COMPILER, 'build', source, '--target', 'zx', '-o', image)
             assert rejected.returncode > 0 and not image.exists(), (invalid, rejected)
