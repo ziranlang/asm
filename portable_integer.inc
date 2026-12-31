@@ -1,0 +1,97 @@
+/* The encoder validates widths before lowering. Both spellings reach us. */
+static int lower_accumulator_extension(Assembler *a, const char *op) {
+  static const struct {
+    const char *intel, *gas;
+    int width, reg;
+  } forms[] = {{"cbw", "cbtw", 16, 0}, {"cwde", "cwtl", 32, 0}, {"cdqe", "cltq", 64, 0},
+               {"cwd", "cwtd", 16, 2}, {"cdq", "cltd", 32, 2},  {"cqo", "cqto", 64, 2}};
+
+  for (size_t i = 0; i < sizeof forms / sizeof forms[0]; ++i) {
+    if (strcmp(op, forms[i].intel) && strcmp(op, forms[i].gas)) {
+      continue;
+    }
+    Operand dst = {.kind = REG, .width = forms[i].width, .reg = forms[i].reg};
+    Operand src = {.kind = REG, .width = dst.reg ? dst.width : dst.width / 2};
+    return lower_read(a, "x", src, src.width) &&
+           lower_emit(a, "y=0ULL-(x>>%d);", src.width - 1) &&
+           (dst.reg || lower_emit(a, "y=x|(y<<%d);", src.width)) &&
+           lower_write(a, dst, "y");
+  }
+  return -1;
+}
+
+/* Compute the unsigned high half first. Each negative factor contributes
+ * -2^w times the other factor to the signed double-width product. */
+static int lower_implicit_product(Assembler *a, int w, int sign) {
+  if (w == 64) {
+    /* Add the two cross products in stages so neither sum can wrap. */
+    if (!lower_emit(a,
+                    "t=x*y;u=(x>>32)*(unsigned)y+(((x&4294967295ULL)*(unsigned)y)>>32);"
+                    "v=(x>>32)*(y>>32)+(u>>32);u=(unsigned)u+(y>>32)*(unsigned)x;"
+                    "v+=u>>32;")) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "t=x*y;v=t>>%d;t=(%s)t;", w, lower_type(w))) {
+    return 0;
+  }
+  if (sign) {
+    return lower_emit(a,
+                      "if(x>>%d)v-=y;if(y>>%d)v-=x;v=(%s)v;"
+                      "cf=of=v!=(%s)(0ULL-(t>>%d));\n",
+                      w - 1, w - 1, lower_type(w), lower_type(w), w - 1);
+  }
+  return lower_emit(a, "cf=of=v!=0;\n");
+}
+
+/* x is the divisor, y:t the dividend. Divide unsigned magnitudes so even
+ * the most negative double-width dividend is well-defined in C99. */
+static int lower_signed_division(Assembler *a, int w) {
+  a->portable->division = 1;
+  if (!lower_emit(a,
+                  "{unsigned neg=y>>%d,qneg=neg^(x>>%d);"
+                  "if(x>>%d)x=(%s)(0ULL-x);"
+                  "if(neg){y=(%s)(~y+(t==0));t=(%s)(0ULL-t);}"
+                  "if(y>=x)abort();",
+                  w - 1, w - 1, w - 1, lower_type(w), lower_type(w), lower_type(w))) {
+    return 0;
+  }
+  if (w == 64) {
+    /* The remainder is below x <= 2^63, so shifting it cannot lose a bit. */
+    if (!lower_emit(a, "if(!y){y=t%%x;t/=x;}else{for(u=64;u;--u){"
+                       "y=(y<<1)|(t>>63);t<<=1;if(y>=x){y-=x;t|=1;}}}")) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "u=(y<<%d)|t;t=u/x;y=u%%x;", w)) {
+    return 0;
+  }
+  return lower_emit(a,
+                    "if(t>((1ULL<<%d)-!qneg))abort();"
+                    "if(qneg)t=0ULL-t;v=neg?0ULL-y:y;}\n",
+                    w - 1);
+}
+
+static int lower_integer_extra(Assembler *a, const char *op, Operand *v, int n) {
+  if (!n) {
+    return lower_accumulator_extension(a, op);
+  }
+  int divide = !strcmp(op, "idiv"), sign = !strcmp(op, "imul");
+  if (n != 1 || (!divide && !sign && strcmp(op, "mul"))) {
+    return -1;
+  }
+  int w = v[0].width;
+  Operand lo = {.kind = REG, .width = w, .reg = 0};
+  Operand hi = {.kind = REG, .width = w, .reg = w == 8 ? 16 : 2};
+  /* Snapshot the explicit operand before either implicit register changes. */
+  if (!lower_read(a, "x", v[0], w)) {
+    return 0;
+  }
+  if (divide) {
+    if (!lower_read(a, "y", hi, w) || !lower_read(a, "t", lo, w) ||
+        !lower_signed_division(a, w)) {
+      return 0;
+    }
+  } else if (!lower_read(a, "y", lo, w) || !lower_implicit_product(a, w, sign)) {
+    return 0;
+  }
+  return lower_write(a, lo, "t") && lower_write(a, hi, "v");
+}
