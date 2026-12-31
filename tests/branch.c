@@ -68,6 +68,8 @@ int main(void) {
   MATCH(".code32\nxbtsw (%eax),%bx\ncmpxchg486b %bl,(%eax)", "\x66\x0f\xa6\x18\x0f\xa6\x18");
   MATCH("orw $0xffa5,(%rax)\naadd %ebx,(%rax)", "\x66\x83\x08\xa5\x0f\x38\xfc\x18");
   MATCH("addr32 monitor\naddr32 rep montmul", "\x67\x0f\x01\xc8\x67\xf3\x0f\xa6\xc0");
+  MATCH("addr32 rep movsb\naddr32 rep stosq", "\x67\xf3\xa4\x67\xf3\x48\xab");
+  MATCH("addr32 repz cmpsb\naddr32 repnz scasb", "\x67\xf3\xa6\x67\xf2\xae");
   MATCH("reservednop_0f1c.f3 %eax,(%rax,%rcx,2)", "\xf3\x0f\x1c\x04\x48");
   INVALID(".code32\njkzd 1,%k1");
   INVALID(".intel_syntax noprefix\njkzd k1,short 133");

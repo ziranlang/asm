@@ -848,7 +848,8 @@ static int encode_x86_operands(int mode, int intel, int load, const char *op, Op
                  !strcmp(op, "vmload") || !strcmp(op, "vmsave") || !strcmp(op, "invlpga") ||
                  !strcmp(op, "invlpgb") || !strcmp(op, "clzero") || !strcmp(op, "pvalidate");
     ok = src.kind == NONE && third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
-         ((system && x86_system(&o, op, dst, src)) || x86_implicit(&o, op));
+         ((system && x86_system(&o, op, dst, src)) || x86_implicit(&o, op) ||
+          x86_string(&o, op, dst, src));
   } else if (x86_special_kind(dst.kind) || x86_special_kind(src.kind)) {
     ok = !evex && !vsib && third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
          x86_special(&o, op, dst, src);
