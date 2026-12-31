@@ -1,0 +1,133 @@
+"""Run from modules/asm with python3 tests/nasm_data.py [path/to/kryon/voyager]."""
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+source = rb'''
+section .rodata
+global greeting
+greeting: db 'a,;b', 10, "c\d", 0
+length equ $ - greeting
+words dw 'abc', 0xdead, -2
+align 16
+floats: dd 1.0, -0.25, 1.0e9
+        dq -0.0, 0.5
+        db `\x41a\t\n`
+section .data
+values: times 3 dw length, 0x1234
+        dd (($ - values) / 4)
+        dq 0xFEDCBA9876543210
+section .bss
+global arena
+arena resb length
+alignb 16
+.local: resw 3
+resd 2
+resq 4
+end_space:
+space equ end_space - arena
+section .rodata
+    dd space, length, $ - $$
+section .data
+    times 2 dq greeting+1
+section .text
+global main
+main: mov eax, length
+ret
+'''
+
+
+def sections(data):
+    start, = struct.unpack_from('<Q', data, 40)
+    stride, count, names = struct.unpack_from('<HHH', data, 58)
+    headers = [struct.unpack_from('<IIQQQQIIQQ', data, start + i * stride)
+               for i in range(count)]
+    table = headers[names][4]
+    result = {}
+    for offset, kind, flags, _, pos, size, _, _, align, _ in headers:
+        name = data[table+offset:data.index(b'\0', table+offset)].decode()
+        if name in ('.rodata', '.data', '.bss', '.text') and size:
+            result[name] = (kind, flags, size, align, data[pos:pos+size] if kind != 8 else None)
+    return result
+
+
+def build(name, work):
+    exe = work / name
+    args = ['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic', f'tests/{name}.c']
+    if name == 'nasm_data':
+        args += ['../elf/ziran_elf.c', '-lm']
+    subprocess.run([*args, '-o', exe], cwd=root, check=True)
+    return exe
+
+
+def assemble(exe, text):
+    result = subprocess.run([exe], input=text, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def reference(work, text):
+    obj = work / 'reference.o'
+    src = work / 'reference.asm'
+    src.write_bytes(text)
+    subprocess.run(['nasm', '-felf64', '-o', obj, src], check=True)
+    return obj.read_bytes()
+
+
+def voyager(path, work, exe):
+    expand = build('nasm_expand', work)
+    pattern = re.compile(rb'(?m)^\s*%include\s+"([^"]+)"[ \t]*(?:;.*)?$')
+
+    def inline(file):
+        def include(match):
+            name = match[1].decode()
+            target = path / name
+            return inline(target if target.exists() else path / 'include' / name) + b'\n'
+        return pattern.sub(include, file.read_bytes())
+
+    files = sorted((path / 'src').rglob('*.asm'))
+    assert path / 'src/main.asm' in files
+    compared = 0
+    for file in files:
+        expanded = subprocess.run([expand, '-'], input=inline(file), stdout=subprocess.PIPE,
+                                  check=True).stdout
+        # Isolate declarations from unrelated unsupported code instructions.
+        data = []
+        active = False
+        for line in expanded.splitlines():
+            if line.startswith(b'section '):
+                active = line.split()[1] in (b'.data', b'.rodata', b'.bss')
+            if active:
+                data.append(line)
+        if not data:
+            continue
+        text = b'\n'.join(data) + b'\n'
+        obj = assemble(exe, text)
+        if file.name == 'main.asm':
+            assert sections(obj) == sections(reference(work, text)), file
+        compared += 1
+    print(f'Parsed data sections from {compared} of {len(files)} Voyager sources')
+
+
+with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
+    work = Path(tmp)
+    exe = build('nasm_data', work)
+    obj = assemble(exe, source)
+    expected = sections(reference(work, source))
+    actual = sections(obj)
+    assert actual == expected, (actual, expected)
+    output = work / 'actual.o'
+    output.write_bytes(obj)
+    relocs = subprocess.check_output(['readelf', '-rW', output])
+    assert relocs.count(b'R_X86_64_64') == 2 and relocs.count(b'greeting + 1') == 2, relocs
+    for invalid in (b'resb -1', b'resq 999999999', b'db 1,', b'dw 1,,3', b'bad equ $ - missing',
+                    b'align 3', b'foo: db 1\nfoo: db 2', b'section .bss\ndd 1'):
+        result = subprocess.run([exe], input=b'section .data\n' + invalid, capture_output=True)
+        assert result.returncode == 1 and result.stderr and not result.stdout, invalid
+    print('NASM section bytes, flags, alignment, reservations, relocations and failures verified')
+    if len(sys.argv) > 1:
+        voyager(Path(sys.argv[1]).resolve(), work, exe)
