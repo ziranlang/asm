@@ -54,3 +54,43 @@ static int a32_table(a32_state *s, const char *op, char **a, int count) {
           first.base, regs * 64, regs * 8, !strcmp(op, "vtbx") ? "D[vi]" : "0");
   return a32_vwrite(s, d, 8);
 }
+
+/* Narrow Q to D. Round after shifting so a carry out of a full-width source
+ * survives until saturation. QC remains set until explicitly cleared. */
+static int a32_narrow(a32_state *s, const char *op, char **a, int count, char kind,
+                      int w) {
+  int move = a32_in("vqmovn vqmovun", op);
+  int saturate = op[1] == 'q';
+  int to_unsigned = a32_in("vqmovun vqshrun vqrshrun", op);
+  int round = a32_in("vrshrn vqrshrn vqrshrun", op);
+  unsigned shift = 0;
+  a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
+  if (w < 16 || d.size != 64 || src.size != 128 || count != (move ? 2 : 3) ||
+      (saturate ? (kind != 's' && kind != 'u') : kind != 'i') ||
+      (to_unsigned && kind != 's') ||
+      (!move && (*a[2] != '#' || !a32_number(a[2], &shift) || !shift ||
+                 shift > (unsigned)w / 2)) ||
+      !a32_vread(s, src, "A", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;++vi){va=A[vi];", 128 / w);
+  if (kind == 's') {
+    A32_OUT("vs=(long long)(va<<%d)>>%d;vs>>=%u;", 64 - w, 64 - w, shift);
+  } else {
+    A32_OUT("va>>=%u;", shift);
+  }
+  const char *value = kind == 's' ? "vs" : "va";
+  if (round) {
+    A32_OUT("%s+=(long long)((A[vi]>>%u)&1);", value, shift - 1);
+  }
+  if (saturate) {
+    long long lo = kind == 's' && !to_unsigned ? -(1LL << (w / 2 - 1)) : 0;
+    long long hi = (1LL << (w / 2)) + lo - 1;
+    if (kind == 's') {
+      A32_OUT("if(vs<%lldLL){vs=%lldLL;fpscr|=134217728;}", lo, lo);
+    }
+    A32_OUT("if(%s>%lldLL){%s=%lldLL;fpscr|=134217728;}", value, hi, value, hi);
+  }
+  A32_OUT("R[vi]=%s;}", value);
+  return a32_vwrite(s, d, w / 2);
+}

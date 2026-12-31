@@ -8,18 +8,33 @@ from arm32 import BUILD, HERE, START
 CLANG = ['clang-19', '--target=armv7-linux-gnueabihf', '-mfpu=neon']
 INTRINSICS = '''
 #include <arm_neon.h>
+uint8x8_t pack(int16x8_t a){return vqmovun_s16(a);}
+uint8x8_t scale(int16x8_t a){return vqrshrun_n_s16(a,4);}
+uint32x2_t clamp64(uint64x2_t a){return vqmovn_u64(a);}
+int16x4_t rounded(int32x4_t a){return vqrshrn_n_s32(a,16);}
 uint8x16_t extract(uint8x16_t a,uint8x16_t b){return vextq_u8(a,b,7);}
 uint8x8_t lookup(uint8x8x2_t a,uint8x8_t b){return vtbl2_u8(a,b);}
 uint8x8_t extend(uint8x8_t d,uint8x8x2_t a,uint8x8_t b){return vtbx2_u8(d,a,b);}
 '''
 CASES = {
+    'pack': 'vqmovun.s16', 'scale': 'vqrshrun.s16',
+    'clamp64': 'vqmovn.u64', 'rounded': 'vqrshrn.s32',
     'extract': 'vext.8', 'lookup': 'vtbl.8', 'extend': 'vtbx.8',
 }
 EXTRA = [
+    'vqmovn.s16 d1,q0', 'vqmovun.s64 d0,q1', 'vqshrun.s32 d0,q0,#15',
+    'vshrn.i16 d0,q0,#8', 'vrshrn.i32 d0,q1,#15', 'vqshrn.u16 d0,q0,#8',
+    'vqshrn.s64 d0,q0,#32', 'vqrshrn.u64 d1,q0,#31', 'vqrshrn.s16 d0,q0,#8',
+    'vmov.i8 q0,#255\nvqrshrn.u64 d0,q0,#32',
+    'vmov.i8 q0,#255\nvqrshrun.s16 d0,q0,#1',
+    'vqmovn.u16 d0,q0\nvmov.i8 q0,#0\nvqmovn.u16 d0,q0',
     'vext.16 d0,d1,d0,#3', 'vext.32 q0,q1,q0,#3', 'vext.64 q0,q0,q0,#1',
     'vtbl.8 d0,{d1},d0', 'vtbx.8 d0,{d0-d2},d2', 'vtbl.8 d0,{d0,d1,d2,d3},d3',
 ]
-BAD = ['vext.8 d0,d0,d1,#8', 'vext.16 q0,q0,d0,#1', 'vext.32 q0,q0,q1,#4',
+BAD = ['vqmovn.i16 d0,q0', 'vqmovun.u16 d0,q0', 'vqmovn.s8 d0,q0',
+       'vqshrn.s16 d0,q0,#9', 'vrshrn.i64 d0,q0,#0', 'vqrshrun.u32 d0,q0,#1',
+       'vqmovn.s32 q0,q0', 'vshrn.i16 d0,d0,#1', 'vqshrun.s16 d0,q0',
+       'vext.8 d0,d0,d1,#8', 'vext.16 q0,q0,d0,#1', 'vext.32 q0,q0,q1,#4',
        'vtbl.16 d0,{d0},d1', 'vtbl.8 d0,{d1,d3},d2', 'vtbx.8 d0,{d1-d5},d2',
        'vtbl.8 d0,{d2-d1},d1', 'vtbx.8 d0,{d31,d0},d2', 'vtbl.8 q0,{d0},d1']
 DATA = bytes([7, 8, 31, 2, 13, 255, 16, 0] + list(range(41, 49)) +

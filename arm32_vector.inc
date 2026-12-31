@@ -495,6 +495,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vmovl vaddl vsubl vmull vmlal vmlsl", op)) {
     return a32_long_op(s, op, a, count, kind, w);
   }
+  if (a32_in("vqmovn vqmovun vshrn vrshrn vqshrn vqrshrn vqshrun vqrshrun", op)) {
+    return a32_narrow(s, op, a, count, kind, w);
+  }
   if (!strcmp(op, "vmovn")) {
     return count == 2 && kind == 'i' && w >= 16 && d.size == 64 && b.size == 128 &&
            a32_vread(s, b, "R", w) && a32_vwrite(s, d, w / 2);
