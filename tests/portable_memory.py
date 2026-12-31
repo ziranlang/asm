@@ -49,7 +49,7 @@ def check(*args, **kwargs):
     return result.stdout
 
 
-def compare(gas, nasm, faults):
+def compare(gas, nasm, faults, *, direct_sdk=True, invalid_nasm=()):
     with tempfile.TemporaryDirectory(prefix='asm-memory-') as folder:
         tmp = Path(folder)
         lower, ref, host = tmp / 'lower', tmp / 'ref', tmp / 'host'
@@ -59,6 +59,9 @@ def compare(gas, nasm, faults):
         for invalid in ('mov main(%rip),%eax', 'mov 1(%rip),%eax',
                         'mov $getchar,%eax', 'ret\n.data\n.quad main\n.text'):
             bad = run(lower, input=f'main:\n{invalid}\nret\n'.encode())
+            assert bad.returncode == 1 and not bad.stdout, (invalid, bad)
+        for invalid in invalid_nasm:
+            bad = run(lower, 'intel', input=f'bits 64\nmain:\n{invalid}\nret\n'.encode())
             assert bad.returncode == 1 and not bad.stdout, (invalid, bad)
         for name, body in {**gas, **nasm, **faults}.items():
             intel = name in nasm
@@ -80,22 +83,23 @@ def compare(gas, nasm, faults):
             check('cc', '-std=c99', '-pedantic-errors', src, '-lm', '-o', host)
             check(COMPILER, 'build', src, '--target', 'zx', '-o', image)
             check(READER, image)
-            native, zx = run(host), run(RUNNER, image)
-            assembly = tmp / (name + ('.asm' if intel else '.s'))
-            assembly.write_bytes(source)
-            direct = tmp / (name + '-direct.zx')
-            check(COMPILER, 'build', assembly, '--target', 'zx', '-o', direct)
-            assembly.unlink()
-            check(READER, direct)
-            sdk = run(RUNNER, direct)
+            results = [run(host), run(RUNNER, image)]
+            if direct_sdk:
+                assembly = tmp / (name + ('.asm' if intel else '.s'))
+                assembly.write_bytes(source)
+                direct = tmp / (name + '-direct.zx')
+                check(COMPILER, 'build', assembly, '--target', 'zx', '-o', direct)
+                assembly.unlink()
+                check(READER, direct)
+                results.append(run(RUNNER, direct))
             if name in faults:
-                for actual in (native, zx, sdk):
+                for actual in results:
                     assert actual.returncode == -signal.SIGABRT, (name, actual)
             else:
-                for actual in (native, zx, sdk):
+                for actual in results:
                     assert (actual.returncode, actual.stdout, actual.stderr) == (
                         expected.returncode, expected.stdout, b''), (name, actual, expected)
-            print(name, native.returncode, zx.returncode, sdk.returncode)
+            print(name, *(actual.returncode for actual in results))
 
 
 if __name__ == '__main__':

@@ -108,6 +108,7 @@ static const char *vector_binary(const char *op, int *bits) {
 
 #include "portable_lanes.inc"
 #include "portable_float.inc"
+#include "portable_simd_compare.inc"
 #include "portable_mask.inc"
 
 /* A memory-to-GPR conversion has no vector register to trigger dispatch. */
@@ -162,6 +163,12 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
     if (v[k].mask || v[k].zero || v[k].broadcast || v[k].rounding || v[k].evex == 2) {
       return as_fail(a, "unsupported ZX vector decorator");
     }
+  }
+  if (!strcmp(op, "pmovmskb")) {
+    return simd_byte_mask(a, d, s, n, vex);
+  }
+  if (!strcmp(op, "cmpps") || !strcmp(op, "roundps")) {
+    return simd_compare_or_round(a, v, n, vex, !strcmp(op, "cmpps"));
   }
   int crypto = vector_crypto(a, op, v, n, vex);
   if (crypto >= 0) {

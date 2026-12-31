@@ -1,4 +1,5 @@
 """Check every packed comparison predicate and rounding mode against NASM."""
+import argparse
 from portable_memory import compare
 from portable_vector_float import checked
 
@@ -61,4 +62,10 @@ FAULTS = {
 }
 
 if __name__ == '__main__':
-    compare({}, NASM, FAULTS)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--module-only', action='store_true',
+                        help='test current module and C99-to-ZX before SDK regeneration')
+    invalid = ('vroundps zmm0,zmm1,1', 'pmovmskb ax,xmm1', 'vcmpps k1,ymm2,ymm3,2',
+                'cmpltps xmm0,xmm1,1', 'vroundps xmm0,ymm1,0', 'cmpps xmm0,xmm1,main')
+    compare({}, NASM, FAULTS, direct_sdk=not parser.parse_args().module_only,
+            invalid_nasm=invalid)
