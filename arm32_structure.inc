@@ -29,11 +29,11 @@ static int a32_structure_reg(char **p, int vector) {
 
 static int a32_structure_regs(char **p, a32_structure_list *list, int w) {
   int braces = a32_take(p, '{'), range = 0;
-  int group = tolower((unsigned char)**p) == 'q' ? 2 : 1;
+  int previous = -1;
   for (;;) {
-    int q = tolower((unsigned char)**p) == 'q';
+    int group = tolower((unsigned char)**p) == 'q' ? 2 : 1;
     int base = a32_structure_reg(p, 1), lane = -1;
-    if (base < 0 || group != 1 + q) {
+    if (base < 0 || (range && base < previous)) {
       return 0;
     }
     if (a32_take(p, '[')) {
@@ -54,20 +54,21 @@ static int a32_structure_regs(char **p, a32_structure_list *list, int w) {
       return 0;
     }
     list->lane = lane;
-    int first = range ? list->reg[0] + group : base;
-    if (base < first || list->count + base + group - first > 4) {
+    /* Expand each range from its own start, after mapping Q aliases to
+     * D pairs. A list may mix ranges and individual registers. */
+    int first = range ? list->reg[list->count - 1] + 1 : base;
+    int end = base + group;
+    if (end < first || list->count + end - first > 4) {
       return 0;
     }
-    for (int i = first; i < base + group; i++) {
+    for (int i = first; i < end; i++) {
       list->reg[list->count++] = i;
     }
     if (!braces || a32_take(p, '}')) {
       return a32_take(p, ',');
     }
-    if (range) {
-      return 0;
-    }
-    range = list->count == group && a32_take(p, '-');
+    previous = base;
+    range = !range && a32_take(p, '-');
     if (!range && !a32_take(p, ',')) {
       return 0;
     }
