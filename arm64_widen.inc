@@ -31,7 +31,7 @@ static int a64_wide_add(a64_unit *u, const char *op, char **v, a64_vec d, a64_ve
 /* All intermediate arithmetic is modulo 2^64. For signed doubling the only
  * overflowing product is MIN*MIN. Saturate it before the separate saturating
  * accumulation, including when the accumulator has the opposite sign. */
-static int a64_widen(a64_unit *u, const char *op, char **v, int n) {
+static int a64_widen_explicit(a64_unit *u, const char *op, char **v, int n) {
   int wide =
       a64_is(op, "saddw saddw2 uaddw uaddw2 ssubw ssubw2 usubw usubw2 shll shll2");
   int upper = a64_is(op, "sqdmulh sqrdmulh");
@@ -101,4 +101,82 @@ static int a64_widen(a64_unit *u, const char *op, char **v, int n) {
   }
   a64_emit(u, "}");
   return a64_write_vec(u, d);
+}
+
+/* Clang's mnemonic suffix describes the result. Recover the input widths
+ * before using the same validation and arithmetic as explicit operands. */
+static int a64_widen(a64_unit *u, const char *op, char **v, int n) {
+  const char *dot = strchr(op, '.');
+  if (!dot) {
+    return a64_widen_explicit(u, op, v, n);
+  }
+  char name[12];
+  size_t len = (size_t)(dot - op);
+  if (!len || len >= sizeof name) {
+    return -1;
+  }
+  memcpy(name, op, len);
+  name[len] = 0;
+  int high = name[len - 1] == '2';
+  if (high) {
+    name[len - 1] = 0;
+  }
+  int upper = !high && a64_is(name, "sqdmulh sqrdmulh");
+  int narrow = a64_is(name, "addhn subhn raddhn rsubhn");
+  int wide = a64_is(name, "saddw uaddw ssubw usubw");
+  int shift = !strcmp(name, "shll");
+  int product =
+      a64_is(name, "sqdmull sqdmlal sqdmlsl smull umull smlal umlal smlsl umlsl");
+  if (!upper && !narrow && !wide && !shift && !product &&
+      !a64_is(name, "saddl uaddl ssubl usubl sabdl uabdl sabal uabal")) {
+    return -1;
+  }
+  if (high) {
+    name[len - 1] = '2';
+  }
+  if (n != 3) {
+    return 0;
+  }
+  a64_vec d = a64_list_register(v[0], dot, ""), x = a64_list_register(v[1], dot, "");
+  if (!a64_same(d, x) || d.count < 2 ||
+      (narrow ? d.bits == 64 || d.count * d.bits != (high ? 128 : 64)
+              : !upper && (d.bits == 8 || d.count * d.bits != 128))) {
+    return 0;
+  }
+  int bits = upper ? d.bits : narrow ? 2 * d.bits : d.bits / 2;
+  int count = upper ? d.count : narrow ? 128 / bits : d.count * (1 + high);
+  char kind = bits == 8 ? 'b' : bits == 16 ? 'h' : bits == 32 ? 's' : 'd';
+  char dst[32], left[32], right[32];
+  char *args[] = {dst, left, shift ? v[2] : right};
+  snprintf(dst, sizeof dst, "v%d%s", d.base / 2, dot);
+  if (wide) {
+    snprintf(left, sizeof left, "v%d%s", x.base / 2, dot);
+  } else {
+    snprintf(left, sizeof left, "v%d.%d%c", x.base / 2, count, kind);
+  }
+  if (!shift) {
+    char *index = strchr(v[2], '[');
+    uint64_t lane = 0;
+    if (index) {
+      char *end = strchr(index + 1, ']');
+      if ((!product && !upper) || !end || end[1] || index[1] == '#') {
+        return 0;
+      }
+      *end = *index = 0;
+      if (!a64_immediate(u, index + 1, &lane) || lane > 7) {
+        return 0;
+      }
+    }
+    a64_vec y = a64_list_register(v[2], dot, "");
+    if (!a64_same(d, y)) {
+      return 0;
+    }
+    if (index) {
+      snprintf(right, sizeof right, "v%d.%c[%u]", y.base / 2, kind, (unsigned)lane);
+    } else {
+      snprintf(right, sizeof right, "v%d.%d%c", y.base / 2, count, kind);
+    }
+  }
+  int result = a64_widen_explicit(u, name, args, n);
+  return result < 0 ? a64_vector(u, name, args, n) : result;
 }
