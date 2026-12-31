@@ -85,14 +85,15 @@ static int a64_widen(a64_unit *u, const char *op, char **v, int n) {
   }
   if (upper) {
     /* Only the low destination bits survive, so logical shift is sufficient. */
-    a64_emit(u, "R[i]=overflow?top-1:((a*b+%uULL)>>%d);",
+    a64_emit(u, "R[i]=overflow?a64_saturated(top-1):((a*b+%uULL)>>%d);",
              op[2] == 'r' ? 1u << (x.bits - 2) : 0, x.bits - 1);
   } else {
-    a64_emit(u, doubling ? "t=overflow?top-1:2*a*b;" : "t=a*b;");
+    a64_emit(u, doubling ? "t=overflow?a64_saturated(top-1):2*a*b;" : "t=a*b;");
     if (acc) {
       a64_emit(u, "a=D[i];b=a%st;", sub ? "-" : "+");
       if (doubling) {
-        a64_emit(u, "if((%s(a^t)&(a^b)&top)!=0)b=(a&top)?top:top-1;", sub ? "" : "~");
+        a64_emit(u, "if((%s(a^t)&(a^b)&top)!=0)b=a64_saturated((a&top)?top:top-1);",
+                 sub ? "" : "~");
       }
       a64_emit(u, "t=b;");
     }

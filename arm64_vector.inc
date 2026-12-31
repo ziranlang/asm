@@ -91,12 +91,12 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
     int args;
   } ops[] = {
       {"add", "a+b", 3},
-      {"uqadd", "a>mask-b?mask:a+b", 3},
-      {"uqsub", "a<b?0:a-b", 3},
-      {"sqadd", "(~(a^b)&(a^(a+b))&top)?(a&top?top:top-1):a+b", 3},
-      {"sqsub", "((a^b)&(a^(a-b))&top)?(a&top?top:top-1):a-b", 3},
-      {"sqneg", "a==top?top-1:0-a", 2},
-      {"sqabs", "a==top?top-1:s<0?0-a:a", 2},
+      {"uqadd", "a>mask-b?a64_saturated(mask):a+b", 3},
+      {"uqsub", "a<b?a64_saturated(0):a-b", 3},
+      {"sqadd", "(~(a^b)&(a^(a+b))&top)?a64_saturated(a&top?top:top-1):a+b", 3},
+      {"sqsub", "((a^b)&(a^(a-b))&top)?a64_saturated(a&top?top:top-1):a-b", 3},
+      {"sqneg", "a==top?a64_saturated(top-1):0-a", 2},
+      {"sqabs", "a==top?a64_saturated(top-1):s<0?0-a:a", 2},
       {"frintn", "rint(P)", 2},
       {"frinti", "rint(P)", 2},
       {"frintx", "rint(P)", 2},
@@ -118,8 +118,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"shsub", "((Word)s-(Word)h)>>1", 3},
       {"uhsub", "(a-b)>>1", 3},
       {"mul", "a*b", 3},
-      {"sqdmulh", "a==top&&b==top?top-1:(s*h)>>(w-1)", 3},
-      {"sqrdmulh", "a==top&&b==top?top-1:(s*h+(1LL<<(w-2)))>>(w-1)", 3},
+      {"sqdmulh", "a==top&&b==top?a64_saturated(top-1):(s*h)>>(w-1)", 3},
+      {"sqrdmulh", "a==top&&b==top?a64_saturated(top-1):(s*h+(1LL<<(w-2)))>>(w-1)", 3},
       {"mla", "D[i]+a*b", 3},
       {"mls", "D[i]-a*b", 3},
       {"neg", "0-a", 2},
@@ -221,6 +221,11 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
 static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u, "%s", vector_helpers);
   a64_emit(u, "%s", vector_fp_helpers);
+  /* QC is cumulative across lanes and instructions. Only an explicit MSR
+   * replaces the status, including the other writable FPSR bits. */
+  a64_emit(u,
+           "static unsigned a64_fpsr;\n"
+           "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
 }
 
 static void a64_vector_locals(a64_unit *u) {
@@ -680,11 +685,11 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
       int outsign = sign && !strchr(name, 'u');
       unsigned long long limit = 1ULL << (d.bits - outsign);
       if (sign) {
-        a64_emit(u, "if((long long)a<-%lldLL)a=0-%lluULL;else ",
+        a64_emit(u, "if((long long)a<-%lldLL)a=a64_saturated(0-%lluULL);else ",
                  outsign ? (long long)limit : 0, outsign ? limit : 0);
       }
-      a64_emit(u, "if(%sa>=%lluLL)a=%lluULL;", sign ? "(long long)" : "", limit,
-               limit - 1);
+      a64_emit(u, "if(%sa>=%lluLL)a=a64_saturated(%lluULL);", sign ? "(long long)" : "",
+               limit, limit - 1);
     }
     a64_emit(u, "R[i+%d]=a;}", offset);
   }
@@ -747,7 +752,7 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
     a64_emit(u, "if(a&top)a|=~mask;");
   }
   if (to_unsigned) {
-    a64_emit(u, "if(a&top)a=0;");
+    a64_emit(u, "if(a&top)a=a64_saturated(0);");
   }
   a64_emit(u, "if(k<0){unsigned right=-k;");
   if (sign) {
@@ -762,10 +767,11 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
   if (sat) {
     /* Compare magnitudes against the pre-shift limit to avoid signed overflow. */
     if (sign && !to_unsigned) {
-      a64_emit(u, "Word neg=a&top,limit=neg?top:top-1,mag=neg?0-a:a;"
-                  "if(a&&(k>=w||mag>(limit>>k)))t=limit;else t=a? a<<k:0;");
+      a64_emit(u,
+               "Word neg=a&top,limit=neg?top:top-1,mag=neg?0-a:a;"
+               "if(a&&(k>=w||mag>(limit>>k)))t=a64_saturated(limit);else t=a? a<<k:0;");
     } else {
-      a64_emit(u, "if(a&&(k>=w||a>(mask>>k)))t=mask;else t=a?a<<k:0;");
+      a64_emit(u, "if(a&&(k>=w||a>(mask>>k)))t=a64_saturated(mask);else t=a?a<<k:0;");
     }
   } else {
     a64_emit(u, "t=k>=w?0:a<<k;");
@@ -807,6 +813,22 @@ static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  if (n == 2 && a64_is(op, "mrs MRS") && a64_is(v[1], "fpsr FPSR")) {
+    if (!a64_gpr(v[0], 64)) {
+      return 0;
+    }
+    a64_emit(u, "r%d=a64_fpsr;", a64_reg(v[0]));
+    return 1;
+  }
+  if (n == 2 && a64_is(op, "msr MSR") && a64_is(v[0], "fpsr FPSR")) {
+    if (!a64_gpr(v[1], 64)) {
+      return 0;
+    }
+    /* Preserve the legacy flag field, QC, IDC and the five exception bits. FP
+     * operations do not currently synthesize exception flags. */
+    a64_emit(u, "a64_fpsr=r%d&0xf800009fU;", a64_reg(v[1]));
+    return 1;
   }
   a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]);
   if (d.base < 0 && !a64_is(op, a64_struct_ops) &&
