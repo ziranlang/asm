@@ -344,6 +344,9 @@ enum {
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
+  if (a32_binding_kind(s, name, s->lines[s->index].file) == A32_LOCAL) {
+    return 0;
+  }
   static const char *const names[] = {
       "putchar",         "getchar",          "__aeabi_idiv",     "__aeabi_uidiv",
       "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_llsl",     "__aeabi_llsr",
@@ -1542,6 +1545,9 @@ static int a32_generate(a32_state *s) {
   A32_OUT("goto L%d;\n", s->entry ? s->entry - 1 : 0);
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
+    if (s->left && s->index && s->lines[s->index - 1].file != l->file) {
+      return 0;
+    }
     A32_OUT("L%d:;", s->index);
     if (l->op && *l->op != '.' && !a32_instruction(s, l)) {
       return 0;

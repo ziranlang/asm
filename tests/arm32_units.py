@@ -202,7 +202,25 @@ int main(void){unsigned i=getchar()&3;int v=left(i);v+=right(i);v+=left(i);
     return count
 
 
-BAD = ('.comm a,8,3; bx lr', '.comm a,16384,8; .comm b,16384,8; bx lr',
+def switches(tmp):
+    caller = compile_unit('arm', '''
+extern int first(int), second(int), getchar(void);
+int (*callbacks[])(int)={first,second};
+int main(void){int x=getchar();return callbacks[x&1](x);}
+''')
+    tables = []
+    for mode, name, factor in (('arm', 'first', 3), ('thumb', 'second', 7)):
+        cases = ''.join(f'case {i}:return (x*{factor+6*i})^{17*i};' for i in range(16))
+        unit = compile_unit(mode, f'int {name}(int x){{switch(x>>1){{{cases}default:return 17;}}}}')
+        assert b'.LJTI0_0:' in unit and b'.LBB0_3:' in unit
+        tables.append(unit)
+    return sum(verify(tmp, [caller, *order], range(36)) for order in (tables, tables[::-1]))
+
+
+BAD = ('.file "a"; .local x; bl x; .file "b"; .global x; x: bx lr',
+       '.local getchar; bl getchar', '.comm 1,8,8; bx lr',
+       '.file "a"; .thumb; it eq; .file "b"; moveq r0,#1',
+       '.comm a,8,3; bx lr', '.comm a,16384,8; .comm b,16384,8; bx lr',
        '.file "a"; .local x; .comm x,8,8; .file "b"; .word x; bx lr',
        '.weak x; .comm x,8,8; bx lr', '.global x; .lcomm x,8; bx lr',
        '.weak missing; .file "b"; bl missing',
@@ -230,5 +248,5 @@ if __name__ == '__main__':
         for text in BAD:
             result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
-        count = private_units(tmp) + aliases(tmp) + weak_units(tmp) + commons(tmp)
+        count = private_units(tmp) + aliases(tmp) + weak_units(tmp) + commons(tmp) + switches(tmp)
         print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')

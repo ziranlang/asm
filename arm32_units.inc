@@ -2,6 +2,16 @@
  * object. Numbered .file directives describe source locations within it. */
 enum { A32_PRIVATE, A32_LOCAL, A32_WEAK, A32_COMMON, A32_GLOBAL };
 
+static int a32_binding_kind(const a32_state *s, const char *name, int file) {
+  for (int i = 0; i < s->nbindings; i++) {
+    const a32_binding *b = s->bindings + i;
+    if (b->file == file && !strcmp(b->name, name)) {
+      return b->kind;
+    }
+  }
+  return A32_PRIVATE;
+}
+
 static int a32_lookup(a32_state *s, const char *p) {
   char *end;
   long num = strtol(p, &end, 10);
@@ -33,7 +43,8 @@ static int a32_lookup(a32_state *s, const char *p) {
       }
     }
   }
-  return hit;
+  /* An explicit local reference cannot import another object's export. */
+  return hit >= 0 && a32_binding_kind(s, p, file) == A32_LOCAL ? -1 : hit;
 }
 
 /* Declarations can follow definitions. Collect them first, then choose
@@ -64,16 +75,6 @@ static int a32_declare(a32_state *s, const char *name, int file, int kind) {
   return 1;
 }
 
-static int a32_binding_kind(const a32_state *s, const char *name, int file) {
-  for (int i = 0; i < s->nbindings; i++) {
-    const a32_binding *b = s->bindings + i;
-    if (b->file == file && !strcmp(b->name, name)) {
-      return b->kind;
-    }
-  }
-  return A32_PRIVATE;
-}
-
 static int a32_bind_units(a32_state *s) {
   int file = 0;
   for (s->index = 0; s->index < s->count; s->index++) {
@@ -84,7 +85,7 @@ static int a32_bind_units(a32_state *s) {
     }
     l->file = file;
     if (a32_in(".comm .lcomm .set .equ .equiv .thumb_set", op)) {
-      if (l->label || !l->count) {
+      if (l->label || !l->count || isdigit((unsigned char)*l->arg[0])) {
         return 0;
       }
       l->label = l->arg[0];
