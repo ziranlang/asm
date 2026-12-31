@@ -74,9 +74,42 @@ def compare(tmp, lower, producer, consumer):
         units['verify'](tmp, lower, [main, *objects], probes, reference=reference)
 
 
+# GCC keeps the local alias spelling in GOT operands and in the table,
+# whereas Clang emits a weak declaration of the target itself.
+WEAKREF = HEADER[:HEADER.index(b'extern long maybe')] + b'''
+static long maybe(long) __attribute__((weakref("optfn")));
+static long extra[6] __attribute__((weakref("optdata")));
+'''
+
+
+def weakrefs(tmp, lower):
+    table = gcc(WEAKREF + TABLE)
+    client = gcc(WEAKREF + CLIENT)
+    if (b'.weakref\tmaybe,optfn' not in table or b'.weakref\textra,optdata' not in client
+            or b':got:extra' not in client or b'maybe-20' not in table):
+        raise RuntimeError('missing GCC .weakref paths')
+    # Unrelated strong definitions with the same names as local aliases
+    # must not override either alias, even when both targets are missing.
+    data = clang(DEFINITIONS + OPTIONAL)
+    func = clang(b'long optfn(long x) {return x*23+5;}')
+    array = clang(b'long optdata[]={1,7,4,57,99,-22};')
+    probes = [f'mov x0,#{i}; bl invoke; cmp x0,#0; fmov d0,x0' for i in range(6)]
+    main, _ = fx['observations'](probes, '\n.text\n', '')
+    reference = [clang(memory['REFERENCE'])]
+    for defs in ([], [func], [array], [array, func]):
+        units['verify'](tmp, lower, [main, data, table, client, *defs], probes, reference=reference)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='arm64-pic-external-') as folder:
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
+        weakrefs(tmp, lower)
         compare(tmp, lower, clang, gcc)
         compare(tmp, lower, gcc, clang)
+        for body in ('.protected', '.protected value+1', '.protected lost\n.data\n.quad lost+8',
+                     '.weakref a', '.weakref a,b+8', '.weakref a,a', '.weakref a,b\n.weakref b,a',
+                     '.weakref a,b\na: ret', '.weakref a,b\n.global a',
+                     '.weakref a,b\n.data\n.quad b', '.weakref a,b\n.file "next"\n.data\n.quad a',
+                     '.data\n.quad missing+8192', 'adrp x1,:got:memcpy+8'):
+            units['reloc']['reject'](lower, body)

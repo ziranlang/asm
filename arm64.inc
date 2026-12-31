@@ -23,6 +23,7 @@ enum { a64_private, a64_local, a64_weak, a64_common, a64_global };
 typedef struct {
   char *name;
   unsigned file, kind, got;
+  char *target;
 } a64_binding;
 
 typedef struct {
@@ -59,7 +60,7 @@ typedef struct {
   a64_alignment *alignments;
   unsigned nalignments, alignment_cap;
   arm_section_stack stack;
-  unsigned nbindings, binding_cap;
+  unsigned nbindings, binding_cap, weakrefs;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end, got_base;
   a64_label imports[a64_nimports];
@@ -183,10 +184,13 @@ static const char *a64_cc(const char *s) {
 
 /* Binding directives may follow a definition. Collect them independently
  * and apply them after all compiler units have been read. */
-static int a64_bind(a64_unit *u, char *name, unsigned kind) {
+static int a64_bind(a64_unit *u, char *name, unsigned kind, char *target) {
   for (unsigned i = 0; i < u->nbindings; i++) {
     a64_binding *b = u->bindings + i;
     if (b->file == u->file && !strcmp(b->name, name)) {
+      if (target || b->target) {
+        return 0;
+      }
       if ((kind == a64_local) != (b->kind == a64_local)) {
         return 0;
       }
@@ -205,34 +209,67 @@ static int a64_bind(a64_unit *u, char *name, unsigned kind) {
     u->bindings = bindings;
     u->binding_cap = cap;
   }
-  u->bindings[u->nbindings++] = (a64_binding){name, u->file, kind, 0};
+  u->bindings[u->nbindings++] = (a64_binding){name, u->file, kind, 0, target};
+  u->weakrefs += target != NULL;
   return 1;
 }
 
-/* A weak declaration only permits unresolved references in its own unit.
- * Repeated declarations of the same missing symbol share a zero GOT slot. */
-static a64_binding *a64_weak_ref(a64_unit *u, const char *name) {
-  a64_binding *first = NULL;
-  for (unsigned i = 0; i < u->nbindings; i++) {
-    a64_binding *b = u->bindings + i;
-    if (b->kind == a64_weak && !strcmp(b->name, name)) {
-      if (!first) {
-        first = b;
-      }
-      if (b->file == u->file) {
-        return first;
-      }
+/* .weakref redirects only uses of the alias in this object. A direct
+ * reference to the target still requires its own binding or definition. */
+static a64_binding *a64_redirect(a64_unit *u, unsigned file, const char *name) {
+  for (unsigned i = 0; u->weakrefs && i < u->nbindings; i++) {
+    a64_binding *b = &u->bindings[i];
+    if (b->target && b->file == file && !strcmp(b->name, name)) {
+      return b;
     }
   }
   return NULL;
 }
 
+/* Repeated references to one missing target share a zero GOT slot. */
+static a64_binding *a64_weak_ref(a64_unit *u, const char *name) {
+  a64_binding *alias = a64_redirect(u, u->file, name);
+  const char *target = alias ? alias->target : name;
+  a64_binding *first = NULL;
+  int declared = alias != NULL;
+  for (unsigned i = 0; i < u->nbindings; i++) {
+    a64_binding *b = u->bindings + i;
+    if (b->kind == a64_weak && !strcmp(b->target ? b->target : b->name, target)) {
+      if (!first) {
+        first = b;
+      }
+      if (!b->target && b->file == u->file) {
+        declared = 1;
+      }
+    }
+  }
+  return declared ? first : NULL;
+}
+
 static int a64_link(a64_unit *u) {
+  for (unsigned i = 0; u->weakrefs && i < u->nbindings; i++) {
+    a64_binding *b = &u->bindings[i];
+    if (b->target) {
+      a64_binding *next;
+      unsigned links = 0;
+      while ((next = a64_redirect(u, b->file, b->target)) != NULL) {
+        if (next == b || ++links >= u->weakrefs) {
+          snprintf(u->token, sizeof u->token, ".weakref cycle at %.40s", b->name);
+          return 0;
+        }
+        b->target = next->target;
+      }
+    }
+  }
   for (unsigned i = 0; i < u->count; i++) {
     a64_label *l = u->labels + i;
     for (unsigned j = 0; j < u->nbindings; j++) {
       a64_binding *b = u->bindings + j;
       if (b->file == l->file && !strcmp(b->name, l->name)) {
+        if (b->target) {
+          snprintf(u->token, sizeof u->token, ".weakref redefines %.40s", l->name);
+          return 0;
+        }
         if (l->common_align && (b->kind == a64_weak ||
                                 (l->binding == a64_local && b->kind != a64_local))) {
           return 0;
@@ -258,6 +295,10 @@ static int a64_link(a64_unit *u) {
 }
 
 static a64_label *a64_lookup(a64_unit *u, const char *s) {
+  a64_binding *alias = u->pass ? a64_redirect(u, u->file, s) : NULL;
+  if (alias) {
+    s = alias->target;
+  }
   size_t n = strspn(s, "0123456789");
   int dir = n && s[n] && !s[n + 1] ? s[n] : 0;
   a64_label *hit = NULL;
@@ -1953,7 +1994,11 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   /* Protected visibility prevents interposition outside the linked image.
    * It does not export a local label or change strong/weak resolution.
    * Unused declarations need no definition; check references at use. */
-  if (!strcmp(op, ".protected")) {
+  if (a64_is(op, ".protected .weakref")) {
+    int redirect = !strcmp(op, ".weakref");
+    if (!n || (redirect && n != 2)) {
+      return 0;
+    }
     for (int i = 0; i < n; i++) {
       if (isdigit((unsigned char)v[i][0])) {
         return 0;
@@ -1964,14 +2009,14 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         }
       }
     }
-    return n != 0;
+    return !redirect || u->pass || a64_bind(u, v[0], a64_weak, v[1]);
   }
   if (a64_is(op, ".global .globl .weak .local")) {
     unsigned kind = !strcmp(op, ".weak") ? a64_weak
                     : !strcmp(op, ".local") ? a64_local
                                              : a64_global;
     for (int i = 0; !u->pass && i < n; i++) {
-      if (!a64_bind(u, v[i], kind)) {
+      if (!a64_bind(u, v[i], kind, NULL)) {
         return 0;
       }
     }
