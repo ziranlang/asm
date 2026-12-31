@@ -123,6 +123,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"mul", "a*b", 3},
       {"sqdmulh", "a==top&&b==top?a64_saturated(top-1):(s*h)>>(w-1)", 3},
       {"sqrdmulh", "a==top&&b==top?a64_saturated(top-1):(s*h+(1LL<<(w-2)))>>(w-1)", 3},
+      {"sqrdmlah", "a64_rdm(D[i],s*h,w)", 3},
+      {"sqrdmlsh", "a64_rdm(D[i],-s*h,w)", 3},
       {"mla", "D[i]+a*b", 3},
       {"mls", "D[i]-a*b", 3},
       {"neg", "0-a", 2},
@@ -175,8 +177,11 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
 
   int fp = *op == 'f';
   /* Indexed half operations reserve one register bit for the lane number. */
-  int indexed = n == 3 && y.lane >= 0 && y.bits == d.bits &&
-                a64_is(op, "fmul fmla fmls") && (d.bits != 16 || y.base < 32);
+  int indexed =
+      n == 3 && y.lane >= 0 && y.bits == d.bits &&
+      (a64_is(op, "fmul fmla fmls") || ((d.bits == 16 || d.bits == 32) &&
+                                        a64_is(op, "mul mla mls sqrdmlah sqrdmlsh"))) &&
+      (d.bits != 16 || y.base < 32);
   if (!a64_same(d, x) || (n >= 3 && !indexed && !a64_same(d, y)) ||
       (n == 4 && !a64_same(d, third))) {
     return 0;
@@ -185,7 +190,7 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
              (d.count == 1 && !indexed && a64_is(op, "fmla fmls")))) {
     return 0;
   }
-  int doubling = a64_is(op, "sqdmulh sqrdmulh");
+  int doubling = a64_is(op, "sqdmulh sqrdmulh sqrdmlah sqrdmlsh");
   if (doubling && d.bits != 16 && d.bits != 32) {
     return 0;
   }
@@ -209,10 +214,10 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
     a64_read_vec(u, n >= 3 ? y : x, "B");
     a64_read_vec(u, n == 4 ? third : d, "D");
     a64_emit(u, "{unsigned w=%d,l=%d;for(i=0;i<l;i++){a=A[i];b=B[i];", d.bits, d.count);
+    if (indexed) {
+      a64_emit(u, "b=B[%d];", y.lane);
+    }
     if (fp) {
-      if (indexed) {
-        a64_emit(u, "b=B[%d];", y.lane);
-      }
       if (!a64_is(op, "fabs fneg")) {
         a64_emit(u, "a=a64_input(a,w);b=a64_input(b,w);");
         if (n == 4 || a64_is(op, "fmla fmls")) {
@@ -245,6 +250,14 @@ static void a64_vector_prelude(a64_unit *u) {
   a64_emit(u,
            "static unsigned a64_fpsr,a64_fpcr;\n"
            "static Word a64_saturated(Word value){a64_fpsr|=1U<<27;return value;}\n");
+  /* Round the signed product (negated first for subtraction). Bias the
+   * accumulator to [0,2^w) and clamp only the final sum, so MIN*MIN
+   * can cancel a negative accumulator without setting QC. */
+  a64_emit(u, "static Word a64_rdm(Word d,long long p,unsigned w){"
+              "long long top=1LL<<(w-1);"
+              "long long sum=(long long)(d^top)+((p+(top>>1))>>(w-1));"
+              "return sum<0?a64_saturated(top):sum>=2*top?a64_saturated(top-1):"
+              "(Word)sum^top;}\n");
   a64_emit(u, "%s%s%s%s", a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
            a64_fp_half_code);
   a64_emit(u, "%s", a64_fp_scaled_code);
@@ -920,9 +933,61 @@ static int a64_dot(a64_unit *u, const char *op, char **v) {
   return a64_write_vec(u, d);
 }
 
+/* Clang also accepts the arrangement on the mnemonic, with a bare
+ * register and optional index on the last operand. */
+static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
+  const char *dot = strchr(op, '.');
+  size_t len = dot ? (size_t)(dot - op) : strlen(op);
+  if (len != 3 && len != 8) {
+    return -1;
+  }
+  char name[9];
+  for (size_t i = 0; i < len; i++) {
+    name[i] = (char)tolower((unsigned char)op[i]);
+  }
+  name[len] = 0;
+  if (!a64_is(name, "mul mla mls sqrdmlah sqrdmlsh") ||
+      (!dot && len == 3 && tolower((unsigned char)*v[0]) != 'v')) {
+    return -1;
+  }
+  if (n != 3) {
+    return 0;
+  }
+  const char *shape = dot ? dot : "";
+  a64_vec d = a64_list_register(v[0], shape, ""),
+          x = a64_list_register(v[1], shape, "");
+  if (!dot && d.base < 0) {
+    d = a64_shape(v[0]);
+    x = a64_shape(v[1]);
+  }
+  char *index = strchr(v[2], '[');
+  a64_vec y;
+  if (index) {
+    char *end = strchr(index + 1, ']');
+    if (!end || end[1] || index[1] == '#') {
+      return 0;
+    }
+    *index = *end = 0;
+    uint64_t lane;
+    if (!a64_immediate(u, index + 1, &lane) || lane > 7) {
+      return 0;
+    }
+    char suffix[8];
+    snprintf(suffix, sizeof suffix, "[%u]", (unsigned)lane);
+    y = a64_list_register(v[2], dot ? (d.bits == 16 ? ".h" : ".s") : "", suffix);
+  } else {
+    y = d.count == 1 ? a64_shape(v[2]) : a64_list_register(v[2], shape, "");
+  }
+  return a64_vec_math(u, name, d, x, y, d, n);
+}
+
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  int product = a64_product_form(u, op, v, n);
+  if (product >= 0) {
+    return product;
   }
   if (strlen(op) >= 4 && strlen(op) <= 6) {
     char name[7];

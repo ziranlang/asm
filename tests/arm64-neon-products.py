@@ -45,6 +45,64 @@ def matrix_cases():
             yield ins, regs, pack('<4I', *values), 0
 
 
+PRODUCTS = b"""
+#include <arm_neon.h>
+int16x8_t scale_add(int16x8_t a, int16x8_t b, int16x8_t c) { return vqrdmlahq_s16(a,b,c); }
+int32x4_t scale_sub(int32x4_t a, int32x4_t b, int32x4_t c) {
+    return vqrdmlshq_laneq_s32(a,b,c,3);
+}
+int32x4_t add_product(int32x4_t a, int32x4_t b, int32x4_t c) {
+    return vmlaq_laneq_s32(a,b,c,2);
+}
+"""
+BAD_PRODUCTS = ('sqrdmlah v0.8b,v1.8b,v2.8b', 'sqrdmlsh d0,d1,d2',
+                'sqrdmlah v0.4h,v1.4h,v16.h[0]', 'sqrdmlsh s0,s1,v2.s[4]',
+                'sqrdmlah v0.4s,v1.2s,v2.s[0]', 'sqrdmlsh h0,h1,v2.s[1]',
+                'sqrdmlah.4s v0,v1,v2.s[1]', 'mul.4h v0,v1,v16[0]',
+                'mla v0.8b,v1.8b,v2.b[0]', 'mls v0.4s,v1.4s,v2.s[-1]',
+                'mul v0.8h,v1.8h,v2.h[8]', 'mla v0.4s,v1.4s,v2.s[1]x',
+                'sqrdmlsh.8h v0,v1,v2[8]', 'sqrdmlah v0.2d,v1.2d,v2.2d')
+
+
+def product_cases():
+    # Accumulator -1 plus MIN*MIN should give MAX without saturation.
+    # Both signs of half-way products distinguish rounding before subtraction.
+    for ins, op, bits, count, lane, y in [
+            ('bl scale_add', 'add', 16, 8, None, 2),
+            ('bl scale_sub', 'sub', 32, 4, 3, 2),
+            ('sqrdmlah h0,h1,h2', 'add', 16, 1, None, 2),
+            ('sqrdmlsh s0,s1,s2', 'sub', 32, 1, None, 2),
+            ('sqrdmlah s0,s1,v2.s[0]', 'add', 32, 1, 0, 2),
+            ('sqrdmlsh h0,h1,v2.h[7]', 'sub', 16, 1, 7, 2),
+            ('sqrdmlsh.4h v0,v1,v2[7]', 'sub', 16, 4, 7, 2),
+            ('sqrdmlah.2s v0,v1,v0[3]', 'add', 32, 2, 3, 0),
+            ('sqrdmlsh v0.8h,v1.8h,v2.8h', 'sub', 16, 8, None, 2),
+            ('sqrdmlah v0.4s,v1.4s,v2.s[1+1]', 'add', 32, 4, 2, 2),
+            ('bl add_product', 'mla', 32, 4, 2, 2),
+            ('mul.4h v0,v1,v0[7]', 'mul', 16, 4, 7, 0),
+            ('mls v0.2s,v1.2s,v2.s[3]', 'mls', 32, 2, 3, 2),
+            ('mla.8h v0,v1,v2[6]', 'mla', 16, 8, 6, 2),
+            ('mul v0.4s,v1.4s,v2.s[1]', 'mul', 32, 4, 1, 2)]:
+        top = 1 << (bits-1)
+        values = [[-1, top-1, -top, 0, 1, -1, 0, -3],
+                  [-top, 1, -1, top-1, 1, -1, -top, 3],
+                  [-top, top//2, top//2, -top, -top//2, -top//2, 1, top//2]]
+        regs = [pack('<8h', *r) if bits == 16 else pack('<4i', *r[:4]) for r in values]
+        result, qc = bytearray(), 0
+        for i in range(count):
+            acc = values[0][i]
+            prod = values[1][i] * values[y][i if lane is None else lane]
+            if op in ('add', 'sub'):
+                scaled = acc*top + (prod if op == 'add' else -prod)
+                raw = (scaled + top//2) // top
+                value = min(top-1, max(-top, raw))
+                qc |= int(value != raw)
+            else:
+                value = {'mla': acc+prod, 'mls': acc-prod, 'mul': prod}[op]
+            result.extend((value % (2*top)).to_bytes(bits//8, 'little'))
+        yield ins, regs, result.ljust(16, b'\0'), qc
+
+
 def program(functions, operations, cases):
     listing = verify.run(verify.CLANG, '--target=aarch64-linux-gnu', '-march=' + ARCH,
                          '-std=c99', '-O2', '-ffreestanding', '-S', '-x', 'c', '-', '-o', '-',
@@ -98,5 +156,9 @@ def check(work, name, bad, functions, operations, cases):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='arm64-products-') as tmp:
-        check(Path(tmp), 'matrix', BAD_MATRIX, MATRIX, ('smmla', 'ummla', 'usmmla'), matrix_cases())
+    suites = {'matrix': (BAD_MATRIX, MATRIX, ('smmla', 'ummla', 'usmmla'), matrix_cases),
+              'products': (BAD_PRODUCTS, PRODUCTS, ('sqrdmlah', 'sqrdmlsh', 'mla'), product_cases)}
+    for name in sys.argv[1:] or suites:
+        bad, functions, operations, cases = suites[name]
+        with TemporaryDirectory(prefix='arm64-products-') as tmp:
+            check(Path(tmp), name, bad, functions, operations, cases())
