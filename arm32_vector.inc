@@ -64,7 +64,16 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
     return 0;
   }
   int base = stack ? 13 : a32_reg(a[last]);
-  if (base < 0 || base >= 15) {
+  /* Clang emits VLDR Sn/Dn, .LCPI... for hard-float constants. Resolve
+   * pool data in the source unit, just as for integer literal loads. */
+  int literal =
+      !stack && load && !line->close && !line->write && count == 2 && base < 0;
+  unsigned address = 0;
+  if (literal) {
+    if (!a32_data_address(s, a[1], &address, 0) || (address & 3)) {
+      return 0;
+    }
+  } else if (base < 0 || base >= 15 || (!stack && !line->close)) {
     return 0;
   }
   char *dash = strchr(a[0], '-');
@@ -87,7 +96,11 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
     return 0;
   }
   int bytes = regs * d.size / 8;
-  A32_OUT("addr=r%d;", base);
+  if (literal) {
+    A32_OUT("addr=%uu;", address);
+  } else {
+    A32_OUT("addr=r%d;", base);
+  }
   if (stack) {
     if (!load) {
       A32_OUT("addr-=%d;", bytes);
