@@ -628,7 +628,16 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       a32_in("vadd vsub vmul vdiv vabd vmax vmin vceq vcgt vcge vclt vcle vacgt vacge "
              "vaclt vacle vrecps vrsqrts",
              op);
-  if (count == 2 && (fp_alias || a32_in("vaddw vsubw vqdmulh vqrdmulh", op))) {
+  /* In-place integer operations use the old destination as their first
+   * input. Expand before snapshotting so aliasing is identical to Vd,Vd,Vm. */
+  int integer_alias = d.size >= 64 && (kind == 'i' || kind == 's' || kind == 'u') &&
+                      (a32_in("vadd vsub", op) || (w <= 32 && !strcmp(op, "vmul")));
+  if (count == 2 &&
+      (fp_alias || integer_alias ||
+       a32_in("vaddw vsubw vqdmulh vqrdmulh vshr vrshr vsra vrsra", op))) {
+    if (s->lines[s->index].close || s->lines[s->index].write) {
+      return 0;
+    }
     alias[0] = alias[1] = a[0];
     alias[2] = a[1];
     a = alias;

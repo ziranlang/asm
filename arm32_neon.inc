@@ -375,8 +375,10 @@ static int a32_neon_immediate(a32_state *s, const char *op, char **a, int count,
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
   int left = !strcmp(op, "vsli"), insert = left || !strcmp(op, "vsri");
   unsigned n;
-  if (count != 3 || d.size < 64 || b.size != d.size || *a[2] != '#' ||
-      !a32_number(a[2], &n) || (left ? n >= (unsigned)w : !n || n > (unsigned)w) ||
+  if (count != 3 || d.size < 64 || b.size != d.size || s->lines[s->index].close ||
+      s->lines[s->index].write ||
+      (left ? (*a[2] != '#' || !a32_number(a[2], &n) || n >= (unsigned)w)
+            : !a32_neon_shift_amount(a[2], w, &n)) ||
       (insert ? !isdigit((unsigned char)kind) : kind != 's' && kind != 'u') ||
       !a32_vread(s, b, "A", w) || !a32_vread(s, d, "D", w)) {
     return 0;
