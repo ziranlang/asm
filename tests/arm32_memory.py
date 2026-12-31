@@ -171,6 +171,59 @@ int main(void) {
     check(tmp, mode, text, expected)
 
 
+def stack_calls(tmp, mode):
+    # The last byte of this object is the final byte of the ZX stack. Check
+    # libc pointer returns before dereferencing, including an identical move.
+    check(tmp, mode, assembly(mode, '''
+    sub sp,sp,#32
+    push {r4,r5,r6,lr}
+    add r4,sp,#16
+    add r5,r4,#24
+    mov r0,r5
+    movw r1,#0x1d3
+    mov r2,#8
+    bl memset
+    cmp r0,r5
+    bne failed
+    mov r1,r0
+    mov r0,r4
+    mov r2,#8
+    bl memcpy
+    cmp r0,r4
+    bne failed
+    mov r1,r0
+    mov r2,#8
+    bl memmove
+    cmp r0,r4
+    bne failed
+    ldrb r0,[r0,#7]
+    b done
+failed:
+    mov r0,#0
+done:
+    pop {r4,r5,r6,lr}
+    add sp,sp,#32
+    bx lr
+'''), {b'': 211})
+    # Only a nonempty overlapping write invalidates the local reservation.
+    for offset, count, status in ((3, 1, 1), (4, 4, 0), (2, 0, 0)):
+        check(tmp, mode, assembly(mode, f'''
+    push {{r4,r5,r6,lr}}
+    sub sp,sp,#8
+    mov r4,sp
+    mov r5,#0
+    str r5,[r4]
+    add r0,r4,#{offset}
+    mov r1,#93
+    mov r2,#{count}
+    ldrex r6,[r4]
+    bl memset
+    strex r0,r5,[r4]
+    add sp,sp,#8
+    pop {{r4,r5,r6,pc}}
+'''), {b'': status})
+
+
 def suite(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(CLANG + ['-O1', '-ffreestanding', '-fno-builtin', '-x', 'c', '-c', '-',
@@ -181,6 +234,7 @@ def suite(tmp):
         bad = run([tmp / 'lower'], input=f'main: {statement}; bx lr'.encode(), capture_output=True)
         assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, statement
     for mode in ('arm', 'thumb'):
+        stack_calls(tmp, mode)
         searches(tmp, mode)
         layouts(tmp, mode)
         for offset in (1, 4, 8):
