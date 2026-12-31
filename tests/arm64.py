@@ -33,7 +33,8 @@ getchar:
  add sp,sp,#16
  ret
 """
-INPUT = {'echo': b'Z', 'gettail': b'\xfe', 'binary': b'\xff', 'eof': b'', 'puttail': b'', 'nested': b''}
+INPUT = {'echo': b'Z', 'gettail': b'\xfe', 'binary': b'\xff', 'eof': b'', 'puttail': b'', 'nested': b'',
+         'pic': b'W', 'direct': b'9'}
 CASES = {
     'echo': 'stp x29,x30,[sp,#-16]!; bl getchar; bl putchar; ldp x29,x30,[sp],#16; add w0,w0,#1; ret',
     'gettail': 'b getchar',
@@ -107,11 +108,27 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
     __attribute__((noinline)) int f(int x, int y) { return (x*23 + y)/3; }
     int main(void) { return f(a[0], a[1]) + f(a[2], a[3]); }
     """
-    for name, body in list(CASES.items()) + [('O0', None), ('O2', None)]:
+    console_input = b"""
+    extern int putchar(int);
+    extern int getchar(void);
+    volatile unsigned bias = 2;
+    int main(void) { return putchar(getchar() + bias); }
+    """
+    generated = {
+        'O0': (clang_input, '-O0'), 'O2': (clang_input, '-O2'),
+        'pic': (console_input, '-O2', '-fPIC', '-fno-builtin'),
+        'direct': (console_input, '-O2', '-fno-pic', '-fno-builtin'),
+    }
+    for name, body in {**CASES, **dict.fromkeys(generated)}.items():
         src, image = tmp / (name + '.c'), tmp / (name + '.zx')
         if body is None:
-            source = check('clang-19', '--target=aarch64-linux-gnu', '-' + name, '-S', '-x', 'c',
-                           '-', '-o', '-', input=clang_input).decode()
+            code, *flags = generated[name]
+            source = check('clang-19', '--target=aarch64-linux-gnu', *flags, '-S', '-x', 'c',
+                           '-', '-o', '-', input=code).decode()
+            if name == 'pic':
+                assert ':got:bias' in source and ':got_lo12:bias' in source
+            if name == 'direct':
+                assert ':lo12:bias' in source
         else:
             source = '.text\n.global main\nmain: ' + body.replace('; ', '\n') + '\n'
         wrapper = '.text\n.global _start\n_start: bl main\nmov x8,#93\nsvc #0\n'
