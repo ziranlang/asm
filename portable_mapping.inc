@@ -10,7 +10,7 @@ static int lower_mapping_prelude(Assembler *a) {
   const int files = a->portable->syscalls;
   return lower_emit(a, "#include <stdlib.h>\n#include <errno.h>\n"
                        "typedef unsigned long long MapAddr;\n"
-                       "typedef struct {int fd;unsigned refs;MapAddr size,cursor;"
+                       "typedef struct {int fd;unsigned refs,view;MapAddr size,cursor;"
                        "unsigned char tail[4096];} MapFile;\n"
                        "typedef struct {MapFile *file[1024];MapAddr offset[1024];"
                        "unsigned char tag[1024];unsigned char "

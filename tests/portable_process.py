@@ -64,6 +64,11 @@ main:
     test rax,rax
     js failed
     mov r15,rax
+'''
+    code += call(72, 'r15', 1034, 0, 0) + call(72, 'r15', 1033, 7, 0)
+    code += call(72, 'r15', 1034, 0, 7) + call(72, 'r15', 1033, 2, -1)
+    code += call(77, 'r15', 8192, 0, -1) + call(77, 'r15', 128, 0, -1)
+    code += '''
     xor edi,edi
     mov esi,4096
     mov edx,PROT_RW
@@ -128,6 +133,9 @@ main:
     cmp dword [rel private_word],1
     jne cleanup
     cmp dword [r14],0x12345678
+    jne cleanup
+    mov rax,0xFEDCBA9876543210
+    cmp [r14+13],rax
     jne cleanup
     mov ebx,7
     mov rdi,r13
@@ -224,6 +232,8 @@ child:
     jne child_fail
     mov eax,[rel buf]
     mov [r14],eax
+    mov rax,0xFEDCBA9876543210
+    mov [r14+13],rax
     mov edi,[rel ends+4]
     mov esi,43
     lea rdx,[rel private_word]

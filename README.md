@@ -169,7 +169,12 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   mappings are rejected.
 - `memfd_create` (319) creates guest-owned memory files. `MAP_SHARED` is
   available for these files. Aliases observe writes and changes in file size,
-  even after the original descriptor closes. `tests/portable_memfd.py` covers
+  even after the original descriptor closes. `fcntl` supports `F_GET_SEALS`
+  and `F_ADD_SEALS` with `F_SEAL_SEAL`, `F_SEAL_SHRINK` and `F_SEAL_GROW`.
+  Sealing against both growth and shrinkage before mapping allows bounded,
+  direct shared access across a fork without file I/O in the renderer.
+  Direct views accept 1 byte through 64 MiB, up to 64 files at a time.
+  `tests/portable_memfd.py` covers
   Voyager's shared framebuffer lifecycle and descriptor reuse.
 - Unix stream and IPv4 TCP clients use `socket` (41), `connect` (42), `read`,
   `write`, `poll` (7) and `close`. IPv4 UDP datagrams use `sendto` (44) and

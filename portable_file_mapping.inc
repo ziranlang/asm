@@ -5,8 +5,10 @@
 static int lower_file_mapping_prelude(Assembler *a) {
   static const char code[] = ASM_FILE_MAP_C(
     static MapFile *mapped_file[64];
+    static void shared_release(MapFile *file);
     static int map_file_drop(MapFile *file) {
       if (--file->refs) return 0;
+      if (file->view) shared_release(file);
       int result = file_release(file->fd);
       free(file);
       return result;
@@ -48,7 +50,7 @@ static int lower_file_mapping_prelude(Assembler *a) {
       if (addr >= 8589934592ULL) return addr;
       MapFile *file = mapped_file[slot];
       if (!file) {
-        file = malloc(sizeof(MapFile));
+        file = calloc(1, sizeof(MapFile));
         if (!file) { guest_munmap(addr, n); return 0ULL - ENOMEM; }
         file->refs = 1;
         file->fd = guest_handle[slot];

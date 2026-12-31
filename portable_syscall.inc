@@ -76,6 +76,7 @@ static int lower_syscall_prelude(Assembler *a) {
          lower_emit(a, "if(nr==53)return guest_pair(st,a,b,c,d);"
                        "if(nr==46||nr==47||((nr<=1||nr==3)&&slot>=0&&guest_kind[slot]==GUEST_PAIR))"
                        "return guest_message(st,nr,slot,b,c);\n") &&
+         lower_emit(a, "if(nr==72&&(b==1033||b==1034))return guest_seals(a,b,c);\n") &&
          lower_emit(a, "if((nr==41&&a==2)||nr==44||nr==45||nr==54||nr==72||"
                        "(nr==42&&slot>=0&&guest_kind[slot]==GUEST_TCP))"
                        "return guest_tcp(st,nr,a,b,c,d,e,f);"
