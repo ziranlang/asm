@@ -249,7 +249,43 @@ static int a32_pack_single(a32_state *s, int scalar) {
 #include "arm32_vfp.inc"
 #include "arm32_half.inc"
 
-static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rounded,
+/* AArch32 explicit rounding modes share the VFP and SIMD converters.
+ * R and X follow the control register, while only X reports inexact. */
+static const char *a32_round_expr(char mode) {
+  switch (mode) {
+  case 'a':
+    return "round(vp)";
+  case 'n':
+    return "rint(vp)";
+  case 'p':
+    return "ceil(vp)";
+  case 'm':
+    return "floor(vp)";
+  case 'r':
+  case 'x':
+    return "a64_integral(vp)";
+  default:
+    return "trunc(vp)";
+  }
+}
+
+static int a32_round_integral(a32_state *s, a32_vec d, a32_vec src, const char *type,
+                              char mode) {
+  int w = a32_in("f32 f32.f32", type) ? 32 : a32_in("f64 f64.f64", type) ? 64 : 0;
+  if (!w || d.size < w || d.size != src.size ||
+      (d.size != w && (w != 32 || mode == 'r')) || !a32_vread(s, src, "A", w)) {
+    return 0;
+  }
+  A32_OUT("a64_fpcr=%s;a64_fpsr=0;for(vi=0;vi<%d;vi++){"
+          "va=a64_input(A[vi],%d);vp=real_value(va,%d);vq=%s;"
+          "vb=real_bits(vq,%d);if(vq==0)vb=va&(1ULL<<%d);"
+          "R[vi]=a64_result(va,0,0,vb,%d,%d);}fpscr|=a64_fpsr;",
+          d.size == w ? "(unsigned)fpscr" : "0x3000000U", d.size / w, w, w,
+          a32_round_expr(mode), w, w - 1, w, mode == 'x' ? 7 : 6);
+  return a32_vwrite(s, d, w);
+}
+
+static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, char rounding,
                        unsigned scale, int immediate) {
   char *from = strchr(type, '.');
   if (!from) {
@@ -269,8 +305,8 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
       ((w == 64 || sw == 64) && (d.size != w || src.size != sw))) {
     return 0;
   }
-  if ((rounded && (*type == 'f' || d.size != 32)) || !d.size || !src.size ||
-      d.size / w != src.size / sw || !a32_vread(s, src, "A", sw)) {
+  if ((rounding && (*type == 'f' || (rounding == 'r' && d.size != 32))) || !d.size ||
+      !src.size || d.size / w != src.size / sw || !a32_vread(s, src, "A", sw)) {
     return 0;
   }
   if (*from == 'f' && d.size != w) {
@@ -305,11 +341,7 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
     }
   } else {
     int sign = *type == 's';
-    A32_OUT("rm=%s;vq=trunc(vp);"
-            "if(rm==1)vq=ceil(vp);else if(rm==2)vq=floor(vp);"
-            "else if(rm==0){vt=fabs(vp-vq);"
-            "if(vt>0.5||(vt==0.5&&((long long)vq&1)))vq+=vp<0?-1:1;}",
-            rounded ? "(fpscr>>22)&3" : "3");
+    A32_OUT("vq=%s;", a32_round_expr(rounding));
     A32_OUT("if(vp!=vp){fpscr|=1;R[vi]=0;}"
             "else if(vq<%s){fpscr|=1;R[vi]=%s;}"
             "else if(vq>%s){fpscr|=1;R[vi]=%s;}"
@@ -441,13 +473,16 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vcvtb vcvtt", op) || (!strcmp(op, "vcvt") && strstr(type, "f16"))) {
     return count == 2 && a32_half(s, op, type, d, b);
   }
-  if (a32_in("vcvt vcvtr", op)) {
+  if (a32_in("vrinta vrintn vrintp vrintm vrintz vrintr vrintx", op)) {
+    return count == 2 && a32_round_integral(s, d, b, type, op[5]);
+  }
+  if (a32_in("vcvt vcvtr vcvta vcvtn vcvtp vcvtm", op)) {
     unsigned scale = 0;
     if (count == 3 &&
         (op[4] || a[2][0] != '#' || !a32_number(a[2], &scale) || scale > 32)) {
       return 0;
     }
-    return a32_convert(s, d, b, type, op[4] != 0, scale, count == 3);
+    return a32_convert(s, d, b, type, op[4], scale, count == 3);
   }
   if (!strcmp(op, "vmull") && !strcmp(type, "p8")) {
     if (count != 3 || d.size != 128 || b.size != 64 || !a32_vread(s, b, "A", 8) ||

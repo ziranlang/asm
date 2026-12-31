@@ -51,7 +51,7 @@ def assembly(mode, batch):
     return ('\n'.join(lines + data) + '\n').encode()
 
 
-def check(tmp, cases=cases, invalid=(), gnu_invalid=(), functions=None):
+def check(tmp, cases=cases, invalid=(), gnu_invalid=(), functions=None, armv8=False):
     module = HERE.parent
     lower, start, obj, ref, host, src, image = (tmp / name for name in
         ('lower', 'start.o', 'vfp.o', 'reference', 'host', 'vfp.arm.s', 'vfp.zx'))
@@ -60,10 +60,13 @@ def check(tmp, cases=cases, invalid=(), gnu_invalid=(), functions=None):
         input=b'#include "ziran_asm.c"\n#include "tests/arm32.c"\n')
     run([*CLANG, '-x', 'assembler', '-c', '-', '-o', start], input=START, check=True)
     probes = list(cases())
+    fpu = b'.arch armv8-a\n.fpu neon-fp-armv8' if armv8 else b'.fpu neon-vfpv4'
+    cpu = 'max' if armv8 else 'cortex-a15'
     for mode in ('arm', 'thumb'):
         prefix = functions(mode) if functions else b''
         for op in invalid + gnu_invalid:
             text = f'.syntax unified\n.fpu neon-vfpv4\n.{mode}\nmain: {op}\nbx lr\n'.encode()
+            text = text.replace(b'.fpu neon-vfpv4', fpu)
             bad = run([lower], input=text, capture_output=True)
             assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, op
             if op in invalid:
@@ -71,11 +74,11 @@ def check(tmp, cases=cases, invalid=(), gnu_invalid=(), functions=None):
                 assert clang.returncode, op
         for i in range(0, len(probes), 24):
             batch = probes[i:i+24]
-            text = prefix + assembly(mode, batch)
+            text = prefix + assembly(mode, batch).replace(b'.fpu neon-vfpv4', fpu)
             src.write_bytes(text)
             run([*CLANG, '-c', src, '-o', obj], check=True)
             run(['ld.lld-19', start, obj, '-o', ref], check=True)
-            expected = run(['qemu-arm', '-cpu', 'cortex-a15', ref], stdout=-1, check=True).stdout
+            expected = run(['qemu-arm', '-cpu', cpu, ref], stdout=-1, check=True).stdout
             code = run([lower], input=text, stdout=-1, check=True).stdout
             run(['cc', '-std=c99', '-x', 'c', '-', '-lm', '-o', host], input=code, check=True)
             run([BUILD / 'ziran-compile', 'build', src, '-o', image], check=True, stdout=-1)
