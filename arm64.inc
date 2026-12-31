@@ -12,7 +12,10 @@
 /* Keep code pointers disjoint from guest memory, including the initial SP. */
 enum { a64_text_base = 65540 };
 
-enum { a64_copy, a64_move, a64_fill, a64_compare, a64_bcmp, a64_search, a64_nmemory };
+enum {
+  a64_copy, a64_move, a64_fill, a64_compare, a64_bcmp, a64_search,
+  a64_putchar, a64_getchar, a64_nimports
+};
 
 enum { a64_private, a64_local, a64_weak, a64_common, a64_global };
 
@@ -39,7 +42,7 @@ typedef struct {
   unsigned nbindings, binding_cap;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end;
-  a64_label memory[a64_nmemory];
+  a64_label imports[a64_nimports];
   a64_label *descriptor;
   unsigned desc_stage;
   char token[64];
@@ -434,13 +437,13 @@ static int a64_tls_layout(a64_unit *u) {
 
 /* Reserve distinct dispatch addresses just beyond the translated text. Only
  * unresolved strong imports reach here, including pointers loaded via GOT. */
-static a64_label *a64_memory_symbol(a64_unit *u, const char *name) {
-  static const char *const names[a64_nmemory] = {
-      "memcpy", "memmove", "memset", "memcmp", "bcmp", "memchr"};
-  for (unsigned i = 0; i < a64_nmemory; i++) {
+static a64_label *a64_import_symbol(a64_unit *u, const char *name) {
+  static const char *const names[a64_nimports] = {
+      "memcpy", "memmove", "memset", "memcmp", "bcmp", "memchr", "putchar", "getchar"};
+  for (unsigned i = 0; i < a64_nimports; i++) {
     if (!strcmp(name, names[i])) {
-      u->memory[i].pc = u->text_end + 4 * (i + 1);
-      return &u->memory[i];
+      u->imports[i].pc = u->text_end + 4 * (i + 1);
+      return &u->imports[i];
     }
   }
   return NULL;
@@ -460,7 +463,7 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
   a64_label *l = a64_lookup(u, name);
   a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
   if (!l && !weak && !tls && !suffix) {
-    l = a64_memory_symbol(u, name);
+    l = a64_import_symbol(u, name);
   }
   if ((!l && (!weak || tls)) || (l && (l->data == 2 || tls != (l->data >= a64_tdata)))) {
     return 0;
@@ -994,10 +997,16 @@ static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
 
 /* AAPCS64 uses X2 for size_t. Validate full-width ranges before indexing
  * memory, preserving the destination in X0 for all three writing calls. */
-static void a64_memory_calls(a64_unit *u) {
-  for (unsigned j = 0; j < a64_nmemory; j++) {
-    unsigned pc = u->memory[j].pc;
+static void a64_import_calls(a64_unit *u) {
+  for (unsigned j = 0; j < a64_nimports; j++) {
+    unsigned pc = u->imports[j].pc;
     if (!pc) {
+      continue;
+    }
+    /* BL/BLR set the continuation before dispatch. Tail calls preserve LR. */
+    if (j == a64_putchar || j == a64_getchar) {
+      a64_emit(u, "if(a==%u){L%u:r0=(unsigned)%s;a=r30;goto dispatch;}", pc, pc,
+               j == a64_putchar ? "putchar((int)(unsigned)r0)" : "getchar()");
       continue;
     }
     a64_emit(u, "if(a==%u){L%u:if(r2){if(r2>65536||r0<4096||r0>65536-r2)abort();",
@@ -1168,18 +1177,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 1;
     }
     if (!l && n == 1 && a64_is(op, "bl b")) {
-      l = a64_memory_symbol(u, v[0]);
-    }
-    /* An unresolved console symbol uses the AAPCS64 int argument/result in
-     * W0. BL installs a continuation, whereas B keeps the incoming LR. */
-    if (!l && n == 1 && a64_is(op, "bl b") && a64_is(v[0], "putchar getchar")) {
-      if (!strcmp(op, "bl")) {
-        u->targets[(u->pc - a64_text_base) / 4 + 1] = 1;
-        a64_emit(u, "r30=%u;", u->pc + 4);
-      }
-      a64_emit(u, "r0=(unsigned)%s;a=r30;goto dispatch;",
-               *v[0] == 'p' ? "putchar((int)(unsigned)r0)" : "getchar()");
-      return 1;
+      l = a64_import_symbol(u, v[0]);
     }
     if (!l || l->data) {
       return 0;
@@ -1965,15 +1963,15 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       a64_emit(u, "if(a==%u)goto L%u;", i, i);
     }
   }
-  a64_memory_calls(u);
+  a64_import_calls(u);
   a64_emit(u, "abort();init:;");
   for (unsigned i = 4096; i < u->data_end; i++) {
     if (u->initializers[i]) {
       a64_emit(u, "m[%u]=%u;", i, (unsigned)u->initializers[i]);
     }
   }
-  for (unsigned i = 0; i < u->count + a64_nmemory; i++) {
-    a64_label *l = i < u->count ? u->labels + i : u->memory + (i - u->count);
+  for (unsigned i = 0; i < u->count + a64_nimports; i++) {
+    a64_label *l = i < u->count ? u->labels + i : u->imports + (i - u->count);
     if (l->got) {
       a64_emit(u, "for(i=0;i<8;i++)m[%u+i]=(unsigned char)(%uULL>>(8*i));", l->got,
                l->pc - (l->data >= a64_tdata ? u->tp : 0));

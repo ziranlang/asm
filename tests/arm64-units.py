@@ -21,7 +21,7 @@ def compile_unit(source, *flags):
                    '-o', '-', data=source)
 
 
-def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19', reference=()):
+def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19', reference=(), stdin=b''):
     objects = []
     for i, unit in enumerate([*units, *reference]):
         obj = tmp / f'unit{i}.o'
@@ -31,21 +31,21 @@ def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19', ref
     linux = '.global putchar\n' + fx['fixture']['LINUX'].replace('_start:\n', '_start:\n' + startup.decode())
     checked(*CLANG, '-nostdlib', '-static', linker, *objects, '-x', 'assembler', '-',
             '-o', native, data=linux.encode())
-    expected = checked('qemu-aarch64', native)
+    expected = checked('qemu-aarch64', native, data=stdin)
     if len(expected) != 18 * len(probes):
         raise RuntimeError(f'bad QEMU output length {len(expected)}')
     source = b'\n'.join(units)
     c = checked(lower, data=source)
     host = tmp / 'host'
     checked('cc', '-std=c99', '-O2', '-x', 'c', '-', '-lm', '-o', host, data=c)
-    outputs = [('C99', checked(host))]
+    outputs = [('C99', checked(host, data=stdin))]
     for suffix, data in [('c', c), ('aarch64.s', source)]:
         src, image = tmp / ('units.' + suffix), tmp / (suffix + '.zx')
         src.write_bytes(data)
         checked(COMPILER, 'build', src, '--target', 'zx', '-o', image)
         src.unlink()
         checked(READER, image)
-        outputs.append((suffix + '/saved ZX', checked(RUNNER, image)))
+        outputs.append((suffix + '/saved ZX', checked(RUNNER, image, data=stdin)))
     for name, output in outputs:
         if len(output) != len(expected):
             raise RuntimeError(f'{name}: {len(output)} bytes, expected {len(expected)}')
