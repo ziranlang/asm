@@ -340,21 +340,21 @@ static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rou
   return a32_vwrite(s, d, w);
 }
 
+#include "arm32_neon.inc"
+
 /* Long operations widen each input before arithmetic. Word arithmetic keeps
  * even a full unsigned 32 by 32 product and wrapping accumulates defined. */
 static int a32_long_op(a32_state *s, const char *op, char **a, int count, char kind,
                        int w) {
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
   int move = !strcmp(op, "vmovl"), accumulate = a32_in("vmlal vmlsl", op);
-  if ((kind != 's' && kind != 'u') || w > 32 || count != 3 - move || d.size != 128 ||
-      b.size != 64 || !a32_vread(s, b, "A", w)) {
+  if ((kind != 's' && kind != 'u') || w > 32 ||
+      (count != 3 - move && !(count == 4 && a32_in("vmull vmlal vmlsl", op))) ||
+      d.size != 128 || b.size != 64 || !a32_vread(s, b, "A", w)) {
     return 0;
   }
-  if (!move) {
-    a32_vec c = a32_vreg(a[2]);
-    if (c.size != 64 || !a32_vread(s, c, "B", w)) {
-      return 0;
-    }
+  if (!move && !a32_multiplier(s, a, count, w, 64)) {
+    return 0;
   }
   if (accumulate && !a32_vread(s, d, "D", 2 * w)) {
     return 0;
@@ -442,8 +442,6 @@ static int a32_fused(a32_state *s, const char *op, char **a, int w) {
   return a32_vwrite(s, d, w);
 }
 
-#include "arm32_neon.inc"
-
 static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (!count) {
     return 0;
@@ -457,7 +455,10 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vtbl vtbx", op)) {
     return !strcmp(type, "8") && a32_table(s, op, a, count);
   }
-  if (count < 2 || count > 3) {
+  int indexed = count == 4 && a32_in("vmul vmla vmls", op);
+  int doubling = a32_in("vqdmull vqdmlal vqdmlsl vqdmulh vqrdmulh", op);
+  if (count < 2 || count > 4 ||
+      (count == 4 && !indexed && !doubling && !a32_in("vmull vmlal vmlsl", op))) {
     return 0;
   }
   if (!strcmp(op, "vmsr") && count == 2 && !strcmp(a[0], "fpscr")) {
@@ -489,6 +490,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (doubling) {
+    return kind == 's' && a32_doubling(s, op, a, count, w);
+  }
   if (a32_in("vfma vfms vfnma vfnms", op)) {
     return count == 3 && fp && a32_fused(s, op, a, w);
   }
@@ -543,7 +547,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int unary = a32_in("vneg vabs vsqrt", op), shift = a32_in("vshl vshr", op);
-  if (count != 3 - unary || d.size != b.size || !a32_vread(s, b, "A", w) ||
+  if (count != 3 - unary + indexed || d.size != b.size || !a32_vread(s, b, "A", w) ||
       !a32_vread(s, d, "D", w)) {
     return 0;
   }
@@ -553,6 +557,11 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       return 0;
     }
     A32_OUT("vb=%u;", amount);
+  } else if (indexed) {
+    if (d.size < 64 || (!a32_in("i16 i32 s16 s32 u16 u32 f32", type)) ||
+        !a32_multiplier(s, a, count, w, d.size)) {
+      return 0;
+    }
   } else if (compare && !absolute && a32_in("#0 #0.0", a[2])) {
     A32_OUT("for(vi=0;vi<%d;vi++)B[vi]=0;", d.size / w);
   } else if (!unary) {
@@ -695,7 +704,7 @@ static int a32_vector(a32_state *s, char *op, char **a, int count) {
     type = op + strlen(op);
   }
   size_t len = strlen(op);
-  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt vmlal", op)
+  int cc = len > 4 && !a32_in("vacge vacgt vacle vaclt vmlal vqdmlal", op)
                ? a32_condition(op + len - 2)
                : -1;
   if (s->left && s->it[--s->left] != (cc < 0 ? 14 : cc)) {

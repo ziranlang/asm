@@ -94,3 +94,47 @@ static int a32_narrow(a32_state *s, const char *op, char **a, int count, char ki
   A32_OUT("R[vi]=%s;}", value);
   return a32_vwrite(s, d, w / 2);
 }
+
+/* The indexed encoding spends one or two register bits on the lane number.
+ * Snapshot the scalar before broadcasting, including when it aliases Vd. */
+static int a32_multiplier(a32_state *s, char **a, int count, int w, int size) {
+  a32_vec src = a32_vreg(a[2]);
+  a32_line *line = s->lines + s->index;
+  if (count == 3) {
+    return !line->close && src.size == size && a32_vread(s, src, "B", w);
+  }
+  unsigned lane;
+  if (count != 4 || line->close != 4 || line->write || src.size != 64 ||
+      (w != 16 && w != 32) || src.base >= w / 2 || !isdigit((unsigned char)*a[3]) ||
+      !a32_number(a[3], &lane) || lane >= 64u / w || !a32_vread(s, src, "B", w)) {
+    return 0;
+  }
+  return a32_emit(s, "vb=B[%u];for(vi=0;vi<%d;vi++)B[vi]=vb;", lane, size / w);
+}
+
+/* Doubling can overflow only for MIN * MIN. Saturate the product before
+ * adding or subtracting it. Word arithmetic keeps 64-bit overflow defined. */
+static int a32_doubling(a32_state *s, const char *op, char **a, int count, int w) {
+  int high = a32_in("vqdmulh vqrdmulh", op);
+  int acc = a32_in("vqdmlal vqdmlsl", op), sub = !strcmp(op, "vqdmlsl");
+  a32_vec d = a32_vreg(a[0]), left = a32_vreg(a[1]);
+  if (count < 3 || (w != 16 && w != 32) || d.size < 64 ||
+      (high ? left.size != d.size : d.size != 128 || left.size != 64) ||
+      !a32_vread(s, left, "A", w) || !a32_multiplier(s, a, count, w, left.size) ||
+      (acc && !a32_vread(s, d, "D", 2 * w))) {
+    return 0;
+  }
+  A32_OUT("k=1ULL<<%d;for(vi=0;vi<%d;vi++){", 2 * w - 1, left.size / w);
+  A32_OUT("va=(A[vi]^(1ULL<<%d))-(1ULL<<%d);vb=(B[vi]^(1ULL<<%d))-(1ULL<<%d);", w - 1,
+          w - 1, w - 1, w - 1);
+  A32_OUT("t=va*vb*2;if(t==k){t=k-1;fpscr|=134217728;}");
+  if (!strcmp(op, "vqrdmulh")) {
+    A32_OUT("else t+=1ULL<<%d;", w - 1);
+  }
+  if (acc) {
+    A32_OUT("x=D[vi];y=x%st;if((%s(x^t)&(x^y)&k)){y=(x&k)?k:k-1;fpscr|=134217728;}t=y;",
+            sub ? "-" : "+", sub ? "" : "~");
+  }
+  A32_OUT("R[vi]=t>>%d;}", high ? w : 0);
+  return a32_vwrite(s, d, high ? w : 2 * w);
+}
