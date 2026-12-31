@@ -1333,6 +1333,22 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
   }
 }
 
+/* R_ARM_ABS32 retains the addend when an undefined weak symbol resolves
+ * to zero. Only apply this to word initializers, never to a direct load,
+ * branch or alias. A supplied definition uses normal symbol resolution. */
+static int a32_weak_word(a32_state *s, const char *expr, unsigned *value) {
+  char symbol[256];
+  size_t n = strcspn(expr, "+-");
+  if (!n || n >= sizeof symbol || !expr[n] || !isdigit((unsigned char)expr[n + 1]) ||
+      !a32_number(expr + n, value)) {
+    return 0;
+  }
+  memcpy(symbol, expr, n);
+  symbol[n] = 0;
+  return a32_binding_kind(s, symbol, s->lines[s->index].file) == A32_WEAK &&
+         a32_lookup(s, symbol) < 0 && !a32_external(s, symbol);
+}
+
 /* PIC switch tables use a data base. GNU computed gotos also subtract
  * two block labels and can load the displacement with LDRSB or LDRSH.
  * Reject narrow differences that would truncate a guest dispatch key. */
@@ -1561,7 +1577,19 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     } else if (a32_in(".data .bss .rodata .text", op)) {
       data = strcmp(op, ".text") != 0;
     }
-    if (a32_in(".ascii .asciz .string", op)) {
+    /* Protected exports bind within this static image just like other
+     * definitions. Visibility alone does not make a symbol global. */
+    if (!strcmp(op, ".protected")) {
+      if (!l->count) {
+        return 0;
+      }
+      for (int j = 0; j < l->count; j++) {
+        if (a32_lookup(s, l->arg[j]) < 0 &&
+            a32_binding_kind(s, l->arg[j], l->file) != A32_WEAK) {
+          return 0;
+        }
+      }
+    } else if (a32_in(".ascii .asciz .string", op)) {
       if (!a32_string(s, l->arg[0], &pos, strcmp(op, ".ascii") != 0)) {
         return 0;
       }
@@ -1742,7 +1770,8 @@ static int a32_generate(a32_state *s) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
           !a32_relative_entry(s, l->arg[j], width, &value) &&
-          (width != 4 || (!a32_tls_offset(s, l->arg[j], &value) &&
+          (width != 4 || (!a32_weak_word(s, l->arg[j], &value) &&
+                          !a32_tls_offset(s, l->arg[j], &value) &&
                           !a32_got_offset(s, l->arg[j], &next, &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {
         return 0;
