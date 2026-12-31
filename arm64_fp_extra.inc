@@ -68,20 +68,33 @@ static a64_vec a64_half_source(const char *s) {
 
 static int a64_fml_long(a64_unit *u, const char *op, char **v, a64_vec d) {
   a64_vec x = a64_half_source(v[1]), y = a64_half_source(v[2]);
-  if (d.bits != 32 || d.count < 2 || x.bits != 16 || x.count != d.count ||
+  int bf = op[0] == 'b';
+  if (d.bits != 32 || d.count < 2 || (bf && d.count != 4) || x.bits != 16 ||
+      x.count != (bf ? 8 : d.count) ||
       (y.lane >= 0 ? y.bits != 16 || y.base >= 32 : !a64_same(x, y))) {
     return 0;
   }
-  int offset = op[5] == '2' ? d.count : 0;
+  int offset = bf ? op[6] == 't' : op[5] == '2' ? d.count : 0;
   a64_read_vec(u, x, "A");
   a64_read_vec(u, y, "B");
   a64_read_vec(u, d, "D");
-  a64_emit(u, "for(i=0;i<%d;i++){a=a64_long_operand(A[i+%d])%s;", d.count, offset,
-           op[3] == 's' ? "^0x80000000U" : "");
-  if (y.lane >= 0) {
-    a64_emit(u, "b=a64_long_operand(B[%d]);", y.lane);
+  /* BFMLAL selects alternating halfwords. The BF16 encoding is the high
+   * half of binary32, so FPCR.FZ applies to these operands, not FZ16. */
+  if (bf) {
+    a64_emit(u, "for(i=0;i<4;i++){a=a64_input(A[2*i+%d]<<16,32);", offset);
+    if (y.lane >= 0) {
+      a64_emit(u, "b=a64_input(B[%d]<<16,32);", y.lane);
+    } else {
+      a64_emit(u, "b=a64_input(B[2*i+%d]<<16,32);", offset);
+    }
   } else {
-    a64_emit(u, "b=a64_long_operand(B[i+%d]);", offset);
+    a64_emit(u, "for(i=0;i<%d;i++){a=a64_long_operand(A[i+%d])%s;", d.count, offset,
+             op[3] == 's' ? "^0x80000000U" : "");
+    if (y.lane >= 0) {
+      a64_emit(u, "b=a64_long_operand(B[%d]);", y.lane);
+    } else {
+      a64_emit(u, "b=a64_long_operand(B[i+%d]);", offset);
+    }
   }
   a64_emit(u, "D[i]=a64_input(D[i],32);R[i]=a64_result(a,b,D[i],real_bits("
               "fma(real_value(a,32),real_value(b,32),real_value(D[i],32)),32),32,5);}");
@@ -112,7 +125,7 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
   if (d.base >= 0 && n == 2 && !strcmp(op, "ldr") && *v[1] != '[') {
     return a64_fp_literal(u, d, v[1]);
   }
-  if (d.base >= 0 && n == 3 && a64_is(op, "fmlal fmlal2 fmlsl fmlsl2")) {
+  if (d.base >= 0 && n == 3 && a64_is(op, "fmlal fmlal2 fmlsl fmlsl2 bfmlalb bfmlalt")) {
     return a64_fml_long(u, op, v, d);
   }
   size_t len = strcspn(op, ".");
