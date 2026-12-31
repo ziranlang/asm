@@ -233,6 +233,26 @@ static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
   return 1;
 }
 
+/* ELF MOVW_UABS_Gn relocations select a halfword of S+A. The _nc variants
+ * truncate without checking the high bits. Never shift a 32-bit address. */
+static int a64_movw_reloc(a64_unit *u, char *s, int width, uint64_t *shift) {
+  if (strncmp(s, ":abs_g", 6) || s[6] < '0' || s[6] > '3') {
+    return 0;
+  }
+  unsigned bits = 16u * (s[6] - '0');
+  s += 7;
+  int truncate = !strncmp(s, "_nc:", 4);
+  unsigned address;
+  if (bits >= (unsigned)width || (truncate ? bits == 48 : *s != ':') ||
+      !a64_reloc(u, s + (truncate ? 4 : 1), 0, &address) ||
+      (!truncate && bits == 0 && address > 65535)) {
+    return 0;
+  }
+  *shift = bits;
+  a64_emit(u, "b=%lluULL;", (unsigned long long)address & (65535ULL << bits));
+  return 1;
+}
+
 /* Field positions and counts often use expressions such as #(64-WIDTH).
  * Resolve absolute constants only. Relocatable symbols stay in a64_reloc. */
 static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
@@ -902,7 +922,13 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
              : strstr(op, "neg") ? "-b"
                                  : "b");
   } else if (a64_is(op, "mov movk movn movz mvn neg negs ngc ngcs")) {
-    if ((n != 2 && n != 3) || !a64_value(u, v[1], "b")) {
+    char *operand = v[1] + (*v[1] == '#');
+    if (*operand == ':') {
+      if (n != 2 || d == 31 || !a64_is(op, "movz movk") ||
+          !a64_movw_reloc(u, operand, w, &k)) {
+        return 0;
+      }
+    } else if ((n != 2 && n != 3) || !a64_value(u, v[1], "b")) {
       return 0;
     }
     if (n == 3 && (!strncmp(op, "mov", 3)) &&

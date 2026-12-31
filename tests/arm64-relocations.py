@@ -44,6 +44,22 @@ def workload(model):
         load = f'adrp x5,links; add x5,x5,:lo12:links; ldr x6,[x5,#{8*i}]; '
         action = 'ldr x0,[x6]' if i else 'mov x0,#37; blr x6'
         probes.append(load + action + '; fmov d0,x0')
+    if model == 'large':
+        for group in ('g0_nc', 'g1_nc', 'g2_nc', 'g3'):
+            if f'#:abs_{group}:' not in asm:
+                raise RuntimeError(f'missing Clang large-model group {group}')
+        for reg in ('w', 'x'):
+            for delta in ('+8', '+16', '+24'):
+                # Start with ones so the checked high halfword must clear bits.
+                parts = [f'mov {reg}5,#-1', f'movk {reg}5,:abs_g0_nc:values{delta}']
+                if reg == 'x':
+                    parts += [f'movk x5,:abs_g1_nc:values{delta}',
+                              f'movk x5,:abs_g2_nc:values{delta}', f'movk x5,:abs_g3:values{delta}']
+                else:
+                    parts += [f'movk w5,:abs_g1:values{delta}']
+                probes.append('; '.join(parts + ['ldr x0,[x5]', 'fmov d0,x0']))
+        probes.append('movz x6,:abs_g0_nc:indirect; movk x6,:abs_g1:indirect; '
+                      'mov x0,#42; blr x6; fmov d0,x0')
     return fx['observations'](probes, DATA, asm)
 
 
@@ -61,4 +77,7 @@ if __name__ == '__main__':
         for body in ('.set alt,missing', '.set a,b\n.set b,a', '.set a,a',
                      '.data\n.quad unknown', '.data\n.word main+bad', '.data\n.xword main-65535'):
             reject(lower, body)
-        fx['verify'](tmp, True, lower, *workload('small'))
+        fx['reject_forms'](lower, ['movk w0,:abs_g2_nc:main', 'movk x1,:abs_g3_nc:main',
+                                   'movz x1,:abs_g1:main,lsl #16', 'movz sp,:abs_g0:main'], '')
+        for model in ('small', 'large'):
+            fx['verify'](tmp, True, lower, *workload(model))
