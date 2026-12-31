@@ -3,7 +3,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-from arm32_units import CLANG, HERE, START, compile_unit, verify
+from arm32_units import BUILD, CLANG, HERE, START, compile_unit, verify
 
 # Linux freestanding startup. Locate PT_TLS using AT_PHDR and AT_PHNUM, copy
 # its template after the ARM TCB and install TPIDRURO with ARM_set_tls.
@@ -84,7 +84,11 @@ extern int readback(void),update(int),getchar(void);
 int main(void){int x=getchar();int a=readback();int b=update(x);int c=update(7);
     return a+3*b+5*c+readback();}
 '''
-BAD = ('mrc p15,#0,r1,c13,c0,#2', 'mrc p15,0,pc,c13,c0,3', 'mrc p14,0,r0,c13,c0,3',
+BAD = ('anchor: add r0,pc,r1; here: .long main(GOTTPOFF)-((anchor+8)-here)',
+       'anchor: ldr r1,[pc,r1]; here: .long t(GOTTPOFF)-((anchor+4)-here); .tbss; t: .zero 4',
+       'anchor: ldr r1,[pc,r1]; here: .long t(GOT_PREL)-((anchor+8)-here); .tbss; t: .zero 4',
+       'anchor: ldr r1,[pc,r1]; here: .long t(GOTTPOFF)-((anchor+8)-anchor); .tbss; t: .zero 4',
+       'mrc p15,#0,r1,c13,c0,#2', 'mrc p15,0,pc,c13,c0,3', 'mrc p14,0,r0,c13,c0,3',
        'mrc p15,0,r0,c13,c1,3', 'mrc p15,1,r0,c13,c0,3', '.thumb; mrc p15,0,sp,c13,c0,3',
        '.long absent(TPOFF)', '.data; a: .word 1; .long a(TPOFF)', '.long main(TPOFF)',
        '.tbss; .word 1', '.tbss; .ascii "x"', '.tbss; .space 4,1', '.tdata; .balign 3',
@@ -96,8 +100,30 @@ def units(mode, model, tp):
     update = compile_unit(mode, UPDATE, '-ftls-model=' + model, '-mtp=' + tp)
     definitions = compile_unit(other, DEFS, '-ftls-model=local-exec', '-mtp=' + tp)
     assert (b'__aeabi_read_tp' if tp == 'soft' else b'\tmrc\t') in definitions
-    assert b'(TPOFF)' in update
+    assert (b'(TPOFF)' if model == 'local-exec' else b'(GOTTPOFF)') in update
     return [compile_unit(mode, MAIN), update, definitions]
+
+
+def reentry(tmp, mode):
+    source = compile_unit(mode, '''
+_Thread_local volatile int initialized=17, zero;
+int main(void){initialized+=9;zero++;return initialized+zero;}
+''', '-ftls-model=initial-exec')
+    code = run([tmp / 'lower'], input=source, check=True, stdout=-1).stdout
+    # Run twice inside a single process and a single ZX invocation. A static
+    # guest buffer would retain .tbss writes when the template omits zeros.
+    code = code.replace(b'int main(void)', b'int guest(void)') + b'''
+int main(void){int first=guest();int second=guest();return first!=27 || second!=27;}
+'''
+    host = tmp / 'twice'
+    run(['cc', '-std=c99', '-x', 'c', '-', '-o', host], input=code, check=True)
+    run([host], check=True)
+    src, image = tmp / 'twice.c', tmp / 'twice.zx'
+    src.write_bytes(code)
+    run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image], check=True)
+    src.unlink()
+    run([BUILD.parent / 'spec/zx-spec/build/zx01-check', image], check=True, stdout=-1)
+    run([BUILD / 'ziran-run', image], check=True, timeout=5)
 
 
 def suite(tmp):
@@ -109,9 +135,11 @@ def suite(tmp):
         assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
     count = 0
     for mode in ('arm', 'thumb'):
-        for tp in ('soft', 'cp15'):
-            group = units(mode, 'local-exec', tp)
-            count += verify(tmp, group, (0, 1, 9, 127, 255))
+        reentry(tmp, mode)
+        for model in ('local-exec', 'initial-exec'):
+            for tp in ('soft', 'cp15'):
+                group = units(mode, model, tp)
+                count += verify(tmp, group, (0, 1, 9, 127, 255))
     print(f'{count} ARM/Thumb TLS cases matched QEMU, C99 and both saved ZX paths; {len(BAD)} rejections')
 
 

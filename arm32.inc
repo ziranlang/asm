@@ -1290,7 +1290,7 @@ static int a32_relative_word(a32_state *s, const char *expr, unsigned *value) {
   }
   int i = a32_lookup(s, target), j = a32_lookup(s, table);
   if (i < 0 || j < 0 || s->lines[i].address != 65536u + 4u * i + s->lines[i].thumb ||
-      s->lines[j].address >= 32768) {
+      s->lines[j].tls || s->lines[j].address >= 32768) {
     return 0;
   }
   *value = s->lines[i].address - s->lines[j].address;
@@ -1301,17 +1301,26 @@ static int a32_relative_word(a32_state *s, const char *expr, unsigned *value) {
  * where the assembler also subtracts the pool location. Pair the offset
  * with the synthetic PC of the anchored instruction, independent of width. */
 static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
-  char symbol[256], anchor[256], place[256], bias;
+  char symbol[256], anchor[256], place[256], bias, kind[16];
   int end = 0;
-  int got = sscanf(expr, "%255[^ (](GOT_PREL)-((%255[^+]+%c)-%255[^)])%n", symbol,
-                   anchor, &bias, place, &end) == 4;
+  int got = sscanf(expr, "%255[^ (](%15[^)])-((%255[^+]+%c)-%255[^)])%n", symbol, kind,
+                   anchor, &bias, place, &end) == 5;
   if (!got) {
     if (sscanf(expr, "%255[^-]-(%255[^+]+%c)%n", symbol, anchor, &bias, &end) != 3) {
       return 0;
     }
   }
   int i = a32_lookup(s, anchor);
-  if (!end || expr[end] || i < 0 || !a32_constant(s, symbol, value)) {
+  if (!end || expr[end] || i < 0 || s->lines[i].tls) {
+    return 0;
+  }
+  if (got && !strcmp(kind, "GOTTPOFF")) {
+    int target = a32_lookup(s, symbol);
+    if (target < 0 || !s->lines[target].tls) {
+      return 0;
+    }
+    *value = s->lines[target].address - s->tp;
+  } else if ((got && strcmp(kind, "GOT_PREL")) || !a32_constant(s, symbol, value)) {
     return 0;
   }
   while (i < s->count && !s->lines[i].op) {
