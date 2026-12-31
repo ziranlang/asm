@@ -53,6 +53,12 @@ directly. Both return owned compiler input on success, like the x86-64
 lowerer. Run `tests/arm_sdk.py` for file routing and `tests/arm32.py` and
 `tests/arm64.py` for instruction comparisons with GNU/Linux under QEMU.
 
+`python3 -B tests/arm32_dsp.py` checks ARM and Thumb extension with addition,
+rotated byte pairs, signed halfword multiplication, and scalar and halfword
+saturation. The test checks all 32 result bits and NZCVQ against QEMU, host
+C99 and saved ZX. `MSR APSR_nzcvq` writes these five flags. `MRS APSR` reads
+them, including Q set by overflow or saturation. Other APSR fields are omitted.
+
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
 `global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
 non-local label gives following dot labels their own scope. GNU Intel input

@@ -4,7 +4,7 @@
 - Run bounded Linux x86-64 console reads, writes and exits through ZX standard streams.
 - Read live x86 CPU features and XCR0 on Linux x86-64 and lower PAUSE to the ZX spin hint.
 - Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.
-- Build ARMv7, Thumb and AArch64 sources with scalar and NEON instructions into portable ZX programs.
+- Build ARMv7, Thumb and AArch64 scalar and NEON programs for ZX, including ARMv7 DSP products, saturation and NZCVQ flags.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
 - Link NASM files and run checked x86 memory, string operations and signed or unsigned division in ZX.
 - Run scalar floating-point comparisons and signed integer conversions in portable ZX.
