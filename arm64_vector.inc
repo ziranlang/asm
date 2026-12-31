@@ -629,7 +629,7 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
         !(extend || sh || mul || sub || a64_is(name, "saddl uaddl"))) {
       return 0;
     }
-    if (sh && (!a64_num(v[2], &shift) || shift >= (unsigned)x.bits)) {
+    if (sh && (!a64_immediate(u, v[2], &shift) || shift >= (unsigned)x.bits)) {
       return 0;
     }
     a64_read_vec(u, x, "A");
@@ -669,7 +669,7 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     }
     if (!plain &&
         (!a64_is(name, "shrn rshrn sqshrn uqshrn sqshrun sqrshrn uqrshrn sqrshrun") ||
-         !a64_num(v[2], &shift) || !shift || shift > (unsigned)d.bits)) {
+         !a64_immediate(u, v[2], &shift) || !shift || shift > (unsigned)d.bits)) {
       return 0;
     }
     a64_read_vec(u, x, "A");
@@ -715,7 +715,7 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
   int left = a64_is(op, "shl sli sqshl uqshl sqshlu");
   int variable = a64_is(op, "sshl ushl srshl urshl sqshl uqshl sqrshl uqrshl");
   uint64_t shift = 0;
-  int imm = a64_num(operand, &shift);
+  int imm = a64_immediate(u, operand, &shift);
   if (d.count == 1 && d.bits != 64 && !sat) {
     return 0;
   }
@@ -788,6 +788,8 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
   return a64_write_vec(u, d);
 }
 
+#include "arm64_shift_forms.inc"
+
 /* MINV/MAXV reduce one vector to a scalar. MINP/MAXP concatenate the
  * adjacent-pair results from both inputs, even when the destination aliases. */
 static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
@@ -838,6 +840,15 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]);
+  if (strchr(op, '.')) {
+    int form = a64_shift_form(u, op, v, n);
+    if (form >= 0) {
+      return form;
+    }
+  }
+  if (n == 2 && a64_is(op, "suqadd usqadd")) {
+    return a64_mixed_add(u, op, d, x);
+  }
   if (*v[0] == '{') {
     a64_structure structure;
     if (!a64_structure_parse(op, &structure)) {
