@@ -591,6 +591,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return 0;
   }
   int w = *type ? atoi(type + !!isalpha((unsigned char)*type)) : 32;
+  if (count == 2 && !b.size && a32_in("vand vbic vorr", op)) {
+    return a32_neon_mask(s, op, type, d, a[1], w);
+  }
   char *alias[3];
   int fp_alias =
       fp && (!a32_in("vclt vcle", op) || *a[1] == '#') &&

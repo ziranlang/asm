@@ -1,3 +1,32 @@
+/* VORR/VBIC encode one byte shifted by a multiple of eight within each
+ * halfword or word. VAND is the assembler alias for the inverted clear mask. */
+static int a32_neon_mask(a32_state *s, const char *op, const char *type, a32_vec d,
+                         const char *arg, int w) {
+  unsigned mask;
+  if (d.size < 64 || !a32_in("i16 u16 s16 i32 u32 s32", type) || *arg == '=' ||
+      !a32_number(arg, &mask) || s->lines[s->index].close || s->lines[s->index].write) {
+    return 0;
+  }
+  if (!strcmp(op, "vand")) {
+    if (w == 16 && mask > 65535 && mask < 0xffff8000u) {
+      return 0;
+    }
+    mask = ~mask & (w == 16 ? 65535u : 0xffffffffu);
+  }
+  for (int shift = 0; shift < w; shift += 8) {
+    if (mask & ~(255u << shift)) {
+      continue;
+    }
+    if (!a32_vread(s, d, "A", w)) {
+      return 0;
+    }
+    A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=A[vi]%s%uu;", d.size / w,
+            !strcmp(op, "vorr") ? "|" : "&~", mask);
+    return a32_vwrite(s, d, w);
+  }
+  return 0;
+}
+
 /* VEXT indexes a concatenation of two equal-size inputs. The assembler
  * expresses the offset in elements, including for a byte-wise rotation. */
 static int a32_extract(a32_state *s, const char *type, char **a, int count) {
