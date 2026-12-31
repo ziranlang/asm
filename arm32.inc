@@ -28,7 +28,8 @@ typedef struct {
   int nbindings, binding_cap;
   a32_line *lines;
   int count, index, entry, it[4], left;
-  unsigned externals, tp, tls_align;
+  uint64_t externals;
+  unsigned tp, tls_align;
   int exclusive;
   char *out;
   size_t size, cap;
@@ -344,7 +345,10 @@ enum {
   A32_BCMP,
   A32_MEMCHR,
   A32_READ_TP,
-  A32_TLS_GET_ADDR
+  A32_TLS_GET_ADDR,
+  A32_COPY_CHK,
+  A32_MOVE_CHK,
+  A32_SET_CHK
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
@@ -359,10 +363,11 @@ static unsigned a32_external(a32_state *s, const char *name) {
       "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
       "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
       "__aeabi_memclr4", "__aeabi_memclr8",  "memcmp",           "bcmp",
-      "memchr",          "__aeabi_read_tp",  "__tls_get_addr"};
+      "memchr",          "__aeabi_read_tp",  "__tls_get_addr",   "__memcpy_chk",
+      "__memmove_chk",   "__memset_chk"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
-      s->externals |= 1u << i;
+      s->externals |= UINT64_C(1) << i;
       return 131072 + 4 * i;
     }
   }
@@ -1379,6 +1384,16 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
 /* Aligned EABI helpers promise aligned pointers, not a multiple-of-word
  * length. Keep byte tails and the libc destination return in r0. */
 static int a32_memory_calls(a32_state *s) {
+  /* Fortified libc calls add the destination size in r3. Check it before
+   * any guest access, then share the ordinary helper's copy and return. */
+  for (int i = A32_COPY_CHK; i <= A32_SET_CHK; i++) {
+    if (s->externals & (UINT64_C(1) << i)) {
+      int plain = A32_MEMCPY + (i - A32_COPY_CHK);
+      s->externals |= UINT64_C(1) << plain;
+      A32_OUT("if(r15==%d){if(r2>r3)abort();r15=%d;}\n", 131072 + 4 * i,
+              131072 + 4 * plain);
+    }
+  }
   for (int i = A32_MEMCPY; i <= A32_EABI_CLEAR8; i++) {
     if (!(s->externals & (1u << i))) {
       continue;
