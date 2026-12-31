@@ -4,12 +4,15 @@ Build the real ELF reference, then lower all translation units together. A
 failure is never waived by the baseline. Single-file probes explain progress
 through the first failing statement or link check, not standalone executables.
 The optional --report path receives tab-separated diagnostics even on failure.
+Use --symbols PATH for active declarations, ELF definitions, references and
+compatibility failures as JSON, written before the native link.
 Run in an SDK checkout with cc, NASM, GNU binutils and the built SDK compiler
 and independent ZX reader. No source is rewritten and no main is supplied.
 """
 import argparse
 from collections import Counter
 import ctypes as C
+import json
 import os
 from pathlib import Path
 import re
@@ -47,17 +50,79 @@ def linux_sources(root):
     return paths
 
 
-def reference(root, paths, work):
-    providers = {}
-    objects = []
+def declarations(root, path):
+    # NASM emits one bracketed directive per name, after includes, macros and
+    # format conditionals. Fail on new syntax instead of losing a declaration.
+    text = run('nasm', '-E', '-f', 'elf64', '-Iinclude/', path, cwd=root).decode()
+    for line in text.splitlines():
+        if re.match(r'\s*\[\s*(global|extern)\b', line, re.I):
+            match = re.fullmatch(r'\s*\[\s*(global|extern)\s+([^:,\s]+)(:weak)?\s*\]\s*',
+                                 line, re.I)
+            if not match:
+                raise ValueError(f'{path}: unsupported declaration {line}')
+            kind, name, weak = match.groups()
+            yield kind.lower(), name, 'WEAK' if weak else 'GLOBAL'
+
+
+def check_declaration(api, root, kind, name, binding):
+    # Exercise the public parser independently of earlier unsupported opcodes.
+    # With no statements, the only valid next failure is the missing definition
+    # (global) or the missing entry (unused extern).
+    directive = f'{kind} {name}' + (':weak' if binding == 'WEAK' else '')
+    error = lower(api, root, {'declaration': (directive + '\n').encode()})
+    expected = (f'source 1 (declaration): undefined global: {name}' if kind == 'global'
+                else 'NASM link requires global main')
+    if error != expected:
+        return f'{directive}: {error or "unexpected success"}'
+
+
+def reference(api, root, paths, work):
+    objects, references, issues = [], [], []
+    providers, active, checked = {}, {}, {}
     for i, path in enumerate(paths):
         obj = work / f'{i}.o'
         run('nasm', '-f', 'elf64', '-Iinclude/', '-o', obj, path, cwd=root)
         objects.append(obj)
-        for line in run('nm', '-g', '--defined-only', '-P', obj).decode().splitlines():
-            providers[line.split()[0]] = path
-    run('ld', '-static', '-s', '-z', 'noexecstack', '-o', work / 'voyager', *objects)
-    return providers
+        active[path] = declared = {'global': {}, 'extern': {}}
+        for key in declarations(root, path):
+            kind, name, binding = key
+            if declared[kind].setdefault(name, binding) != binding:
+                issues.append(f'{path}: conflicting bindings for {name}')
+            if key not in checked:
+                checked[key] = check_declaration(api, root, *key)
+            if checked[key]:
+                issues.append(f'{path}: {checked[key]}')
+        defined = set()
+        for line in run('readelf', '-Ws', obj).decode().splitlines():
+            fields = line.split(None, 7)
+            if len(fields) != 8 or fields[4] not in ('GLOBAL', 'WEAK'):
+                continue
+            binding, section, name = fields[4], fields[6], fields[7]
+            kind = 'extern' if section == 'UND' else 'global'
+            if declared[kind].get(name) != binding:
+                issues.append(f'{path}: ELF {binding} {kind} {name} disagrees with declaration')
+            if kind == 'extern':
+                references.append(dict(consumer=path, symbol=name, binding=binding))
+            else:
+                defined.add(name)
+                providers.setdefault(name, []).append(dict(source=path, binding=binding))
+        for name in sorted(declared['global'].keys() - defined):
+            issues.append(f'{path}: missing ELF definition for {name}')
+    selected = {}
+    for name, definitions in providers.items():
+        strong = [d for d in definitions if d['binding'] == 'GLOBAL']
+        if len(strong) > 1:
+            issues.append(f'{name}: multiple strong providers {strong}')
+        else:
+            selected[name] = (strong or definitions)[0]['source']
+    for ref in references:
+        ref['provider'] = selected.get(ref['symbol'])
+    unresolved = [ref for ref in references if ref['symbol'] not in providers]
+    for ref in unresolved:
+        if ref['binding'] != 'WEAK':
+            issues.append(f"{ref['consumer']}: unresolved extern {ref['symbol']}")
+    return objects, selected, dict(inputs=paths, declarations=active, providers=providers,
+                                   references=references, unresolved=unresolved, issues=issues)
 
 
 def build_api(work):
@@ -142,14 +207,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('voyager', type=Path, nargs='?', default=SDK.parents[1] / 'kryon/voyager')
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--symbols', type=Path)
     args = parser.parse_args()
+    if args.symbols and args.symbols.resolve() in {BASELINE.resolve(), args.report and args.report.resolve()}:
+        parser.error('--symbols needs its own output path')
     root = args.voyager.resolve()
     paths = linux_sources(root)
     sources = {path: (root / path).read_bytes() for path in paths}
     with tempfile.TemporaryDirectory(prefix='voyager-linux-') as folder:
         work = Path(folder)
         api = build_api(work)
-        providers = reference(root, paths, work)
+        objects, providers, audit = reference(api, root, paths, work)
+        if args.symbols:
+            args.symbols.write_text(json.dumps(audit, indent=2, sort_keys=True) + '\n')
+        print(f"ELF: {len(providers)} providers, {len(audit['references'])} references, "
+              f"{len(audit['unresolved'])} unresolved")
+        for issue in audit['issues']:
+            print('FAIL:', issue, file=sys.stderr)
+        run('ld', '-static', '-s', '-z', 'noexecstack', '-o', work / 'voyager', *objects)
         print(f'Linked {len(paths)} Linux ELF objects. _start={providers.get("_start")}, '
               f'main={providers.get("main")}')
         program = work / 'voyager.c'
@@ -176,6 +251,8 @@ def main():
             raise ValueError(f'Missing Linux sources: {sorted(missing)}')
         if error:
             print('FAIL: combined NASM lowering:', error, file=sys.stderr)
+            return 1
+        if audit['issues']:
             return 1
         image = work / 'voyager.zx'
         run(SDK / 'build/ziran-compile', 'build', program, '--target', 'zx', '-o', image)
