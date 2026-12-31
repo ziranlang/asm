@@ -81,6 +81,17 @@ starting with `.text` retains semicolon statement separators. The SDK expands `%
 conditionals and fixed-arity `%macro` definitions. Active `%include` directives
 search beside the including file, then the project root and its `include/`
 directory. For a source below `src/`, the root is its parent directory.
+For a program split into NASM objects, supply all `.asm` inputs in a single
+command. `check` and `encode` accept the same list. Each input has its own
+private labels, macros and include directory. The compiler resolves exports
+across the inputs and rejects repeated source paths and missing providers.
+
+```sh
+./ziran check src/main.asm src/draw.asm
+./ziran build src/main.asm src/draw.asm --target zx -o program.zx
+./ziran run program.zx
+```
+
 `ziran_asm_lower_file` accepts a reader callback for these includes. The
 in-memory API does no file I/O. Pass a `ZiranNasmSource` array to
 `ziran_asm_lower_nasm` to link multiple inputs. Macros and private symbols are

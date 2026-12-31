@@ -17,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -261,14 +260,8 @@ def main():
         run(SDK / 'spec/zx-spec/build/zx01-check', image)
         print('PASS: complete Voyager Linux input produced a verified ZX image')
         program.unlink()
-        candidate = work / 'run-voyager'
-        # The reference drops the environment and changes directory for every
-        # probe. Bind the SDK after that boundary and preserve every argument.
-        command = shlex.join(['env', f'ZIRAN_ROOT={SDK}', str(SDK / 'build/ziran-run'), str(image)])
-        candidate.write_text('#!/bin/sh\nexec ' + command + ' "$@"\n')
-        candidate.chmod(0o700)
-        subprocess.run(['bash', root / 'tests/linux-reference.sh', candidate], cwd=root,
-                       check=True, timeout=180)
+        subprocess.run(['bash', root / 'tests/linux-reference.sh', image], cwd=root,
+                       env=dict(os.environ, ZIRAN_ROOT=str(SDK)), check=True, timeout=180)
         return 0
 
 
