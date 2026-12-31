@@ -56,102 +56,113 @@ static int a32_vwrite(a32_state *s, a32_vec reg, int w) {
 
 #include "arm32_structure.inc"
 
-static int a32_vmem(a32_state *s, char *op, char **a, int count) {
-  int load = a32_in("vldr vpop", op), stack = a32_in("vpush vpop", op);
-  a32_line *line = &s->lines[s->index];
-  int last = stack ? count : 1;
-  if (last < 1 || last > count || (!stack && last >= count)) {
-    return 0;
-  }
-  int base = stack ? 13 : a32_reg(a[last]);
-  /* Clang emits VLDR Sn/Dn, .LCPI... for hard-float constants. Resolve
-   * pool data in the source unit, just as for integer literal loads. */
-  int literal =
-      !stack && load && !line->close && !line->write && count == 2 && base < 0;
-  unsigned address = 0;
-  if (literal) {
-    if (!a32_data_address(s, a[1], &address, 0) || (address & 3)) {
-      return 0;
-    }
-  } else if (base < 0 || base >= 15 || (!stack && !line->close)) {
-    return 0;
-  }
-  char *dash = strchr(a[0], '-');
-  if (dash) {
-    *dash = 0;
-  }
-  a32_vec d = a32_vreg(a[0]);
-  if (!d.size || d.size > 64) {
-    return 0;
-  }
-  int regs = last;
-  if (dash) {
-    a32_vec end = a32_vreg(dash + 1);
-    if (last != 1 || !stack || end.size != d.size) {
-      return 0;
-    }
-    regs = 1 + ((end.base - d.base) * 64 + (end.half - d.half) * 32) / d.size;
-  }
-  if (regs < 1 || regs > 32) {
-    return 0;
-  }
-  int bytes = regs * d.size / 8;
-  if (literal) {
-    A32_OUT("addr=%uu;", address);
-  } else {
-    A32_OUT("addr=r%d;", base);
-  }
-  if (stack) {
-    if (!load) {
-      A32_OUT("addr-=%d;", bytes);
-    }
-  } else if (count == last + 2) {
-    unsigned off;
-    if (!a32_number(a[last + 1], &off)) {
-      return 0;
-    }
-    A32_OUT("addr=(unsigned)(addr+%uu);", off);
-  } else if (count != last + 1) {
-    return 0;
-  }
+/* addr is the lowest address. Check the entire block before the first
+ * store and invalidate any overlapping exclusive reservation once. */
+static int a32_vtransfer(a32_state *s, int load, a32_vec d, int regs) {
+  int w = d.size, bytes = regs * w / 8;
   A32_OUT("if(addr>%du)abort();", 65536 - bytes);
   if (!load && !a32_store_range(s, bytes)) {
     return 0;
   }
   for (int j = 0; j < regs; j++) {
-    int bit = d.base * 64 + d.half * 32 + j * d.size;
-    a32_vec cur = {bit / 64, d.size, (bit % 64) / 32};
-    if (cur.base >= (d.size == 32 ? 16 : 32)) {
-      return 0;
-    }
-    if (!dash) {
-      a32_vec arg = a32_vreg(a[j]);
-      if (arg.base != cur.base || arg.size != cur.size || arg.half != cur.half) {
+    int bit = d.base * 64 + d.half * 32 + j * w;
+    a32_vec cur = {bit / 64, w, (bit % 64) / 32};
+    if (load) {
+      A32_OUT("R[0]=0;for(vi=0;vi<%d;vi++)R[0]|=(Word)mem[addr++]<<(vi*8);", w / 8);
+      if (!a32_vwrite(s, cur, w)) {
         return 0;
       }
-    }
-    int w = d.size == 32 ? 32 : 64;
-    if (!load && !a32_vread(s, cur, "A", w)) {
-      return 0;
-    }
-    for (int i = 0; i < d.size / w; i++) {
-      if (load) {
-        A32_OUT("R[%d]=0;for(vi=0;vi<%d;vi++)R[%d]|=(Word)mem[addr++]<<(vi*8);", i,
-                w / 8, i);
-      } else {
-        A32_OUT("for(vi=0;vi<%d;vi++)mem[addr++]=A[%d]>>(vi*8);", w / 8, i);
+    } else {
+      if (!a32_vread(s, cur, "A", w)) {
+        return 0;
       }
+      A32_OUT("for(vi=0;vi<%d;vi++)mem[addr++]=A[0]>>(vi*8);", w / 8);
     }
-    if (load && !a32_vwrite(s, cur, w)) {
-      return 0;
-    }
-  }
-  if (stack && !load) {
-    A32_OUT("r13=addr-%d;", bytes);
-  } else if (stack || line->write) {
-    A32_OUT("r%d=addr;", base);
   }
   return 1;
+}
+
+/* Ranges and explicit runs may be combined. Q aliases expand to D pairs. */
+static int a32_vmultiple(a32_state *s, const char *op, char *p) {
+  int stack = a32_in("vpush vpop", op), load = op[1] == 'l' || !strcmp(op, "vpop");
+  int db = a32_in("vpush vstmdb vldmdb", op);
+  int base = stack ? 13 : a32_structure_reg(&p, 0);
+  int write = stack || a32_take(&p, '!');
+  if (base < 0 || base >= 15 || (db && !write) || (!stack && !a32_take(&p, ',')) ||
+      !a32_take(&p, '{')) {
+    return 0;
+  }
+  int kind = tolower((unsigned char)*p), first = -1, last = -1, range = 0;
+  if (kind != 's' && kind != 'd' && kind != 'q') {
+    return 0;
+  }
+  for (;;) {
+    if (tolower((unsigned char)*p) != kind || !isdigit((unsigned char)p[1])) {
+      return 0;
+    }
+    long reg = strtol(p + 1, &p, 10);
+    if (reg > (kind == 'q' ? 15 : 31) ||
+        (last >= 0 && (range ? reg < last : reg != last + 1))) {
+      return 0;
+    }
+    if (first < 0) {
+      first = (int)reg;
+    }
+    last = (int)reg;
+    p = a32_skip(p);
+    if (a32_take(&p, '}')) {
+      break;
+    }
+    if (!range && a32_take(&p, '-')) {
+      range = 1;
+    } else if (a32_take(&p, ',')) {
+      range = 0;
+    } else {
+      return 0;
+    }
+  }
+  int regs = (last - first + 1) * (kind == 'q' ? 2 : 1);
+  if (*p || (kind != 's' && regs > 16)) {
+    return 0;
+  }
+  a32_vec d = kind == 's' ? (a32_vec){first / 2, 32, first % 2}
+                          : (a32_vec){first * (kind == 'q' ? 2 : 1), 64, 0};
+  int bytes = regs * d.size / 8;
+  A32_OUT("addr=r%d;", base);
+  if (db) {
+    A32_OUT("addr-=%d;", bytes);
+  }
+  if (!a32_vtransfer(s, load, d, regs)) {
+    return 0;
+  }
+  return !write || a32_emit(s, "r%d=addr-%d;", base, db ? bytes : 0);
+}
+
+static int a32_vmem(a32_state *s, char *op, char **a, int count) {
+  int load = !strcmp(op, "vldr");
+  a32_line *line = &s->lines[s->index];
+  a32_vec d = a32_vreg(a[0]);
+  if (count < 2 || count > 3 || !d.size || d.size > 64) {
+    return 0;
+  }
+  int base = a32_reg(a[1]);
+  /* Clang emits VLDR Sn/Dn, .LCPI... for hard-float constants. */
+  if (!line->close) {
+    unsigned address;
+    if (!load || line->write || count != 2 || base >= 0 ||
+        !a32_data_address(s, a[1], &address, 0) || (address & 3)) {
+      return 0;
+    }
+    A32_OUT("addr=%uu;", address);
+  } else {
+    unsigned off = 0;
+    if (base < 0 || base >= 15 || (count == 3 && !a32_number(a[2], &off))) {
+      return 0;
+    }
+    A32_OUT("addr=(unsigned)(r%d+%uu);", base, off);
+  }
+  return a32_vtransfer(s, load, d, 1) &&
+         (!line->write || a32_emit(s, "r%d=addr;", base));
 }
 
 /* Consecutive S registers may straddle two different D registers. */
@@ -495,7 +506,11 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vld1 vld2 vld3 vld4 vst1 vst2 vst3 vst4", op)) {
     return count == 1 && a32_structure(s, op, type, a[0]);
   }
-  if (a32_in("vldr vstr vpush vpop", op)) {
+  if (a32_in("vldm vstm vldmia vstmia vldmdb vstmdb vpush vpop", op)) {
+    return count == 1 && (!*type || a32_in("32 64", type)) &&
+           a32_vmultiple(s, op, a[0]);
+  }
+  if (a32_in("vldr vstr", op)) {
     return a32_vmem(s, op, a, count);
   }
   if (!strcmp(op, "vext")) {

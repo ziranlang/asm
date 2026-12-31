@@ -221,10 +221,11 @@ static int a32_parse(a32_state *s, char *src) {
       l->arg[l->count++] = a32_skip(p);
       continue;
     }
-    /* Structured transfers distinguish Dn, Dn[lane] and Dn[]. Keep the
-     * punctuation until the NEON register list and address are parsed. */
-    if ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) && l->op[3] >= '1' &&
-        l->op[3] <= '4') {
+    /* Preserve list punctuation, lane indices and base writeback. VFP lists
+     * can also exceed the generic operand array (up to 32 S registers). */
+    if (!strncmp(l->op, "vpush", 5) || !strncmp(l->op, "vpop", 4) ||
+        ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) &&
+         (l->op[3] == 'm' || (l->op[3] >= '1' && l->op[3] <= '4')))) {
       l->arg[l->count++] = a32_skip(p);
       continue;
     }
