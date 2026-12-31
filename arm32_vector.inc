@@ -574,17 +574,8 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       (count == 4 && !indexed && !doubling && !a32_in("vmull vmlal vmlsl", op))) {
     return 0;
   }
-  if (!strcmp(op, "vmsr") && count == 2 && !strcmp(a[0], "fpscr")) {
-    int r = a32_reg(a[1]);
-    return r >= 0 && r < 15 && a32_emit(s, "fpscr=r%d&0xfff7009fu;", r);
-  }
-  if (!strcmp(op, "vmrs") && count == 2 && !strcmp(a[1], "fpscr")) {
-    if (a32_in("apsr_nzcv apsr", a[0])) {
-      return a32_emit(s,
-                      "n=fpscr>>31;z=(fpscr>>30)&1;c=(fpscr>>29)&1;v=(fpscr>>28)&1;");
-    }
-    int r = a32_reg(a[0]);
-    return r >= 0 && r < 15 && a32_emit(s, "r%d=fpscr;", r);
+  if (a32_in("vmsr vmrs", op)) {
+    return count == 2 && !*type && a32_fpscr_transfer(s, !strcmp(op, "vmsr"), a);
   }
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
   if (a32_in("vcvtb vcvtt", op) || (!strcmp(op, "vcvt") && strstr(type, "f16"))) {

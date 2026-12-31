@@ -33,6 +33,64 @@ static Word a32_calc(Word a,Word b,Word c,unsigned w,unsigned op){
 // clang-format on
 #undef A32_VFP_CODE
 
+/* The supported AArch32 cores implement cumulative exceptions only. Bits
+ * 8..12 and 15 (trap enables) read as zero even after a software write.
+ * QC requires Advanced SIMD. FZ16 requires the FP16 arithmetic extension,
+ * not just the VFPv4 half conversion instructions. */
+static unsigned a32_fpscr_mask(a32_state *s) {
+  unsigned mask = 0xfff7009fu;
+  int fp16 = -1;
+  for (int i = s->index - 1; i >= 0 && s->lines[i].file == s->lines[s->index].file;
+       i--) {
+    const a32_line *l = &s->lines[i];
+    if (!l->op || l->count != 1) {
+      continue;
+    }
+    const char *name = l->arg[0];
+    if (!strcmp(l->op, ".arch_extension") && fp16 < 0 && a32_in("fp16 nofp16", name)) {
+      fp16 = !strcmp(name, "fp16");
+    }
+    if (!strcmp(l->op, ".cpu")) {
+      if (!strcmp(name, "cortex-r5")) {
+        return mask & ~0x08000000u;
+      }
+      break;
+    }
+    if (!strcmp(l->op, ".arch")) {
+      break;
+    }
+  }
+  return fp16 == 1 ? mask | 0x80000u : mask;
+}
+
+static int a32_fpscr_transfer(a32_state *s, int write, char **a) {
+  const a32_line *line = &s->lines[s->index];
+  if (line->close || line->write) {
+    return 0;
+  }
+  /* LLVM prints APSR_nzcv with mixed case. These operands are registers,
+   * never case-sensitive assembly symbols. */
+  for (int i = 0; i < 2; i++) {
+    for (char *p = a[i]; *p; p++) {
+      *p = (char)tolower((unsigned char)*p);
+    }
+  }
+  if (strcmp(a[write ? 0 : 1], "fpscr")) {
+    return 0;
+  }
+  if (!write && !strcmp(a[0], "apsr_nzcv")) {
+    return a32_emit(s, "n=fpscr>>31;z=(fpscr>>30)&1;c=(fpscr>>29)&1;v=(fpscr>>28)&1;");
+  }
+  int r = a32_reg(a[write ? 1 : 0]);
+  if (r < 0 || r >= 15) {
+    return 0;
+  }
+  if (write) {
+    return a32_emit(s, "fpscr=r%d&0x%08xu;", r, a32_fpscr_mask(s));
+  }
+  return a32_emit(s, "r%d=fpscr;", r);
+}
+
 static int a32_vfp(a32_state *s, const char *op, char **a, int count, int w) {
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
   int root = !strcmp(op, "vsqrt"), fused = op[1] == 'f';
