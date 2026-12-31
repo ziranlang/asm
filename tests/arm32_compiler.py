@@ -34,7 +34,14 @@ int main(void) {
 '''
 SELECT = {bytes([x, y]): value & 255 for y in (1, 253)
           for x, value in enumerate((y * 7, y + 8, y * 13, y ^ 17, y - 2, y & 41, 37))}
-BAD = ('bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
+TABLE = '.thumb; anchor: tbb [pc,r0]; .byte (dest-(anchor+4))/2; dest: bx lr'
+BAD = tuple(TABLE.replace(old, new) for old, new in (
+    ('.thumb', '.arm'), ('[pc,r0]', '[r1,r0]'), ('[pc,r0]', '[pc,sp]'),
+    ('[pc,r0]', '[pc,pc]'), ('[pc,r0]', '[pc,r0,lsl #1]'), ('[pc,r0]', 'pc,r0'),
+    ('+4', '+2'), ('/2', '/4'), ('dest-', 'missing-'), ('anchor+', 'dest+'),
+    ('.byte', '.short'), ('tbb', 'tbh'), ('.byte', 'nop; .byte'),
+    ('(dest-(anchor+4))/2', '3'), ('[pc,r0]', '[pc,r0]!'),
+)) + ('bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
        'bx lr; tab: .long main-tab-4', 'bx lr; tab: .long main-tab+1',
        'pld r0', 'pld [r0 #4]', 'pldw [r0]!', 'pli [r0],#4', 'pld [r1,#4096]', 'pld [r0,pc]',
        'pld [r0,r1,lsl #32]', 'pld [r0 r1]', 'pldeq [r0]', 'pld [r0,,r1]',
@@ -77,6 +84,18 @@ def suite(tmp):
             text = compile_c('arm', opt, SWITCH, pic)
             assert b'\t.long\t.LBB' in text and (b'-.LJTI' in text) == (pic == '-fPIC')
             check(tmp, 'arm', text, SELECT)
+    for opt in ('-O2', '-Oz'):
+        text = compile_c('thumb', opt, SWITCH)
+        assert b'\ttbb\t' in text
+        check(tmp, 'thumb', text, SELECT)
+    # Force a halfword table by putting the last case beyond TBB's reach.
+    extra = b''.join(f'case {i}:return (y+{i})*{i*47+1};'.encode() for i in range(6, 48))
+    text = compile_c('thumb', '-O2', SWITCH.replace(b'default:', extra + b'default:'))
+    assert b'\ttbh\t' in text and b'\t.short\t' in text
+    expected = {data: value for data, value in SELECT.items() if data[0] < 6}
+    expected.update({bytes([i, 179]): ((179 + i) * (i * 47 + 1)) & 255 for i in range(6, 48)})
+    expected[b'\xff\x00'] = 37
+    check(tmp, 'thumb', text, expected)
     for mode in ('arm', 'thumb'):
         for opt in ('-O2', '-Oz'):
             text = compile_c(mode, opt, PREFETCH)

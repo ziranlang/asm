@@ -13,6 +13,7 @@
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
+  int table_owner, table_target;
   unsigned address, pc;
 } a32_line;
 
@@ -215,7 +216,8 @@ static int a32_parse(a32_state *s, char *src) {
       s->exclusive = 1;
       continue;
     }
-    if ((!strncmp(l->op, "pld", 3) || !strncmp(l->op, "pli", 3)) &&
+    if ((!strncmp(l->op, "pld", 3) || !strncmp(l->op, "pli", 3) ||
+         !strncmp(l->op, "tbb", 3) || !strncmp(l->op, "tbh", 3)) &&
         !a32_address_syntax(p)) {
       return 0;
     }
@@ -939,6 +941,67 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
 #include "arm32_vector.inc"
 #endif
+/* Clang emits one inline (target-(anchor+4))/2 per TBB/TBH slot. Keep
+ * code labels as direct control flow: guest label IDs are not byte offsets
+ * and truncating their differences to the encoded width would misbranch. */
+static int a32_table_entry(a32_state *s, a32_line *l, int width) {
+  char target[256], anchor[256];
+  int end = 0;
+  if (l->count != 1 || !l->thumb ||
+      sscanf(l->arg[0], "(%255[^-]-(%255[^+]+4))/2%n", target, anchor, &end) != 2 ||
+      !end || l->arg[0][end]) {
+    return 0;
+  }
+  int i = a32_lookup(s, anchor), j = a32_lookup(s, target);
+  if (i < 0 || j <= s->index || !s->lines[j].thumb ||
+      s->lines[j].address != 65537u + 4u * j) {
+    return 0;
+  }
+  while (i < s->index && !s->lines[i].op) {
+    i++;
+  }
+  if (i >= s->index || !s->lines[i].thumb ||
+      strcmp(s->lines[i].op, width == 1 ? "tbb" : "tbh")) {
+    return 0;
+  }
+  int prev = s->index - 1;
+  while (prev > i && !s->lines[prev].op) {
+    prev--;
+  }
+  if (prev != i && s->lines[prev].table_owner != i + 1) {
+    return 0;
+  }
+  l->table_owner = i + 1;
+  l->table_target = j;
+  return 1;
+}
+
+static int a32_table_branch(a32_state *s, a32_line *l) {
+  int half = l->op[2] == 'h';
+  unsigned shift;
+  if (!l->thumb || s->left || l->count != (half ? 4 : 2) || a32_reg(l->arg[0]) != 15 ||
+      (half && (strcmp(l->arg[2], "lsl") || *l->arg[3] != '#' ||
+                !a32_number(l->arg[3], &shift) || shift != 1))) {
+    return 0;
+  }
+  int reg = a32_dsp_reg(s, l->arg[1]);
+  if (reg < 0) {
+    return 0;
+  }
+  int slot = 0;
+  for (int i = s->index + 1; i < s->count; i++) {
+    a32_line *entry = s->lines + i;
+    if (!entry->op) {
+      continue;
+    }
+    if (entry->table_owner != s->index + 1) {
+      break;
+    }
+    A32_OUT("if(r%d==%d)goto L%d;", reg, slot++, entry->table_target);
+  }
+  return slot && a32_emit(s, "abort();\n");
+}
+
 static int a32_instruction(a32_state *s, a32_line *l) {
   char *op = l->op;
 #ifdef ZIRAN_ASM_ARM32_VECTOR
@@ -946,6 +1009,9 @@ static int a32_instruction(a32_state *s, a32_line *l) {
     return a32_vector(s, op, l->arg, l->count);
   }
 #endif
+  if (a32_in("tbb tbh", op)) {
+    return a32_table_branch(s, l);
+  }
   size_t len = strlen(op);
   if (len > 2 && (!strcmp(op + len - 2, ".w") || !strcmp(op + len - 2, ".n"))) {
     if (l->atomic && (l->thumb || op[len - 1] == 'n')) {
@@ -1257,6 +1323,9 @@ static int a32_generate(a32_state *s) {
       continue;
     }
     int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
+    if (width < 4 && *l->arg[0] == '(' && a32_table_entry(s, l, width)) {
+      continue;
+    }
     pos = l->address;
     for (int j = 0; j < l->count; j++) {
       unsigned value;
