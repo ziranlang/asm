@@ -59,6 +59,80 @@ static const char *nasm_quote(const char *p) {
   return *p == quote ? p + 1 : NULL;
 }
 
+/* The caller has located the closing delimiter with nasm_quote. Only
+ * backticks interpret escapes. Keep embedded NULs in the counted buffer. */
+static int nasm_decode_string(GasBuffer *out, const char *start, const char *end) {
+  const char *p = start + 1;
+  --end;
+  if (*start != '`') {
+    return gas_append(out, p, end - p);
+  }
+  while (p < end) {
+    if (*p == '\\' && (p[1] == 'u' || p[1] == 'U' || p[1] == 'x')) {
+      char kind = p[1];
+      p += 2;
+      unsigned limit = kind == 'x' ? 2 : kind == 'u' ? 4 : 8;
+      uint32_t value = 0;
+      unsigned digits = 0;
+      while (digits < limit && p < end && isxdigit((unsigned char)*p)) {
+        int c = tolower((unsigned char)*p++);
+        value = value * 16 + (unsigned)(c <= '9' ? c - '0' : c - 'a' + 10);
+        ++digits;
+      }
+      if (!digits) {
+        value = (unsigned char)kind;
+      }
+      /* NASM emits hex escapes as bytes. For Unicode escapes it uses the
+       * original variable-length UTF-8 encoding even beyond U+10FFFF. */
+      unsigned char bytes[6];
+      unsigned n = 1;
+      if (kind != 'x' && value >= 128) {
+        static const uint32_t limits[] = {0x800, 0x10000, 0x200000, 0x4000000};
+        n = 2;
+        while (n < sizeof bytes && value >= limits[n - 2]) {
+          ++n;
+        }
+        for (unsigned j = n - 1; j; --j) {
+          bytes[j] = (unsigned char)(0x80 | (value & 63));
+          value >>= 6;
+        }
+        value |= 0xffu << (8 - n);
+      }
+      bytes[0] = (unsigned char)value;
+      if (!gas_append(out, (const char *)bytes, n)) {
+        return 0;
+      }
+      continue;
+    }
+    int c;
+    if (*p == '\\' && (p[1] == 'a' || p[1] == 'v' || p[1] == 'e')) {
+      c = p[1] == 'a' ? 7 : p[1] == 'v' ? 11 : 27;
+      p += 2;
+    } else {
+      c = gas_byte(&p);
+    }
+    unsigned char byte = (unsigned char)c;
+    if (c < 0 || !gas_append(out, (const char *)&byte, 1)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* NASM scalar constants use the first eight decoded bytes, low byte first. */
+static int nasm_append_character(GasBuffer *out, const char *p, const char *end) {
+  GasBuffer bytes = {0};
+  int ok = nasm_decode_string(&bytes, p, end);
+  uint64_t value = 0;
+  for (size_t i = 0; i < bytes.len && i < 8; ++i) {
+    value |= (uint64_t)(unsigned char)bytes.data[i] << (8 * i);
+  }
+  free(bytes.data);
+  char digits[32];
+  int n = snprintf(digits, sizeof digits, "0x%llx", (unsigned long long)value);
+  return ok && gas_append(out, digits, (size_t)n);
+}
+
 static int nasm_numeric_token(const char *p) {
   return isdigit((unsigned char)*p) || (*p == '$' && isdigit((unsigned char)p[1]));
 }
@@ -83,11 +157,14 @@ static int nasm_eval(const char *p, int64_t *value) {
   const char *start = p;
   while (*p && ok) {
     if (strchr("'\"`", *p)) {
-      p = nasm_quote(p);
-      if (!p) {
+      const char *end = nasm_quote(p);
+      if (!end) {
         free(expression.data);
         return 0;
       }
+      ok = gas_append(&expression, start, p - start) &&
+           nasm_append_character(&expression, p, end);
+      start = p = end;
       continue;
     }
     const char *end = nasm_token(p);
@@ -347,7 +424,10 @@ static int nasm_definition(NasmState *s, const char *line, const char *name) {
   if (ok && gas_word(line, "%strlen")) {
     ok = b.len >= 2 && strchr("'\"`", *b.data) && nasm_quote(b.data) == b.data + b.len;
     if (ok) {
-      number = (long long)b.len - 2;
+      GasBuffer bytes = {0};
+      ok = nasm_decode_string(&bytes, b.data, b.data + b.len);
+      number = (long long)bytes.len;
+      free(bytes.data);
     }
   } else if (ok) {
     int64_t v;

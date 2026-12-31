@@ -18,7 +18,9 @@ floats: dd 1.0, -0.25, 1.0e9
         dq -0.0, 0.5, 1e-3, 1.25E+2
         dq 0644, 0644o, 0o644, $0ff, 0xfeed, 0DEADh, 0e1h, 0xffff_ffff_ffff_ffff
         db '0644o', 0_7q, 0b10, 08
-        db `\x41a\t\n`
+        db `\x41a\t\n`, `\u00e9\U0001f600`, `\a\v\e\0`, '\', "\u00"
+        dd 'GIF8' + 1, ('a' - 10)
+        dw `\x00\x01\x02`
 section .data
     dd later - first, first - later
 first: db 1, 2, 3

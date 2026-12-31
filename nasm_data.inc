@@ -26,22 +26,6 @@ static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t
   return NULL;
 }
 
-/* Single and double quotes preserve backslashes. Only backticks escape. */
-static int nasm_string_byte(const char **text, char quote) {
-  const char *p = *text;
-  if (quote != '`' || *p != '\\') {
-    ++*text;
-    return (unsigned char)*p;
-  }
-  if (p[1] == 'x' && isxdigit((unsigned char)p[2])) {
-    /* NASM hexadecimal escapes consume at most two digits. */
-    char hex[3] = {p[2], isxdigit((unsigned char)p[3]) ? p[3] : 0, 0};
-    *text += hex[1] ? 4 : 3;
-    return (int)strtoul(hex, NULL, 16);
-  }
-  return gas_byte(text);
-}
-
 /* Fold absolute names and differences only. A lone address still needs an
  * ELF relocation, even if its section-relative offset is already known. */
 static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scalar) {
@@ -53,23 +37,8 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
         return 0;
       }
       if (scalar) {
-        /* Pack character operands in little-endian order before the shared
-         * operand splitter interprets quotes, commas or backslashes. */
-        uint64_t value = 0;
-        unsigned shift = 0;
-        const char *q = p + 1;
-        while (q < end - 1) {
-          int c = nasm_string_byte(&q, *p);
-          if (c < 0 || shift >= 64) {
-            return as_fail(a, "invalid NASM character constant");
-          }
-          value |= (uint64_t)(unsigned char)c << shift;
-          shift += 8;
-        }
-        char digits[32];
-        int n = snprintf(digits, sizeof digits, "0x%llx", (unsigned long long)value);
-        if (!gas_append(out, start, p - start) || !gas_append(out, digits, (size_t)n)) {
-          return 0;
+        if (!gas_append(out, start, p - start) || !nasm_append_character(out, p, end)) {
+          return as_fail(a, "invalid NASM character constant");
         }
         start = end;
       }
@@ -164,15 +133,16 @@ static int nasm_element(Assembler *a, char *item, int width) {
     return 0;
   }
   if (strchr("'\"`", *item) && nasm_quote(item) == item + strlen(item)) {
-    const char *p = item + 1;
-    size_t start = as_here(a);
-    while (*p != *item) {
-      int c = nasm_string_byte(&p, *item);
-      if (c < 0 || !as_int(a, (unsigned)c, 1)) {
-        return 0;
-      }
-    }
-    return as_emit(a, NULL, (start - as_here(a)) & (size_t)(width - 1), 0);
+    GasBuffer bytes = {0};
+    int ok = nasm_decode_string(&bytes, item, item + strlen(item)) &&
+             as_emit(a, (const unsigned char *)bytes.data, bytes.len, 0) &&
+             as_emit(a, NULL, -bytes.len & (size_t)(width - 1), 0);
+    free(bytes.data);
+    return ok;
+  }
+  if (strpbrk(item, "'\"`")) {
+    int64_t value;
+    return nasm_eval(item, &value) && as_int(a, (uint64_t)value, width);
   }
   if (width >= 4 && strpbrk(item, ".eE") && !strstr(item, "0x") &&
       !strstr(item, "0X")) {
