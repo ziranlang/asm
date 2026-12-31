@@ -939,6 +939,21 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 #include "arm64.inc"
 
 static int as_instruction(Assembler *a, char *op, char *args) {
+  int lock = !strcmp(op, "lock");
+  if (lock) {
+    op = args;
+    while (*args && !isspace((unsigned char)*args)) {
+      if (a->nasm) {
+        *args = (char)tolower((unsigned char)*args);
+      }
+      ++args;
+    }
+    if (!*args) {
+      return as_fail(a, "missing LOCK instruction or operands");
+    }
+    *args++ = 0;
+    args = as_strip(args);
+  }
   int data = 0, address_prefix = 0, force_short = 0;
   while (!strcmp(op, "data16") || !strcmp(op, "data32") || !strcmp(op, "data64") ||
          !strcmp(op, "rex.w") || !strcmp(op, "rex.W") || !strcmp(op, "addr16") ||
@@ -1097,6 +1112,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       !x86_special_kind(v[1].kind) && !as_mnemonic(op, v)) {
     return as_fail(a, "invalid size suffix");
   }
+  if (lock && !as_lockable(op, v, n)) {
+    return as_fail(a, "unsupported LOCK operation or non-memory destination");
+  }
   if (load && (n != 2 || v[0].kind != REG)) {
     return as_fail(a, "{load} requires a register destination and one source");
   }
@@ -1144,7 +1162,12 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
   }
-  if (a->portable && !lower_instruction(a, op, v, n)) {
+  /* Emit before computing fixup offsets. The displacement is relative to
+   * the end of the instruction, including this prefix. */
+  if (lock && (len == 15 || !as_int(a, 0xf0, 1))) {
+    return as_fail(a, "cannot encode LOCK prefix");
+  }
+  if (a->portable && !lower_prefixed(a, op, v, n, lock)) {
     return 0;
   }
   for (int i = 0; i < n; ++i) {

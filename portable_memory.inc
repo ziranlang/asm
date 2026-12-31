@@ -42,12 +42,14 @@ static int lower_memory_read(Assembler *a, const char *name, Operand m, int widt
   }
   int bits = m.width ? m.width : width;
   return lower_memory_access(a, m, bits) &&
-         lower_emit(a, "%s=mem_access(stack,ma,%d,0,0);", name, bits / 8);
+         lower_emit(a, "%s=%s(stack,ma,%d,0,0);", name,
+                    a->portable->locked ? "mem_raw" : "mem_access", bits / 8);
 }
 
 static int lower_memory_write(Assembler *a, Operand m, const char *value) {
   return lower_memory_access(a, m, m.width) &&
-         lower_emit(a, "mem_access(stack,ma,%d,1,(%s));\n", m.width / 8, value);
+         lower_emit(a, "%s(stack,ma,%d,1,(%s));\n",
+                    a->portable->locked ? "mem_raw" : "mem_access", m.width / 8, value);
 }
 
 /* Leave a gap around every section so an overrun cannot silently continue
@@ -139,13 +141,15 @@ static int lower_memory_prelude(Assembler *a) {
   /* Transfer at most one word, checking the entire remaining span first.
    * In particular a vector store cannot partially write before trapping. */
   if (!lower_emit(
-          a, "#include <stdlib.h>\n"
-             "static unsigned long long mem_access(unsigned long long *st,"
-             "unsigned long long p,unsigned span,int store,unsigned long long val){\n"
-             "unsigned i,k,b,n=span>8?8:span;unsigned long long out=0;"
-             "if(p<=32768-span){for(i=0;i<n;++i){k=(unsigned)(p+i)>>3;b=((p+i)&7)*8;"
-             "if(store)st[k]=(st[k]&~(255ULL<<b))|(((val>>(8*i))&255ULL)<<b);"
-             "else out|=((st[k]>>b)&255ULL)<<(8*i);}return out;}\n")) {
+          a,
+          "#include <stdlib.h>\n"
+          "static unsigned long long %s(unsigned long long *st,"
+          "unsigned long long p,unsigned span,int store,unsigned long long val){\n"
+          "unsigned i,k,b,n=span>8?8:span;unsigned long long out=0;"
+          "if(p<=32768-span){for(i=0;i<n;++i){k=(unsigned)(p+i)>>3;b=((p+i)&7)*8;"
+          "if(store)st[k]=(st[k]&~(255ULL<<b))|(((val>>(8*i))&255ULL)<<b);"
+          "else out|=((st[k]>>b)&255ULL)<<(8*i);}return out;}\n",
+          a->portable->atomics ? "mem_raw" : "mem_access")) {
     return 0;
   }
   for (unsigned i = 1; i <= a->count; ++i) {
@@ -169,5 +173,21 @@ static int lower_memory_prelude(Assembler *a) {
       return 0;
     }
   }
-  return lower_emit(a, "abort();return 0;}\n");
+  if (!lower_emit(a, "abort();return 0;}\n")) {
+    return 0;
+  }
+  /* One guard covers all aliases, including unaligned and overlapping
+   * accesses. C99 machine targets use atomic exchange and store. Saved ZX
+   * linear memory is private to one thread (C99 frontend lower.c). */
+  return !a->portable->atomics ||
+         lower_emit(
+             a,
+             "static unsigned mem_guard;\n"
+             "static void mem_enter(void){while(__atomic_exchange_n(&mem_guard,1,5)){} "
+             "}\n"
+             "static void mem_leave(void){__atomic_store_n(&mem_guard,0,5);}\n"
+             "static unsigned long long mem_access(unsigned long long *st,unsigned "
+             "long long p,"
+             "unsigned span,int store,unsigned long long val){unsigned long long out;"
+             "mem_enter();out=mem_raw(st,p,span,store,val);mem_leave();return out;}\n");
 }

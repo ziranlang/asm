@@ -8,6 +8,7 @@ typedef struct Portable {
   size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory;
+  int atomics, locked;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -360,6 +361,8 @@ static int lower_div(Assembler *a, Operand divisor) {
 #include "portable_string.inc"
 #include "portable_vector.inc"
 
+#include "portable_atomic.inc"
+
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   Operand d = v[0], s = v[1];
@@ -369,6 +372,10 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG) {
     return lower_vector(a, op, v, n);
+  }
+  if (n == 2 &&
+      (!strcmp(op, "xadd") || !strcmp(op, "cmpxchg") || !strcmp(op, "xchg"))) {
+    return lower_exchange(a, op, d, s);
   }
   int string = lower_string(a, op, v, n);
   if (string >= 0) {
@@ -470,15 +477,21 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return lower_emit(a, "if(%s)x=y;", lower_condition(x86_condition(op + 4))) &&
            lower_write(a, d, "x");
   }
-  if (!strcmp(op, "xchg")) {
-    /* Resolve a memory operand before replacing a register used in its address. */
-    if (s.kind == MEM) {
-      s.width = d.width;
-      return lower_write(a, s, "x") && lower_write(a, d, "y");
-    }
-    return lower_write(a, d, "y") && lower_write(a, s, "x");
-  }
   return lower_arithmetic(a, op, d, n);
+}
+
+/* Memory XCHG always locks, with or without an explicit prefix. */
+static int lower_prefixed(Assembler *a, const char *op, Operand *v, int n, int lock) {
+  if (!lock &&
+      !(n == 2 && !strcmp(op, "xchg") && (v[0].kind == MEM || v[1].kind == MEM))) {
+    return lower_instruction(a, op, v, n);
+  }
+  a->portable->atomics = 1;
+  a->portable->locked = 1;
+  int ok = lower_emit(a, "mem_enter();") && lower_instruction(a, op, v, n) &&
+           lower_emit(a, "mem_leave();\n");
+  a->portable->locked = 0;
+  return ok;
 }
 
 static const char *lower_console(const char *name) {
