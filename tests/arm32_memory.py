@@ -50,7 +50,25 @@ int main(void) {
     return result;
 }
 '''
-BAD = ('bl __aeabi_memcpy2', 'b __aeabi_memmove16', 'bl __aeabi_memset32',
+LAYOUT = b'''
+extern int getchar(void);
+struct A { unsigned char pad[8], bytes[64]; unsigned long long tail; };
+struct A a={{1},{3,5,8,13,21,34,55,89},0x1122334455667788ULL}, b;
+unsigned char *p=a.bytes+3;
+int main(void) {
+    unsigned n=getchar()&31;
+    __builtin_memcpy(b.bytes,a.bytes,n);
+    __builtin_memset(b.bytes+4,0x9b,n);
+    __builtin_memmove(b.bytes+1,b.bytes,n);
+    __builtin_memset(a.bytes+8,0,n);
+    return b.bytes[getchar()&31]+*p;
+}
+'''
+BAD = ('bx lr; .set a,b+4; .set b,a', 'bx lr; .set a,missing+3',
+       'bx lr; a: .long (a+8)+', 'bx lr; a: .long a+9999999999999999999999',
+       'bx lr; a: .long (a+4', 'bx lr; a: .long a+4)', 'bx lr; .long memcpy+4',
+       'bx lr; .zero 2,256', 'bx lr; .space 4,1,2',
+       'bl __aeabi_memcpy2', 'b __aeabi_memmove16', 'bl __aeabi_memset32',
        'bl __aeabi_memclr0', 'bl __aeabi_memclear', 'bl memcpy,r1',
        'bl memmove(PLT)+4', 'cbz r0,memset', 'bl __aeabi_memcpy8extra')
 
@@ -83,6 +101,34 @@ def assembly(mode, body):
     return (header + 'main:\n' + body).encode()
 
 
+def layouts(tmp, mode):
+    expected = {}
+    for n in (0, 3, 7, 17):
+        a = bytes([3, 5, 8, 13, 21, 34, 55, 89]) + bytes(56)
+        b = bytearray(64)
+        b[:n] = a[:n]
+        b[4:4+n] = bytes([155]) * n
+        b[1:1+n] = b[:n]
+        for index in (0, 1, 3, 4, 5, 7, 18, 24):
+            expected[bytes([n, index])] = b[index] + a[3]
+    for opt in ('-O2', '-Oz'):
+        text = compile_record(LAYOUT, mode, True, opt)
+        assert (b'.set ' in text and b')+11' in text) if opt == '-Oz' else b'a+11' in text
+        check(tmp, mode, text, expected)
+    check(tmp, mode, assembly(mode, '''
+    ldr r0,=field
+    ldrb r0,[r0]
+    bx lr
+    .ltorg
+    .data
+    .set field,following-3
+    .set following,base+8
+base:
+    .zero 5,49
+    .space 3,187
+'''), {b'': 187})
+
+
 def suite(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(CLANG + ['-O1', '-ffreestanding', '-fno-builtin', '-x', 'c', '-c', '-',
@@ -93,6 +139,7 @@ def suite(tmp):
         bad = run([tmp / 'lower'], input=f'main: {statement}; bx lr'.encode(), capture_output=True)
         assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, statement
     for mode in ('arm', 'thumb'):
+        layouts(tmp, mode)
         for offset in (1, 4, 8):
             expected = {bytes([n, rev]): record_result(offset, n, rev)
                         for n in (0, 1, 7, 8, 9, 23, 31) for rev in (0, 1)}

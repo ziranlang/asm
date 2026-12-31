@@ -13,7 +13,7 @@
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
-  int table_owner, table_target;
+  int table_owner, table_target, alias;
   unsigned address, pc;
 } a32_line;
 
@@ -371,6 +371,63 @@ static unsigned a32_external(a32_state *s, const char *name) {
   return 0;
 }
 
+/* Clang may merge records and express an interior pointer as (base+N)+M.
+ * Resolve these only after data layout. Keep addends out of code IDs and
+ * external dispatch keys, and reject cycles in chains of .set aliases. */
+static int a32_data_address(a32_state *s, const char *expr, unsigned *value,
+                            int depth) {
+  char label[256];
+  int parens = 0;
+  while (*expr == '(') {
+    parens++;
+    expr++;
+  }
+  size_t n = strcspn(expr, "()+-");
+  if (!n || n >= sizeof label || depth > 32) {
+    return 0;
+  }
+  memcpy(label, expr, n);
+  label[n] = 0;
+  int i = a32_lookup(s, label);
+  if (i < 0) {
+    return 0;
+  }
+  a32_line *base = s->lines + i;
+  if (base->alias) {
+    if (!a32_data_address(s, base->arg[1], &base->address, depth + 1)) {
+      return 0;
+    }
+    base->alias = 0;
+  }
+  if (base->address >= 65536) {
+    return 0;
+  }
+  long long result = base->address;
+  expr += n;
+  while (*expr) {
+    if (*expr == ')' && parens) {
+      parens--;
+      expr++;
+      continue;
+    }
+    if ((*expr != '+' && *expr != '-') || !isdigit((unsigned char)expr[1])) {
+      return 0;
+    }
+    char *end;
+    long long delta = strtoll(expr, &end, 0);
+    if (delta < -65536 || delta > 65536) {
+      return 0;
+    }
+    result += delta;
+    expr = end;
+  }
+  if (parens || result < 0 || result > 65536) {
+    return 0;
+  }
+  *value = (unsigned)result;
+  return 1;
+}
+
 /* Code pointers occupy a disjoint range from data and saved continuations. */
 static int a32_constant(a32_state *s, const char *p, unsigned *v) {
   if (a32_number(p, v)) {
@@ -386,7 +443,7 @@ static int a32_constant(a32_state *s, const char *p, unsigned *v) {
   int i = a32_lookup(s, p);
   if (i < 0) {
     *v = a32_external(s, p);
-    if (!*v) {
+    if (!*v && !a32_data_address(s, p, v, 0)) {
       return 0;
     }
   } else {
@@ -1133,6 +1190,14 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
           for (int j = 1; j < 3 && *text >= '0' && *text <= '7'; j++) {
             ch = 8 * ch + (*text++ - '0');
           }
+        } else if (ch == 'b') {
+          ch = 8;
+        } else if (ch == 'f') {
+          ch = 12;
+        } else if (ch == 'v') {
+          ch = 11;
+        } else if (ch == 'a') {
+          ch = 7;
         } else if (ch == 'n') {
           ch = 10;
         } else if (ch == 'r') {
@@ -1336,9 +1401,10 @@ static int a32_generate(a32_state *s) {
         return 0;
       }
     } else if (a32_in(".equ .set .equiv", op)) {
-      if (l->count != 2 || !a32_number(l->arg[1], &l->address)) {
+      if (l->count != 2) {
         return 0;
       }
+      l->alias = !a32_number(l->arg[1], &l->address);
       l->label = l->arg[0];
     } else if (a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
       int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
@@ -1352,6 +1418,14 @@ static int a32_generate(a32_state *s) {
         return 0;
       }
       if (a32_in(".zero .space", op)) {
+        unsigned fill = 0;
+        if (l->count > 2 ||
+            (l->count == 2 && (!a32_number(l->arg[1], &fill) || fill > 255))) {
+          return 0;
+        }
+        if (fill && k) {
+          A32_OUT("t=%u;while(t<%u){mem[t]=%u;t++;}", pos, pos + k, fill);
+        }
         pos += k;
       } else {
         if (strcmp(op, ".balign")) {
@@ -1395,6 +1469,10 @@ static int a32_generate(a32_state *s) {
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
     char *op = l->op;
+    if (l->alias && !a32_data_address(s, l->arg[1], &l->address, 0)) {
+      return 0;
+    }
+    l->alias = 0;
     if (!op || !a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
       continue;
     }
