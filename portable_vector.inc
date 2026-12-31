@@ -164,8 +164,9 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
       return as_fail(a, "unsupported ZX vector decorator");
     }
   }
-  if (!strcmp(op, "pmovmskb")) {
-    return simd_byte_mask(a, d, s, n, vex);
+  if (!strcmp(op, "pmovmskb") || !strcmp(op, "movmskps") || !strcmp(op, "movmskpd")) {
+    int bits = *op == 'p' ? 8 : op[7] == 's' ? 32 : 64;
+    return simd_sign_mask(a, d, s, n, vex, bits);
   }
   if (!strcmp(op, "cmpps") || !strcmp(op, "roundps")) {
     return simd_compare_or_round(a, v, n, vex, !strcmp(op, "cmpps"));

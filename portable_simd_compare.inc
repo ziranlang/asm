@@ -16,14 +16,18 @@ static char *simd_compare_alias(char *op, Operand *v, int *n) {
   return op;
 }
 
-static int simd_byte_mask(Assembler *a, Operand d, Operand s, int n, int vex) {
+/* Extract raw sign bits, including negative zero and signaling NaNs. Lane
+ * zero supplies bit zero. The destination is cleared above the last bit. */
+static int simd_sign_mask(Assembler *a, Operand d, Operand s, int n, int vex,
+                          int bits) {
   if (n != 2 || d.kind != REG || (d.width != 32 && d.width != 64) ||
-      !((!vex && s.kind == MM && s.width == 64) ||
+      !((bits == 8 && !vex && s.kind == MM && s.width == 64) ||
         (s.kind == XMM && (s.width == 128 || (vex && s.width == 256))))) {
-    return as_fail(a, "expected byte mask register operands");
+    return as_fail(a, "expected sign mask register operands");
   }
-  return vector_read(a, "A", s, 8) &&
-         lower_emit(a, "t=0;for(i=0;i<%d;++i)t|=(A[i]>>7)<<i;", s.width / 8) &&
+  return vector_read(a, "A", s, bits) &&
+         lower_emit(a, "t=0;for(i=0;i<%d;++i)t|=(A[i]>>%d)<<i;", s.width / bits,
+                    bits - 1) &&
          lower_write(a, d, "t");
 }
 
