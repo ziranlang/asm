@@ -25,6 +25,8 @@ typedef struct {
   a64_label *labels;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end;
+  a64_label *descriptor;
+  unsigned desc_stage;
   char token[64];
   int data, pass, failed, indirect, exclusive;
   unsigned char *targets, *initializers;
@@ -736,7 +738,61 @@ static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsign
   return 1;
 }
 
+/* Static ELF TLSDESC relaxation preserves all four instruction slots. The
+ * linker replaces ADRP/LDR/ADD/BLR with MOVZ/MOVK/NOP/NOP. Only accept the
+ * canonical register sequence and a single defined TLS symbol throughout. */
+static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
+  if (!u->desc_stage) {
+    if (n != 2 || strcmp(op, "adrp") || !a64_is(v[0], "x0 X0") ||
+        strncmp(v[1], ":tlsdesc:", 9)) {
+      return 0;
+    }
+    u->descriptor = a64_lookup(u, v[1] + 9);
+    if (!u->descriptor || u->descriptor->data < a64_tdata) {
+      return 0;
+    }
+    /* The static guest block fits in 16 bits, so MOVZ clears X0. */
+    a64_emit(u, "r0=0;");
+  } else if (u->desc_stage <= 2) {
+    int load = u->desc_stage == 1;
+    if (n != 3 || strcmp(op, load ? "ldr" : "add") ||
+        !a64_is(v[0], load ? "x1 X1" : "x0 X0") ||
+        !a64_is(v[1], load ? "[x0 [X0" : "x0 X0") || strncmp(v[2], ":tlsdesc_lo12:", 14)) {
+      return 0;
+    }
+    if (load) {
+      size_t end = strlen(v[2]) - 1;
+      if (v[2][end] != ']') {
+        return 0;
+      }
+      v[2][end] = 0;
+    }
+    if (a64_lookup(u, v[2] + 14) != u->descriptor) {
+      return 0;
+    }
+    if (load) {
+      a64_emit(u, "r0=(r0&~65535ULL)|%u;", u->descriptor->pc - u->tp);
+    }
+  } else if (u->desc_stage == 3) {
+    if (strcmp(op, ".tlsdesccall") || n != 1 || a64_lookup(u, v[0]) != u->descriptor) {
+      return 0;
+    }
+  } else {
+    if (strcmp(op, "blr") || n != 1 || !a64_is(v[0], "x1 X1")) {
+      return 0;
+    }
+    u->desc_stage = 0;
+    u->descriptor = NULL;
+    return 1;
+  }
+  u->desc_stage++;
+  return 1;
+}
+
 static int a64_ins(a64_unit *u, char *op, char **v, int n) {
+  if (u->desc_stage || (!strcmp(op, "adrp") && !strncmp(v[1], ":tlsdesc:", 9))) {
+    return a64_tlsdesc(u, op, v, n);
+  }
   int conditional = 0;
 #ifdef ZIRAN_ASM_ARM64_VECTOR
   int vector_result = a64_fp_extra(u, op, v, n);
@@ -1228,6 +1284,12 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
 }
 
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
+  if (!strcmp(op, ".tlsdesccall")) {
+    return !u->pass || a64_tlsdesc(u, op, v, n);
+  }
+  if (u->desc_stage) {
+    return 0;
+  }
   if (!strcmp(op, ".file")) {
     /* Numbered .file entries belong to the current unit's debug line table. */
     if (n && *v[0] == '"') {
@@ -1586,7 +1648,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
         *q++ = c;
       }
     }
-    if (u->pc == 4 || u->entry >= u->pc) {
+    if (u->desc_stage || u->pc == 4 || u->entry >= u->pc) {
       goto done;
     }
   }

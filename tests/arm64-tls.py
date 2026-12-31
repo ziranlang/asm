@@ -84,7 +84,8 @@ def workload(model):
                'msr tpidr_el0,x3; fmov d0,x5', 'bl readback; fmov d0,x0']
     main, _ = fx['observations'](probes, '\n.text\n', '')
     code = compile_unit(UPDATE, '-ftls-model=' + model)
-    token = b':tprel_hi12:' if model == 'local-exec' else b':gottprel_lo12:'
+    token = {'local-exec': b':tprel_hi12:', 'initial-exec': b':gottprel_lo12:',
+             'global-dynamic': b'.tlsdesccall'}[model]
     if token not in code or b'TPIDR_EL0' not in code:
         raise RuntimeError('missing compiler TLS operations')
     return [main, code, compile_unit(DEFINITIONS, '-ftls-model=local-exec')], probes
@@ -99,5 +100,22 @@ if __name__ == '__main__':
                      '.section .tbss,"awT",@nobits\n.word 1', '.data\n.zero 28672\n.section .tdata,"awT",@progbits\n.byte 1',
                      'adrp x0,field\n.section .tdata,"awT",@progbits\nfield: .quad 3'):
             units['reloc']['reject'](lower, body)
-        for model in ('local-exec', 'initial-exec'):
+        sequence = '''
+.section .tdata,"awT",@progbits
+one: .quad 1
+two: .quad 2
+.text
+adrp x0,:tlsdesc:one
+ldr x1,[x0,:tlsdesc_lo12:one]
+add x0,x0,:tlsdesc_lo12:one
+.tlsdesccall one
+blr x1'''
+        for bad in ('ldr x1', 'add x0', '.tlsdesccall one', 'blr x1'):
+            units['reloc']['reject'](lower, sequence.split(bad)[0] + 'nop')
+        for old, new in [('blr x1', 'blr x2'), ('ldr x1', 'ldr x2'), ('add x0', 'add x1'),
+                         ('call one', 'call two'), ('lo12:one]', 'lo12:two]'),
+                         ('desc:one', 'desc:main'), ('desc:one', 'desc:unknown')]:
+            units['reloc']['reject'](lower, sequence.replace(old, new))
+        units['reloc']['reject'](lower, sequence.rsplit('blr', 1)[0])
+        for model in ('local-exec', 'initial-exec', 'global-dynamic'):
             units['verify'](tmp, lower, *workload(model), startup=STARTUP)
