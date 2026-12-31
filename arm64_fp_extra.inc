@@ -109,24 +109,38 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     return -1;
   }
   a64_vec d = a64_shape(v[0]);
-  if (d.base < 0) {
-    return -1;
-  }
-  if (n == 2 && !strcmp(op, "ldr") && *v[1] != '[') {
+  if (d.base >= 0 && n == 2 && !strcmp(op, "ldr") && *v[1] != '[') {
     return a64_fp_literal(u, d, v[1]);
   }
-  if (n == 3 && a64_is(op, "fmlal fmlal2 fmlsl fmlsl2")) {
+  if (d.base >= 0 && n == 3 && a64_is(op, "fmlal fmlal2 fmlsl fmlsl2")) {
     return a64_fml_long(u, op, v, d);
   }
+  size_t len = strcspn(op, ".");
+  char name[8];
+  if (len >= sizeof name) {
+    return -1;
+  }
+  const char *shape = op + len;
+  memcpy(name, op, len);
+  name[len] = 0;
+  op = name;
   int pair = a64_is(op, "faddp fminp fmaxp fminnmp fmaxnmp");
   int reduce = a64_is(op, "fminv fmaxv fminnmv fmaxnmv");
   if (!pair && !reduce && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
     return -1;
   }
+  /* A two-operand pairwise operation has a scalar result. In the
+   * three-operand form all registers use the mnemonic's arrangement. */
+  if (*shape && n == 3) {
+    d = a64_list_register(v[0], shape, "");
+    if (d.count < 2) {
+      return 0;
+    }
+  }
   if (d.lane >= 0 || d.bits < 16 || d.bits > 64) {
     return 0;
   }
-  a64_vec x = a64_shape(v[1]);
+  a64_vec x = *shape ? a64_list_register(v[1], shape, "") : a64_shape(v[1]);
   if (reduce) {
     if (n != 2 || d.count != 1 || x.bits != d.bits || x.count < 4 || x.lane >= 0) {
       return 0;
@@ -142,8 +156,14 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     return a64_write_vec(u, d);
   }
   if (pair && d.count == 1) {
-    if (d.bits == 16) {
+    if (d.bits == 16 && !*shape) {
       x = a64_half_source(v[1]);
+    } else if (d.bits == 16 && !strcmp(shape, ".2h")) {
+      /* Vn.2H is shorter than a normal vector arrangement. */
+      x = a64_list_register(v[1], ".4h", "");
+      if (x.base >= 0) {
+        x.count = 2;
+      }
     }
     if (n != 2 || x.bits != d.bits || x.count != 2) {
       return 0;
@@ -154,7 +174,7 @@ static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
     if (n != 3 || !a64_same(d, x)) {
       return 0;
     }
-    a64_vec y = a64_shape(v[2]);
+    a64_vec y = *shape ? a64_list_register(v[2], shape, "") : a64_shape(v[2]);
     if (!a64_same(d, y)) {
       return 0;
     }
