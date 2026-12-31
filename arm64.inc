@@ -32,14 +32,19 @@ typedef struct {
   unsigned got;
   char *alias;
   unsigned file, binding, common_size, common_align;
-  unsigned section;
+  unsigned section, alignment, statement;
 } a64_label;
 
 typedef struct {
   const char *name;
   int kind;
   unsigned pos, align, base, pad;
+  unsigned root, number, next, first_align, last_align;
 } a64_named_section;
+
+typedef struct {
+  unsigned offset, boundary, limit, padding, next;
+} a64_alignment;
 
 typedef struct {
   unsigned current, previous, line;
@@ -52,6 +57,8 @@ typedef struct {
   a64_binding *bindings;
   a64_named_section *sections;
   unsigned nsections, section_cap, first_section, section, previous, next_pc;
+  a64_alignment *alignments;
+  unsigned nalignments, alignment_cap;
   a64_section_frame *stack;
   unsigned depth, stack_cap;
   unsigned nbindings, binding_cap;
@@ -326,6 +333,9 @@ static int a64_offset(char **name, uint64_t *delta, int wide) {
  * to the weak name without changing the address of its independent alias. */
 static a64_label *a64_alias_target(a64_unit *u, const a64_label *alias) {
   u->file = alias->file;
+  /* Numeric references in a deferred .set use the position of the alias,
+   * including earlier statements on the same physical line. */
+  u->line = alias->statement;
   for (unsigned i = 0; i < u->count; i++) {
     a64_label *l = u->labels + i;
     if (l->file == alias->file && l->binding == a64_weak && !strcmp(l->name, alias->alias)) {
@@ -1634,7 +1644,7 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
     if (scaled) {
       if (delta % 4 || target->data || (scaled == 1 && delta < 0) ||
           target->file != u->file || base->file != u->file ||
-          target->section != base->section) {
+          u->sections[target->section].root != u->sections[base->section].root) {
         return 0;
       }
       delta /= 4;
@@ -1682,19 +1692,66 @@ static unsigned a64_origin(int kind) {
   return !kind ? a64_text_base : kind == 1 ? 4096 : 0;
 }
 
-/* Pack whole sections after measuring them. TLS positions stay relative
- * until a64_tls_layout has placed the static thread block after commons. */
+/* A numbered fragment can follow a lower-numbered fragment that appears
+ * later in the source. Record alignment sites in the unpadded stream.
+ * One-based indices keep label references valid across reallocations. */
+static int a64_defer_alignment(a64_unit *u, unsigned offset, unsigned boundary, unsigned limit) {
+  if (u->nalignments == u->alignment_cap) {
+    unsigned cap = u->alignment_cap ? u->alignment_cap * 2 : 8;
+    a64_alignment *p = realloc(u->alignments, cap * sizeof *p);
+    if (!p) {
+      return 0;
+    }
+    u->alignments = p;
+    u->alignment_cap = cap;
+  }
+  a64_named_section *s = &u->sections[u->section];
+  u->alignments[u->nalignments++] = (a64_alignment){offset, boundary, limit, 0, 0};
+  if (s->last_align) {
+    u->alignments[s->last_align - 1].next = u->nalignments;
+  } else {
+    s->first_align = u->nalignments;
+  }
+  s->last_align = u->nalignments;
+  return 1;
+}
+
+/* Align the section as a whole, then concatenate its subsections without
+ * gaps except for explicit alignment directives. TLS stays block-relative. */
 static int a64_layout_sections(a64_unit *u) {
   unsigned text = a64_text_base, data = 4096;
   for (unsigned i = 0; i < u->nsections; i++) {
-    a64_named_section *s = &u->sections[i];
-    unsigned *end = !s->kind ? &text : s->kind == 1 ? &data : &u->cursor[s->kind - 3];
-    s->pad = (0u - *end) & (s->align - 1);
-    s->base = *end + s->pad;
-    *end = s->base + (s->pos - a64_origin(s->kind));
-    if (*end > (s->kind ? 32768u : a64_text_base + 16777216u)) {
-      return 0;
+    a64_named_section *root = &u->sections[i];
+    if (root->number) {
+      continue;
     }
+    unsigned *end = !root->kind ? &text : root->kind == 1 ? &data : &u->cursor[root->kind - 3];
+    root->pad = (0u - *end) & (root->align - 1);
+    *end += root->pad;
+    unsigned j = i;
+    do {
+      a64_named_section *s = &u->sections[j];
+      s->base = *end;
+      unsigned extra = 0;
+      unsigned limit = s->kind ? 32768u : a64_text_base + 16777216u;
+      for (unsigned k = s->first_align; k;) {
+        a64_alignment *a = &u->alignments[k - 1];
+        unsigned pad = (0u - (s->base + a->offset + extra)) & (a->boundary - 1);
+        if (pad <= a->limit) {
+          extra += pad;
+          if (extra > limit) {
+            return 0;
+          }
+        }
+        a->padding = extra;
+        k = a->next;
+      }
+      *end += s->pos - a64_origin(s->kind) + extra;
+      if (*end > limit) {
+        return 0;
+      }
+      j = s->next;
+    } while (j);
   }
   u->pc = text;
   u->bytes = data;
@@ -1705,6 +1762,9 @@ static int a64_layout_sections(a64_unit *u) {
       continue;
     }
     l->pc += u->sections[l->section].base - a64_origin(l->data);
+    if (l->alignment) {
+      l->pc += u->alignments[l->alignment - 1].padding;
+    }
     if (!l->data && (!strcmp(l->name, "main") || (!u->entry && !strcmp(l->name, "_start")))) {
       u->entry = l->pc;
     }
@@ -1728,9 +1788,60 @@ static int a64_stack_closed(a64_unit *u) {
   return 0;
 }
 
+static int a64_new_section(a64_unit *u, const char *name, int kind, unsigned root, unsigned number) {
+  unsigned i = u->nsections;
+  if (i == u->section_cap) {
+    unsigned cap = i ? i * 2 : 8;
+    a64_named_section *p = realloc(u->sections, cap * sizeof *p);
+    if (!p) {
+      return 0;
+    }
+    u->sections = p;
+    u->section_cap = cap;
+  }
+  if (!u->pass) {
+    u->sections[i] = (a64_named_section){.name = name, .kind = kind, .root = root,
+        .number = number, .align = 1, .pos = a64_origin(kind)};
+  }
+  u->nsections++;
+  return 1;
+}
+
+/* Section indices stay in discovery order for source-order replay. Only
+ * the layout walk follows the numerically sorted chain within each root. */
+static int a64_subsection(a64_unit *u, unsigned root, unsigned number) {
+  unsigned i = root;
+  while (u->sections[i].next && u->sections[u->sections[i].next].number <= number) {
+    i = u->sections[i].next;
+  }
+  if (u->sections[i].number != number) {
+    unsigned child = u->nsections;
+    if (u->pass || !a64_new_section(u, u->sections[root].name, u->sections[root].kind, root, number)) {
+      return 0;
+    }
+    u->sections[child].next = u->sections[i].next;
+    u->sections[i].next = child;
+    i = child;
+  } else if (u->pass && i == u->nsections) {
+    u->nsections++;
+  }
+  a64_switch(u, i);
+  return 1;
+}
+
+static int a64_subnumber(a64_unit *u, const char *op, const char *s, unsigned *number) {
+  uint64_t value;
+  if (!s || *s == '-' || !a64_num(s, &value) || value > INT32_MAX) {
+    snprintf(u->token, sizeof u->token, "%.16s requires a subsection in 0..2147483647", op);
+    return 0;
+  }
+  *number = (unsigned)value;
+  return 1;
+}
+
 /* GCC switches back from .rodata with a bare .section name. Remember
  * the ELF flags within this input unit, including non-.text code sections. */
-static int a64_select_section(a64_unit *u, char *name, const char *flags) {
+static int a64_select_section(a64_unit *u, char *name, const char *flags, unsigned number) {
   if (*name == '"') {
     size_t len = strlen(name);
     if (len < 3 || name[len - 1] != '"') {
@@ -1765,29 +1876,17 @@ static int a64_select_section(a64_unit *u, char *name, const char *flags) {
     i++;
   }
   if (i == u->nsections) {
-    if (i == u->section_cap) {
-      unsigned cap = i ? i * 2 : 8;
-      a64_named_section *p = realloc(u->sections, cap * sizeof *p);
-      if (!p) {
-        return 0;
-      }
-      u->sections = p;
-      u->section_cap = cap;
+    if (!a64_new_section(u, name, kind, i, 0)) {
+      return 0;
     }
-    if (!u->pass) {
-      u->sections[i] = (a64_named_section){.name = name, .kind = kind,
-          .align = 1, .pos = a64_origin(kind)};
-    }
-    u->nsections++;
   } else if (flags && kind != u->sections[i].kind) {
     return 0;
   }
   kind = u->sections[i].kind;
-  a64_switch(u, i);
   if (kind >= a64_tdata && !u->tls_align[kind - 3]) {
     u->tls_align[kind - 3] = 1;
   }
-  return 1;
+  return a64_subsection(u, i, number);
 }
 
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
@@ -1805,12 +1904,17 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       }
       u->file++;
       u->first_section = u->nsections;
-      if (!a64_select_section(u, ".text", NULL)) {
+      if (!a64_select_section(u, ".text", NULL, 0)) {
         return 0;
       }
       u->previous = UINT32_MAX;
     }
     return 1;
+  }
+  if (!strcmp(op, ".subsection")) {
+    unsigned number;
+    return a64_subnumber(u, op, n == 1 ? v[0] : NULL, &number) &&
+           a64_subsection(u, u->sections[u->section].root, number);
   }
   if (!strcmp(op, ".pushsection")) {
     if (!n) {
@@ -1818,9 +1922,9 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     int flags = 1;
-    if (n > 1 && isdigit((unsigned char)*v[1])) {
-      if (strcmp(v[1], "0")) {
-        strcpy(u->token, ".pushsection nonzero subsection");
+    unsigned number = 0;
+    if (n > 1 && (isdigit((unsigned char)*v[1]) || *v[1] == '-' || *v[1] == '+')) {
+      if (!a64_subnumber(u, op, v[1], &number)) {
         return 0;
       }
       flags++;
@@ -1839,7 +1943,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       u->stack_cap = cap;
     }
     u->stack[u->depth++] = (a64_section_frame){u->section, u->previous, u->physical};
-    return a64_select_section(u, v[0], n > flags ? v[flags] : NULL);
+    return a64_select_section(u, v[0], n > flags ? v[flags] : NULL, number);
   }
   if (!strcmp(op, ".popsection")) {
     if (n || !u->depth) {
@@ -1864,7 +1968,12 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return !n;
   }
   if (a64_is(op, ".text .data .rodata .bss .section .tdata .tbss")) {
-    return a64_select_section(u, !strcmp(op, ".section") ? v[0] : op, n > 1 ? v[1] : NULL);
+    if (!strcmp(op, ".section")) {
+      return a64_select_section(u, v[0], n > 1 ? v[1] : NULL, 0);
+    }
+    unsigned number = 0;
+    return (!n || a64_subnumber(u, op, n == 1 ? v[0] : NULL, &number)) &&
+           a64_select_section(u, op, NULL, number);
   }
   if (a64_is(op, ".global .globl .weak .local")) {
     unsigned kind = !strcmp(op, ".weak") ? a64_weak
@@ -1904,10 +2013,11 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
           return 0;
         }
         u->labels[u->count++] = (a64_label){.name = v[0], .pc = (unsigned)at,
-            .line = u->physical, .data = u->data, .file = u->file, .section = u->section};
+            .line = u->physical, .data = u->data, .file = u->file, .section = u->section,
+            .alignment = u->sections[u->section].last_align};
       } else {
         u->labels[u->count++] = (a64_label){.name = v[0], .line = u->physical, .data = 2,
-            .constant = k, .alias = alias, .file = u->file};
+            .constant = k, .alias = alias, .file = u->file, .statement = u->line};
       }
     }
     return 1;
@@ -1961,8 +2071,13 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     unsigned at = u->data ? u->bytes : u->pc;
     if (!u->pass) {
       at -= a64_origin(u->data);
-      if (k > u->sections[u->section].align) {
-        u->sections[u->section].align = (unsigned)k;
+      a64_named_section *s = &u->sections[u->section];
+      a64_named_section *root = &u->sections[s->root];
+      if (k > root->align) {
+        root->align = (unsigned)k;
+      }
+      if (s->number) {
+        return a64_defer_alignment(u, at, (unsigned)k, (unsigned)limit);
       }
     }
     unsigned pad = (0u - at) & (unsigned)(k - 1);
@@ -2048,7 +2163,8 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] = (a64_label){.name = s, .pc = u->data ? u->bytes : u->pc,
-          .line = u->line, .data = u->data, .file = u->file, .section = u->section};
+          .line = u->line, .data = u->data, .file = u->file, .section = u->section,
+          .alignment = u->sections[u->section].last_align};
     }
     s = p + strspn(p, " \t\r");
   }
@@ -2231,7 +2347,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     u->file = 0;
     u->section = UINT32_MAX;
     u->first_section = u->nsections = 0;
-    if (!a64_select_section(u, ".text", NULL)) {
+    if (!a64_select_section(u, ".text", NULL, 0)) {
       goto done;
     }
     u->data = 0;
@@ -2335,6 +2451,7 @@ done:
   free(text);
   free(u->bindings);
   free(u->sections);
+  free(u->alignments);
   free(u->stack);
   free(u->labels);
   free(u->targets);

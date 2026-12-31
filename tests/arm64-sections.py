@@ -94,7 +94,7 @@ if __name__ == '__main__':
             ('.previous .text', 3, 'takes no operands'),
             ('.file "next"\n.previous', 4, 'without prior section'),
             ('.pushsection .data,notflags', 3, 'quoted flags'),
-            ('.pushsection .data,3', 3, 'nonzero subsection'),
+            ('.pushsection .data,-3', 3, 'requires a subsection'),
             ('.pushsection .data,"aw"\n.pushsection .data,"ax"', 4, '.pushsection'),
         ]
         for case in invalid:
