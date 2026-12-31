@@ -178,12 +178,113 @@ def extensions(bits):
     return program
 
 
+def condition_matrix():
+    # Low bits record CSEL, upper bits record B.cond on the same live flags.
+    conditions = 'eq ne cs cc hs lo mi pl vs vc hi ls ge lt gt le al nv'.split()
+    program = Program()
+    program.lines += ['mov x23,#0', 'flags:', 'lsl x4,x23,#28', 'msr nzcv,x4',
+                      'mov x0,#0', 'mov x5,#1']
+    for index, cc in enumerate(conditions):
+        program.lines += [f'csel x4,x5,xzr,{cc}', f'orr x0,x0,x4,lsl #{index}',
+                          f'b.{cc} 2f', 'b 3f', '2:', f'orr x0,x0,x5,lsl #{32+index}', '3:']
+    program.lines += ['bl observe', 'add x23,x23,#1', 'cmp x23,#16', 'b.lo flags']
+    for nzcv in range(16):
+        n, z, c, v = (bool(nzcv & bit) for bit in (8, 4, 2, 1))
+        tests = (z, not z, c, not c, c, not c, n, not n, v, not v,
+                 c and not z, not c or z, n == v, n != v, n == v and not z,
+                 n != v or z, True, True)
+        mask = sum(1 << i for i, take in enumerate(tests) if take)
+        program.record(f'CSEL and B.cond NZCV={nzcv:x} ({conditions})', mask | (mask << 32), nzcv)
+    return program
+
+
+def selects(bits):
+    program = Program()
+    reg = 'w' if bits == 32 else 'x'
+    mask = (1 << bits)-1
+    top = 1 << (bits-1)
+    for take in (False, True):
+        # GT requires !Z and N == V. The other flags must remain untouched.
+        initial = 11 if take else 15
+        for op, alternate in [('csinc', 0), ('csinv', 0), ('csneg', 1)]:
+            program.case(f'{op} {reg}0,{reg}2,{reg}3,gt', top, mask, initial,
+                         top if take else alternate, initial)
+        for op, alternate in [('cinc', 0), ('cinv', 0), ('cneg', 1)]:
+            program.case(f'{op} {reg}0,{reg}3,gt', 0, mask, initial,
+                         alternate if take else mask, initial)
+        for op, true_value in [('cset', 1), ('csetm', mask)]:
+            program.case(f'{op} {reg}0,gt', 0, 0, initial, true_value if take else 0, initial)
+    return program
+
+
+def compares(bits):
+    program = Program()
+    reg = 'w' if bits == 32 else 'x'
+    top = 1 << (bits-1)
+    for op in ('ccmp', 'ccmn'):
+        subtract = op == 'ccmp'
+        a = top if subtract else top-1
+        for operand, b in [(reg+'3', 1), ('#31', 31)]:
+            for take in (False, True):
+                # HI is false when Z is set even if C is also set.
+                initial = 2 if take else 6
+                _, flags = arithmetic(bits, a, b, subtract, int(subtract))
+                flags = flags if take else 4
+                instruction = f'{op} {reg}2,{operand},#4,hi; cset {reg}0,vs'
+                program.case(instruction, a, b, initial, flags & 1, flags)
+    return program
+
+
+def width_aliases():
+    program = Program()
+    # Force nonzero high halves before W reads and poison the previous X0.
+    a, b = 0x1122334480000001, 0xaabbccddffffffff
+    for instruction, expected in [
+        ('mov w0,w2', 0x80000001),
+        ('mov w0,wzr', 0),
+        ('mov x0,x2; movk w0,#0xffff,lsl #16', 0xffff0001),
+        ('mvn w0,w3', 0),
+        ('asr w0,w2,#31', 0xffffffff),
+        ('lsr x0,x2,#32', 0x11223344),
+        ('add x0,xzr,x2,lsl #32', 0x8000000100000000),
+        ('sub x0,x2,w3,sxtw #4', a + 16),
+        ('sub x0,x2,w3,uxtw #4', a - (0xffffffff << 4)),
+        ('ngc w0,w3', 0),
+    ]:
+        program.case(instruction, a, b, 9, expected, 9)
+    # Writing ZR must discard only the result. Subsequent ADC sees the carry.
+    program.case('adds wzr,w3,#1; adc x0,xzr,xzr', a, b, 0, 1, 6)
+    program.case('subs xzr,xzr,x2; sbc w0,wzr,wzr', a, b, 0, 0xffffffff, 8)
+    return program
+
+
+def chains():
+    program = Program()
+    for bits, reg in [(32, 'w'), (64, 'x')]:
+        mask = (1 << bits)-1
+        for a, b in [(mask, 1), (0, 1), (0, 0), (1, mask)]:
+            # Alias the first destination with its source. The second operation
+            # consumes carry or borrow immediately, with no flag snapshot between.
+            for subtract in (False, True):
+                first, second = ('subs', 'sbcs') if subtract else ('adds', 'adcs')
+                low, flags = arithmetic(bits, a, b, subtract, int(subtract))
+                result, final = arithmetic(bits, low, 0, subtract, (flags >> 1) & 1)
+                program.case(f'{first} {reg}2,{reg}2,{reg}3; {second} {reg}0,{reg}2,{reg}zr',
+                             a, b, 0, result, final)
+    return program
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='arm64-conditions-') as tmp:
         for bits in (32, 64):
             for subtract, op in [(False, 'adc'), (True, 'sbc')]:
                 carries(bits, subtract).check(Path(tmp), f'{op}{bits}')
             extensions(bits).check(Path(tmp), f'extend{bits}')
+            selects(bits).check(Path(tmp), f'select{bits}')
+            compares(bits).check(Path(tmp), f'compare{bits}')
+        width_aliases().check(Path(tmp), 'width-aliases')
+        chains().check(Path(tmp), 'chains')
+        condition_matrix().check(Path(tmp), 'conditions')
 
 
 if __name__ == '__main__':
