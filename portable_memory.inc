@@ -61,6 +61,9 @@ static uint64_t lower_text_address(uint64_t offset) {
 static int lower_symbol_address(Assembler *a, ziran_elf_symbol s, uint64_t *address) {
   if (s.section <= a->sections.count && a->sections.info[s.section].base) {
     *address = a->sections.info[s.section].base + s.value;
+  } else if (a->nasm && s.section == 0xfff1) {
+    /* A forward EQU can still be symbolic when its operand is emitted. */
+    *address = s.value;
   } else if (a->nasm && s.section == 1) {
     *address = lower_text_address(s.value);
   } else if (a->nasm && !s.section && s.bind == 2) {
@@ -198,7 +201,8 @@ static int lower_memory_prelude(Assembler *a) {
       return 0;
     }
   }
-  if (!lower_emit(a, "abort();return 0;}\n")) {
+  if (!lower_emit(a, a->portable->syscalls ? "return map_access(p,span,store,val);}\n"
+                                           : "abort();return 0;}\n")) {
     return 0;
   }
   /* One guard covers all aliases, including unaligned and overlapping

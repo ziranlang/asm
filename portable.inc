@@ -137,6 +137,8 @@ static const char *lower_type(int width) {
                        : "unsigned long long";
 }
 
+#include "portable_start.inc"
+#include "portable_mapping.inc"
 #include "portable_memory.inc"
 
 static int lower_read(Assembler *a, const char *name, Operand v, int width) {
@@ -405,8 +407,9 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     }
     p->stack = 1;
     unsigned site = ++p->calls;
-    return lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
-                         "stack[r4>>3]=%u;goto indirect;C%u:;\n",
+    return lower_emit(a,
+                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
+                      "ZX_GUEST_CALL();stack[r4>>3]=%u;goto indirect;C%u:;\n",
                       site, site);
   }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
@@ -541,7 +544,7 @@ static int lower_body(Assembler *a, GasBuffer body) {
     if (p->stack) {
       if (!lower_emit(a,
                       "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
-                      "stack[r4>>3]=%u;goto L%u;C%u:;\n",
+                      "ZX_GUEST_CALL();stack[r4>>3]=%u;goto L%u;C%u:;\n",
                       site, r->symbol, site)) {
         return 0;
       }
@@ -555,11 +558,34 @@ static int lower_body(Assembler *a, GasBuffer body) {
   return gas_append(&p->code, body.data + start, body.len - start);
 }
 
-static int lower_finish(Assembler *a, char **program) {
+/* A linked object can have a private label named main. Only exports can
+ * select its entry. A Linux _start takes precedence over an ordinary main
+ * that it might call. A single source still accepts its local main. */
+static int lower_finish(Assembler *a, char **program, int linked) {
   Portable *p = a->portable;
+  int process = 0;
+  for (size_t i = 0; i < a->nsym; ++i) {
+    const ziran_elf_symbol *s = &a->symbols[i];
+    if (!s->section || (linked && !s->bind)) {
+      continue;
+    }
+    if (a->nasm && s->bind == 1 && !strcmp(s->name, "_start")) {
+      p->entry = (unsigned)i + 1;
+      process = p->stack = 1;
+      break;
+    }
+    if (!strcmp(s->name, "main")) {
+      p->entry = (unsigned)i + 1;
+    }
+  }
+  if (!p->entry) {
+    return as_fail(a, linked
+                          ? "NASM link requires global main or _start"
+                          : "ZX assembly requires a main label or global NASM _start");
+  }
   if (a->symbols[p->entry - 1].section != 1 ||
       a->symbols[p->entry - 1].value >= p->text_end) {
-    return as_fail(a, "ZX assembly requires a main label");
+    return as_fail(a, "ZX assembly entry must be an instruction in .text");
   }
   for (size_t i = 0; i < a->nrel; ++i) {
     const ziran_elf_reloc *r = &a->relocs[i];
@@ -623,7 +649,7 @@ static int lower_finish(Assembler *a, char **program) {
       return 0;
     }
   }
-  if (!lower_emit(a, "done:;\n")) {
+  if (!lower_emit(a, "done:;\n") || (process && !lower_start_return(a))) {
     return 0;
   }
   if (p->stack) {
@@ -646,7 +672,15 @@ static int lower_finish(Assembler *a, char **program) {
   GasBuffer body = p->code;
   p->code = (GasBuffer){0};
   int ok =
+      (!p->syscalls ||
+       (lower_emit(
+            a, "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n") &&
+        lower_mapping_prelude(a))) &&
       lower_memory_prelude(a) && (!p->syscalls || lower_syscall_prelude(a)) &&
+      (!process || lower_start_prelude(a)) &&
+      (!p->calls || !p->stack ||
+       lower_emit(a, "#define ZX_GUEST_CALL() %s\n",
+                  process ? "(++entry_depth)" : "((void)0)")) &&
       (!p->cpu || lower_emit(a, "#include <ziran_value.h>\n")) &&
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
       (!p->aes ||
@@ -658,17 +692,19 @@ static int lower_finish(Assembler *a, char **program) {
       (!p->floating ||
        gas_append(&p->code, vector_fp_helpers, strlen(vector_fp_helpers))) &&
       lower_emit(a,
-                 "%s%sint main(void){\n"
+                 "%s%sint main(%s){\n"
                  "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
-                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%s%sgoto L%u;\n",
+                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%s%s\n",
                  console ? "#include <stdio.h>\n" : "",
                  p->stack || p->division || p->indirect || p->x87
                      ? "#include <stdlib.h>\n"
                      : "",
+                 process ? "int argc,char **argv" : "void",
                  p->stack ? "static unsigned long long stack[4096];" : "",
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "",
-                 p->x87 ? x87_locals : "", p->entry) &&
+                 p->x87 ? x87_locals : "") &&
+      (!process || lower_start_init(a)) && lower_emit(a, "goto L%u;\n", p->entry) &&
       lower_body(a, body);
   free(body.data);
   if (ok) {

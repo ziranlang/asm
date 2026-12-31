@@ -121,7 +121,7 @@ def verify(work, name, code, expected=73, output=b''):
     print(name, expected)
 
 
-def voyager(work, root, helper, standalone):
+def voyager(work, root):
     sys = (root / 'src/sys.asm').read_text()
     wrappers = ('%include "syscall.inc"\nsection .bss\ng_sys_syscall_count: resq 1\n'
                 'section .text\nglobal sys_mmap, sys_munmap\n' +
@@ -133,25 +133,12 @@ def voyager(work, root, helper, standalone):
                   'sys.asm': wrappers.encode()}, source)
     assert not error, error
     code = source.read_text()
-    # Before integration, wire only the temporary generated test program.
-    if standalone:
-        assert 'guest_mmap(' not in code, 'Mapping dispatch already wired, omit --standalone'
-        memory = 'abort();return 0;}\n'
-        span = 'return 0;}\nstatic unsigned long long console_io('
-        call = 'r0=console_io(stack,'
-        assert code.count(memory) == code.count(span) == 1 and code.count(call) == 3
-        code = helper + code.replace(memory, 'return map_access(p,span,store,val);}\n', 1)
-        code = code.replace(span, span.replace('return 0;', 'return map_span(p,n,store);'))
-        code = code.replace(call, 'r0=r0==9?guest_mmap(r7,r6,r2,r10,r8,r9):'
-                            'r0==11?guest_munmap(r7,r6):console_io(stack,')
     verify(work, 'Voyager allocator', code, output=b'ABCDEFGH')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('voyager', type=Path, nargs='?', default=SDK.parents[1] / 'kryon/voyager')
-    parser.add_argument('--standalone', action='store_true',
-                        help='connect emitter to generated C before shared dispatch lands')
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with tempfile.TemporaryDirectory(prefix='asm-mapping-') as folder:
@@ -164,4 +151,4 @@ if __name__ == '__main__':
         for name, fault in FAULTS.items():
             verify(tmp, name, helper + 'int main(void){MapAddr p=guest_mmap(0,1,3,34,0,0);'
                    'guest_mmap(0,1,1,34,0,0);' + fault + 'return 0;}', -signal.SIGABRT)
-        voyager(tmp, args.voyager.resolve(), helper, args.standalone)
+        voyager(tmp, args.voyager.resolve())

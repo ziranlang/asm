@@ -34,7 +34,7 @@ typedef struct {
 } ZiranAsmIncludes;
 
 /* Each NASM input has independent macros and private labels. Link explicit
- * globals and externs into one portable program with a global main. */
+ * globals and externs into one portable program with a global main or Linux _start. */
 typedef struct {
   const char *source;
   size_t length;
@@ -57,7 +57,7 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
                                        const ZiranAsmIncludes *includes, char **program,
                                        char *error, size_t capacity);
 
-/* Lower a scalar x86-64 main routine to owned C99 compiler input. Free the
+/* Lower an x86-64 main or global NASM _start to owned C99 input. Free the
  * returned string with free(). Unsupported instructions fail during parsing. */
 ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,
                                          char **program, char *error, size_t capacity);

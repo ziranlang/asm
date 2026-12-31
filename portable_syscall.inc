@@ -1,4 +1,7 @@
-/* A Linux x86-64 console ABI over the existing C99 standard streams. Guest
+#include "portable_clock.inc"
+#include "portable_files.inc"
+
+/* Linux x86-64 console, file, clock and anonymous memory calls over C99. Guest
  * addresses stay numeric. Validate the whole span before consuming a byte
  * of input or exposing a byte of output, then use checked guest accesses. */
 static int lower_syscall_prelude(Assembler *a) {
@@ -18,9 +21,10 @@ static int lower_syscall_prelude(Assembler *a) {
       return 0;
     }
   }
-  return lower_emit(
+  return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) &&
+         lower_files_prelude(a) &&
+         lower_emit(
              a,
-             "return 0;}\n"
              "static unsigned long long console_io(unsigned long long *st,"
              "unsigned nr,unsigned fd,unsigned long long p,unsigned long long n){"
              "unsigned i;int c;"
@@ -29,13 +33,22 @@ static int lower_syscall_prelude(Assembler *a) {
              "if(nr?(fd!=1&&fd!=2):fd!=0)return 0ULL-EBADF;"
              "if(!n)return p>4294967295ULL?0ULL-EFAULT:0;if(n>65536)return 0ULL-EINVAL;"
              "if(!io_span(p,(unsigned)n,!nr))return 0ULL-EFAULT;\n") &&
-         lower_emit(a,
-                    "if(!nr){for(i=0;i<n;i++){c=getchar();"
-                    "if(c==EOF)return !i&&ferror(stdin)?0ULL-EIO:i;"
-                    "mem_access(st,p+i,1,1,c);}return i;}\n"
-                    "for(i=0;i<n;i++){c=(int)mem_access(st,p+i,1,0,0);"
-                    "if(fputc(c,fd==1?stdout:stderr)==EOF)break;}"
-                    "if(fflush(fd==1?stdout:stderr)||!i)return 0ULL-EIO;return i;}\n");
+         lower_emit(
+             a, "if(!nr){for(i=0;i<n;i++){c=getchar();"
+                "if(c==EOF)return !i&&ferror(stdin)?0ULL-EIO:i;"
+                "mem_access(st,p+i,1,1,c);}return i;}\n"
+                "for(i=0;i<n;i++){c=(int)mem_access(st,p+i,1,0,0);"
+                "if(fputc(c,fd==1?stdout:stderr)==EOF)break;}"
+                "if(fflush(fd==1?stdout:stderr)||!i)return 0ULL-EIO;return i;}\n") &&
+         lower_emit(a, "static FileWord guest_syscall(FileWord *st,unsigned "
+                       "nr,FileWord a,FileWord b,"
+                       "FileWord c,FileWord d,FileWord e,FileWord f){"
+                       "if(nr==9)return guest_mmap(a,b,c,d,e,f);"
+                       "if(nr==11)return guest_munmap(a,b);"
+                       "if(nr==228)return guest_clock_gettime(st,(unsigned)a,b);"
+                       "if(nr==257||nr==3||nr==4||nr==5||nr==8||(!nr&&(unsigned)a>=3))"
+                       "return guest_files(st,nr,a,b,c,d);"
+                       "return console_io(st,nr,(unsigned)a,b,c);}\n");
 }
 
 static int lower_syscall(Assembler *a) {
@@ -46,6 +59,6 @@ static int lower_syscall(Assembler *a) {
   return lower_emit(
       a,
       "r1=%lluULL;r11=514ULL|cf|(pf<<2)|(zf<<6)|(sf<<7)|(df<<10)|(of<<11);"
-      "r0=console_io(stack,(unsigned)r0,(unsigned)r7,r6,r2);\n",
+      "r0=guest_syscall(stack,(unsigned)r0,r7,r6,r2,r10,r8,r9);\n",
       (unsigned long long)lower_text_address(as_here(a) + 2));
 }

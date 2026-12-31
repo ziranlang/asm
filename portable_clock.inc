@@ -3,7 +3,6 @@
  * Validate both fields before writing either. Host timespec layout can differ. */
 static int lower_clock_prelude(Assembler *a) {
   return lower_emit(a,
-                    "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n"
                     "#include <time.h>\n#include <errno.h>\n"
                     "static unsigned long long guest_clock_gettime(unsigned long long *st,"
                     "unsigned id,unsigned long long p){\n"

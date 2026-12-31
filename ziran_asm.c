@@ -1869,8 +1869,6 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   Portable portable = {0};
   if (ok && program) {
     a.portable = &portable;
-    portable.entry = as_symbol(&a, "main");
-    ok = portable.entry != 0;
   }
   NasmLiteralCursor cursor = {0};
   char original[160] = {0};
@@ -1894,7 +1892,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     ok = as_finish(&a);
   }
   if (ok && program) {
-    ok = lower_finish(&a, program);
+    ok = lower_finish(&a, program, 0);
   }
   if (ok && !program) {
     ziran_elf_object model = {a.sections.items, a.sections.count, a.symbols, a.nsym,

@@ -26,7 +26,8 @@ chained unwind records and ELF call-frame directives in COFF are unsupported.
 
 `ziran build main.s -o main.zx` reads AT&T syntax. Use `.intel_syntax noprefix`
 for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
-The x86-64 `main` label is the entry point. Return the status in `%eax`.
+The x86-64 `main` entry returns its status in `%eax`. NASM can instead
+export `_start` for the Linux process entry convention described below.
 
 Clang output can keep its quoted `.file` and `.ident` records, address
 significance markers, function sizes, frame directives and mergeable read-only
@@ -78,7 +79,12 @@ directory. For a source below `src/`, the root is its parent directory.
 in-memory API does no file I/O. Pass a `ZiranNasmSource` array to
 `ziran_asm_lower_nasm` to link multiple inputs. Macros and private symbols are
 local to a source. Declare shared functions and data using `global` and `extern`,
-with one exported `main`. Unsupported external functions cause a link error.
+with an exported `main` or `_start`. An exported `_start` takes precedence.
+It receives the argument count, argv and environment on a 16-byte-aligned
+stack and must exit explicitly. A top-level return traps. `tests/nasm_entry.py`
+checks both single-source and linked programs. `tests/nasm_sections.py` checks
+private sections and relocations across 65 files, including late link errors.
+Unsupported external functions cause a link error.
 
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
@@ -90,7 +96,7 @@ rotates with and without carry, register bit tests and updates, bit scans,
 leading and trailing zero counts, population counts, 32/64-bit byte swaps,
 address calculation, local calls, aligned 64-bit push/pop and a checked 32 KiB
 stack. Calls to `putchar` and `getchar` use the SDK console and System V registers.
-Use `main` without parameters. Scalar loads and stores support base, index,
+The `main` entry takes no parameters. Scalar loads and stores support base, index,
 scale, displacement and RIP-relative symbols. `.data`, `.rodata` and `.bss`
 share a checked address space with the stack. An invalid access or a write to
 read-only data traps. The NASM input supports initialized and reserved storage,
@@ -107,19 +113,29 @@ refer to code labels within the same local scope. Jumping to the bytes of a
 literal is an error. Run `python3 -B tests/nasm_literal_zx.py /path/to/voyager`
 to exercise the browser's 256-entry WebAssembly table and literal strings.
 
-The x86-64 `syscall` instruction supports Linux `read` (0) on stdin,
-`write` (1) on stdout and stderr, `exit` (60) and `exit_group` (231).
-It uses the SDK standard streams and terminates the current program with the
-low byte of the exit status. Reads collect bytes until the requested count
-or EOF. Writes flush the chosen stream. No call reaches a native syscall
-interface. RAX receives the byte count or a negative Linux error number.
-RCX and R11 are clobbered. Other call numbers return `-ENOSYS` and other
-descriptors return `-EBADF`. A transfer above 64 KiB returns `-EINVAL`.
-A nonempty buffer must start at a nonzero guest address and fit entirely
-in the stack or one data section. Invalid spans and read-only input targets
-return `-EFAULT` before I/O. Stream failures report `-EIO` or a partial
-count. Executing `hlt` or falling off the end after a returning syscall
-traps. Run `python3 -B tests/portable_syscall.py` to check the console ABI.
+The x86-64 `syscall` instruction accepts the following Linux calls through
+checked guest memory and SDK providers. RAX receives the result or a negative
+Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
+
+- `read` (0) from stdin, `write` (1) to stdout or stderr, `exit` (60) and
+  `exit_group` (231). Console transfers are limited to 64 KiB. Writes flush
+  the stream. Exits use the low byte of the status.
+- Read-only `openat` (257) with `AT_FDCWD` and optional `O_CLOEXEC`,
+  `read` (0), `close` (3), `stat` (4), `fstat` (5) and `lseek` (8).
+  The 64 guest file slots are independent of inherited host descriptors.
+  Reads return up to 16 KiB per call. SDK file positions must fit exactly
+  in 53 bits and timestamps use the process provider's millisecond values.
+- Private anonymous `mmap` (9) and `munmap` (11) use 4 KiB guest pages
+  between 4 and 8 GiB. The offset must be zero. Pages start zeroed and
+  allow read, write, both or neither. Executable mappings are rejected.
+- `clock_gettime` (228) accepts `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+
+A nonempty buffer must fit entirely in the stack, a data section or an
+accessible mapped range. Invalid spans and read-only input targets return
+`-EFAULT` before I/O. Executing `hlt` or falling off the end after a returning
+call traps. Run `tests/portable_syscall.py`, `tests/portable_files.py`,
+`tests/portable_mapping.py` and `tests/portable_clock.py` with Python 3.
+The last three accept a Voyager checkout path for the original NASM routines.
 
 Signed `idiv` and unsigned `div` accept 8-, 16-, 32- and 64-bit register divisors. They use
 AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and trap on zero divisors

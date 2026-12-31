@@ -7,8 +7,6 @@ import tempfile
 from nasm_link import SDK, check, run
 from nasm_voyager_linux import build_api, lower
 
-HERE = Path(__file__).resolve().parent
-
 
 def call(nr, arg, ptr, count, expected):
     def load(reg, value):
@@ -89,22 +87,6 @@ ret
 ''' + read_full
 
 
-def standalone(source, work):
-    emit = work / 'emit'
-    check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic', HERE / 'portable_files.c',
-          HERE.parent.parent / 'elf/ziran_elf.c', '-lm', '-o', emit)
-    helper = run(emit)
-    assert not helper.returncode and helper.stdout
-    code = source.read_text()
-    start = 'static unsigned long long console_io('
-    dispatch = 'r0=console_io(stack,(unsigned)r0,(unsigned)r7,r6,r2);'
-    assert 'guest_files(' not in code and code.count(start) == 1 and dispatch in code
-    code = code.replace(start, helper.stdout.decode() + start)
-    source.write_text(code.replace(dispatch, 'if(r0==257||r0==3||r0==4||r0==5||r0==8||'
-                                   '(r0==0&&(unsigned)r7>=3))r0=guest_files(stack,(unsigned)r0,'
-                                   'r7,r6,r2,r10);else ' + dispatch))
-
-
 def verify(command, path, data, restricted):
     # Leave fd 3 occupied by an inherited temporary file. The guest must
     # still receive 3 for its own first open and read from the right file.
@@ -146,8 +128,6 @@ def main(args, work):
     source, native, image = work / 'files.c', work / 'native', work / 'files.zx'
     error = lower(api, root, {'input.asm': fixture(root, path, True).encode()}, source)
     assert not error, error
-    if args.standalone:
-        standalone(source, work)
     check('cc', '-std=c99', '-D_POSIX_C_SOURCE=200809L', '-O2', source, '-o', native)
     verify([native], path, data, True)
     compiler = SDK / 'build/ziran-compile'
@@ -160,6 +140,5 @@ def main(args, work):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('voyager', type=Path, nargs='?', default=SDK.parents[1] / 'kryon/voyager')
-    parser.add_argument('--standalone', action='store_true', help='Run before shared dispatch is wired')
     with tempfile.TemporaryDirectory(prefix='portable-files-') as folder:
         main(parser.parse_args(), Path(folder))

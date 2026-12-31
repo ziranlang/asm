@@ -152,9 +152,6 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
         }
       }
       d->defined = sym->section != 0;
-      if (d->exported && !strcmp(sym->name, "main")) {
-        a->portable->entry = (unsigned)i + 1;
-      }
     }
   }
   for (NasmDeclaration *d = list; d; d = d->next) {
@@ -234,12 +231,9 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
       ok = 0;
     }
   }
-  if (ok && !portable.entry) {
-    ok = as_fail(&a, "NASM link requires global main");
-  }
   if (ok) {
     ok = nasm_data_finish(&a) && nasm_literal_finish(&a) && as_finish(&a) &&
-         lower_finish(&a, program);
+         lower_finish(&a, program, 1);
   }
   if (!ok) {
     if (error && capacity && !*error) {
