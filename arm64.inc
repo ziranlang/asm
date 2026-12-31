@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* Keep code pointers disjoint from guest memory, including the initial SP. */
-enum { a64_text_base = 65540 };
+enum { a64_text_base = 81920 };
 
 enum {
   a64_copy, a64_move, a64_fill, a64_compare, a64_bcmp, a64_search,
@@ -1668,7 +1668,18 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (alias && !a64_offset(&alias, &k)) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0, 0, 0};
+      /* GCC's .LANCHOR symbols capture the data location at this directive,
+       * not the cursor at a later ADRP, pointer initializer or alias use. */
+      if (alias && !strcmp(alias, ".")) {
+        uint64_t at = u->bytes + k;
+        if (!u->data || at > 32768 || (u->data == 1 && at < 4096)) {
+          return 0;
+        }
+        u->labels[u->count++] = (a64_label){.name = v[0], .pc = (unsigned)at,
+            .line = u->physical, .data = u->data, .file = u->file};
+      } else {
+        u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0, 0, 0};
+      }
     }
     return 1;
   }
@@ -1698,7 +1709,10 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   if (a64_is(op, ".align .balign .p2align")) {
-    if (!a64_num(v[0], &k) || k > 16384) {
+    uint64_t fill = 0, limit = 16384;
+    if (!n || n > 3 || !a64_num(v[0], &k) || k > 16384 ||
+        (n >= 2 && *v[1] && (!a64_num(v[1], &fill) || fill > 255)) ||
+        (n == 3 && (!a64_num(v[2], &limit) || limit > UINT32_MAX))) {
       return 0;
     }
     if (strcmp(op, ".balign")) {
@@ -1713,8 +1727,33 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     if (u->data >= a64_tdata && k > u->tls_align[u->data - 3]) {
       u->tls_align[u->data - 3] = (unsigned)k;
     }
+    /* GCC uses .p2align 5,,15 before functions. The third operand skips
+     * the entire alignment when the necessary padding exceeds the limit. */
+    unsigned at = u->data ? u->bytes : u->pc;
+    unsigned pad = (0u - at) & (unsigned)(k - 1);
+    if (pad > limit) {
+      return 1;
+    }
     if (u->data) {
-      u->bytes = (u->bytes + k - 1) & ~(k - 1);
+      if (pad > 32768 - u->bytes || (fill && u->data == a64_tbss)) {
+        return 0;
+      }
+      if (u->pass && fill) {
+        memset(u->initializers + u->bytes, (int)fill, pad);
+      }
+      u->bytes += pad;
+    } else {
+      if (fill || u->pc - a64_text_base + pad > 16777216) {
+        return 0;
+      }
+      /* Leave a branch target for every omitted-fill NOP, including LR
+       * continuations immediately before an alignment directive. */
+      if (u->pass) {
+        for (unsigned i = 0; i < pad; i += 4) {
+          a64_emit(u, "\nL%u:;", u->pc + i);
+        }
+      }
+      u->pc += pad;
     }
     return 1;
   }
@@ -1852,7 +1891,8 @@ static int a64_line(a64_unit *u, char *s) {
       v[n++] = q;
     }
     if (*p == ',') {
-      if (n == 64 || v[n - 1] == q) {
+      if (n == 64 || (v[n - 1] == q &&
+                      !(n == 2 && a64_is(s, ".align .balign .p2align")))) {
         return 0;
       }
       *q++ = 0;
@@ -1905,9 +1945,8 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
   }
   text = malloc(2 * (length + 1));
   u->labels = calloc(length / 2 + 1, sizeof(a64_label));
-  u->targets = calloc(length + 2, 1);
   u->initializers = calloc(32768, 1);
-  if (!text || !u->labels || !u->targets || !u->initializers) {
+  if (!text || !u->labels || !u->initializers) {
     goto done;
   }
 #ifdef ZIRAN_ASM_ARM64_VECTOR
@@ -1938,6 +1977,10 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
         u->entry = entry->pc;
       }
       u->text_end = u->pc;
+      u->targets = calloc((u->text_end - a64_text_base) / 4 + 1, 1);
+      if (!u->targets) {
+        goto done;
+      }
       u->got_end = (u->data_end + 7) & ~7u;
       a64_emit(u, "unsigned long long a64_tp=%u;", u->tp);
       if (u->exclusive) {
