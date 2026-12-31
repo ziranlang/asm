@@ -6,6 +6,12 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parents[2] / 'build'
 CASES = {
+    'reloc': 'movw r2,#:lower16:tab; movt r2,#:upper16:tab; ldr r0,[r2]; bx lr; .data; tab: .word 79; .text',
+    'pointer': 'ldr r1,=ptr; ldr r2,[r1]; ldrb r0,[r2,#1]; bx lr; .data; ptr: .word tab; tab: .byte 9,87; .text',
+    'constant': '.equ val, 59; mov r0,#val; add r0,r0,#3',
+    'literal': 'adr r2,tab; ldrh r0,[r2]; bx lr; .align 2; tab: .hword 68; .align 2',
+    'rotate_carry': 'mov r0,#0; cmp r0,#1; movs r1,#0x80000000; adc r0,r0,#33',
+    'multiple': 'sub sp,sp,#16; mov r1,sp; mov r2,#18; mov r3,#21; stmia r1!,{r2-r3}; ldmdb r1!,{r4-r5}; add r0,r4,r5; add sp,sp,#16',
     'divide': 'mvn r1,#122; mov r2,#3; sdiv r0,r1,r2; udiv r3,r1,r2; eor r0,r0,r3',
     'long': 'mvn r1,#1; mov r2,#7; smull r3,r4,r1,r2; umlal r3,r4,r1,r2; add r0,r3,r4',
     'accumulate': 'mov r1,#5; mov r2,#8; mla r3,r1,r2,r1; mls r0,r1,r2,r3',
@@ -52,9 +58,11 @@ if __name__ == '__main__':
         for mode in ('arm', 'thumb'):
             for name, body in CASES.items():
                 compare(tmp, name, mode, body)
+            tag = '.thumb_func; ' if mode == 'thumb' else ''
+            compare(tmp, 'indirect', mode, 'push {r4,lr}; ldr r4,=func; blx r4; pop {r4,pc}; ' + tag + 'func: mov r0,#55')
             pred = 'ite eq; ' if mode == 'thumb' else ''
             compare(tmp, 'predicate', mode, 'mov r0,#0; cmp r0,#0; ' + pred + 'moveq r0,#37; movne r0,#12')
         for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid'):
             result = run([tmp / 'lower'], input=bad.encode(), capture_output=True)
             assert result.returncode == 1 and not result.stdout and b'ARM line' in result.stderr
-    print(f'{2 * (len(CASES) + 1)} ARM/Thumb images match QEMU')
+    print(f'{2 * (len(CASES) + 2)} ARM/Thumb images match QEMU')

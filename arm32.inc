@@ -154,7 +154,7 @@ static int a32_parse(a32_state *s, char *src) {
       thumb = 0;
     }
     if (!strcmp(l->op, ".code")) {
-      thumb = atoi(a32_skip(p)) == 16;
+      thumb = !strncmp(a32_skip(p), "16", 2);
     }
     while (*(p = a32_skip(p))) {
       if (strchr(",[]{}!", *p)) {
@@ -223,13 +223,39 @@ static int a32_in(const char *list, const char *op) {
       return 0;                                                                        \
   } while (0)
 
+/* Code pointers occupy a disjoint range from data and saved continuations. */
+static int a32_constant(a32_state *s, const char *p, unsigned *v) {
+  if (a32_number(p, v)) {
+    return 1;
+  }
+  if (*p == '#' || *p == '=') {
+    p++;
+  }
+  int low = !strncmp(p, ":lower16:", 9), high = !strncmp(p, ":upper16:", 9);
+  if (low || high) {
+    p += 9;
+  }
+  int i = a32_lookup(s, p);
+  if (i < 0) {
+    return 0;
+  }
+  *v = s->lines[i].address;
+  if (low) {
+    *v &= 65535;
+  }
+  if (high) {
+    *v >>= 16;
+  }
+  return 1;
+}
+
 static int a32_value(a32_state *s, const char *dst, const char *p) {
   int r = a32_reg(p);
   unsigned k;
   if (r >= 0 && r < 15) {
     return a32_emit(s, "%s=r%d;", dst, r);
   }
-  if (!a32_number(p, &k)) {
+  if (!a32_constant(s, p, &k)) {
     return 0;
   }
   return a32_emit(s, "%s=%uu;", dst, k);
@@ -264,8 +290,23 @@ static int a32_shift(a32_state *s, const char *op, char **a, int count) {
 }
 
 static int a32_operand(a32_state *s, char **a, int count) {
-  return count > 0 && a32_value(s, "y", a[0]) &&
-         (count == 1 || a32_shift(s, a[1], a + 2, count - 2));
+  if (count < 1 || !a32_value(s, "y", a[0])) {
+    return 0;
+  }
+  if (count > 1) {
+    return a32_shift(s, a[1], a + 2, count - 2);
+  }
+  /* Unrotated immediates and Thumb byte replication preserve carry. */
+  unsigned k;
+  if (a32_number(a[0], &k) && k > 255) {
+    unsigned byte = k & 255;
+    if (!s->lines[s->index].thumb ||
+        !(k == byte * 0x01010101u || k == byte * 0x00010001u ||
+          k == ((k >> 8) & 255) * 0x01000100u)) {
+      A32_OUT("h=y>>31;");
+    }
+  }
+  return 1;
 }
 
 static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
@@ -576,6 +617,18 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (!count) {
     return 0;
   }
+  if (!strcmp(op, "adr")) {
+    if (count != 2) {
+      return 0;
+    }
+    int d = a32_reg(a[0]);
+    int target = a32_lookup(s, a[1]);
+    if (d < 0 || d >= 15 || target < 0) {
+      return 0;
+    }
+    A32_OUT("r%d=%u;", d, s->lines[target].address);
+    return 1;
+  }
   if (a32_in("mla mls umull smull umlal smlal udiv sdiv", op)) {
     return a32_multiply(s, op, a, count, flags);
   }
@@ -729,16 +782,16 @@ static int a32_generate(a32_state *s) {
       instructions++;
       continue;
     }
-    if (a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
+    if (a32_in(".equ .set .equiv", op)) {
+      if (l->count != 2 || !a32_number(l->arg[1], &l->address)) {
+        return 0;
+      }
+      l->label = l->arg[0];
+    } else if (a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
       int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
-      for (int j = 0; j < l->count; j++) {
-        unsigned value;
-        if (!a32_number(l->arg[j], &value) || pos + width > 32768) {
-          return 0;
-        }
-        for (int b = 0; b < width; b++) {
-          A32_OUT("mem[%u]=%u;", pos++, (value >> (8 * b)) & 255);
-        }
+      pos += width * l->count;
+      if (!l->count || pos > 32768) {
+        return 0;
       }
     } else if (a32_in(".zero .space .align .p2align .balign", op)) {
       unsigned k;
@@ -773,6 +826,35 @@ static int a32_generate(a32_state *s) {
   if (!instructions) {
     return 0;
   }
+  /* Label-only lines take the address of the following statement. */
+  int code = 0;
+  for (int i = s->count - 1; i >= 0; i--) {
+    a32_line *l = s->lines + i;
+    if (l->op) {
+      code = *l->op != '.';
+    }
+    if (code && l->label) {
+      l->address = 65536u + 4u * i + l->thumb;
+    }
+  }
+  for (s->index = 0; s->index < s->count; s->index++) {
+    a32_line *l = s->lines + s->index;
+    char *op = l->op;
+    if (!op || !a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
+      continue;
+    }
+    int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
+    pos = l->address;
+    for (int j = 0; j < l->count; j++) {
+      unsigned value;
+      if (!a32_constant(s, l->arg[j], &value)) {
+        return 0;
+      }
+      for (int b = 0; b < width; b++) {
+        A32_OUT("mem[%u]=%u;", pos++, (value >> (8 * b)) & 255);
+      }
+    }
+  }
   A32_OUT("goto L%d;\n", s->entry ? s->entry - 1 : 0);
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
@@ -788,6 +870,10 @@ static int a32_generate(a32_state *s) {
           s->count);
   for (int i = 0; i < s->count; i++) {
     char *op = s->lines[i].op;
+    if (s->lines[i].label && s->lines[i].address >= 65536 &&
+        !a32_in(".equ .set .equiv", op ? op : "")) {
+      A32_OUT("if(r15==%u)goto L%d;\n", s->lines[i].address, i);
+    }
     if (op && a32_in("bl blx", op)) {
       A32_OUT("if(r15==%d)goto L%d;\n", i + 2, i + 1);
     }
