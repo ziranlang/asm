@@ -20,6 +20,23 @@ ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
                                         unsigned char **object, size_t *size,
                                         char *error, size_t capacity);
 
+/* Expand in-memory NASM without file access. Free the result with free(). */
+ZIRAN_ASM_API int ziran_nasm_expand(const char *text, size_t len, char **out,
+                                    char *error, size_t capacity);
+
+/* The SDK supplies borrowed include bytes and a resolved path, both valid
+ * until lowering returns. Return NULL for a missing file. */
+typedef struct {
+  void *context;
+  const char *path;
+  const char *(*read)(void *context, const char *from, const char *name,
+                      const char **resolved, size_t *length);
+} ZiranAsmIncludes;
+
+ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int intel,
+                                       const ZiranAsmIncludes *includes, char **program,
+                                       char *error, size_t capacity);
+
 /* Lower a scalar x86-64 main routine to owned C99 compiler input. Free the
  * returned string with free(). Unsupported instructions fail during parsing. */
 ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,

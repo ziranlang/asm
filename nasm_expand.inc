@@ -1,6 +1,13 @@
 /* Include after expand.inc. Share the assembler's bounded buffers, expression
  * evaluator and expansion limits. NASM strings, arguments and substitution
  * order differ from GAS and CPP. No filesystem or process dependencies. */
+#include "ziran_asm.h"
+
+typedef struct NasmInput {
+  struct NasmInput *next;
+  char text[];
+} NasmInput;
+
 typedef struct NasmDef {
   struct NasmDef *next;
   const char *body, *end;
@@ -12,6 +19,9 @@ typedef struct NasmDef {
 typedef struct {
   NasmDef *table[1024];
   GasBuffer output;
+  const ZiranAsmIncludes *includes;
+  const char *path;
+  NasmInput *inputs;
   unsigned serial, steps;
   size_t allocated;
   char *error;
@@ -309,6 +319,41 @@ static int nasm_definition(NasmState *s, const char *line, const char *name) {
 static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall *call,
                     unsigned depth);
 
+/* Macro definitions retain slices into included files until expansion ends. */
+static int nasm_include(NasmState *s, char *arg, unsigned depth) {
+  const char *end = *arg && strchr("'\"`", *arg) ? nasm_quote(arg) : NULL;
+  if (!end || *end || end == arg + 2) {
+    return nasm_fail(s, "invalid NASM include", arg);
+  }
+  arg[end - arg - 1] = 0;
+  const char *path = NULL;
+  size_t length = 0;
+  const ZiranAsmIncludes *io = s->includes;
+  const char *data =
+      io && io->read ? io->read(io->context, s->path, arg + 1, &path, &length) : NULL;
+  if (!data || !path) {
+    return nasm_fail(s, "cannot load NASM include", arg + 1);
+  }
+  if (length >= GAS_BYTES - s->allocated || memchr(data, 0, length)) {
+    return nasm_fail(s, "invalid or oversized NASM include", path);
+  }
+  NasmInput *input = malloc(sizeof *input + length + 1);
+  if (!input) {
+    return nasm_fail(s, "out of memory", path);
+  }
+  s->allocated += length + 1;
+  input->next = s->inputs;
+  s->inputs = input;
+  memcpy(input->text, data, length);
+  input->text[length] = 0;
+  const char *parent = s->path;
+  s->path = path;
+  char *stop = nasm_lines(input->text);
+  int ok = stop && nasm_run(s, input->text, stop, NULL, depth + 1);
+  s->path = parent;
+  return ok || nasm_fail(s, "invalid NASM include", path);
+}
+
 static int nasm_statement(NasmState *s, char *line, unsigned depth) {
   char *name = (char *)gas_space(line);
   const char *q = nasm_token(name);
@@ -350,7 +395,7 @@ static int nasm_statement(NasmState *s, char *line, unsigned depth) {
 static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall *call,
                     unsigned depth) {
   if (depth > GAS_DEPTH) {
-    return nasm_fail(s, "NASM macro nesting limit", "");
+    return nasm_fail(s, "NASM macro or include nesting limit", "");
   }
   GasBranch stack[GAS_DEPTH];
   unsigned level = 0;
@@ -431,11 +476,13 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
         if (!nasm_definition(s, line, args)) {
           goto fail;
         }
+      } else if (gas_word(line, "%include")) {
+        if (!nasm_subst(s, &expanded, args, NULL, 0) ||
+            !nasm_include(s, expanded.data, depth)) {
+          goto fail;
+        }
       } else if (*line == '%') {
-        nasm_fail(s,
-                  gas_word(line, "%include") ? "caller must inline NASM includes"
-                                             : "unsupported NASM directive",
-                  line);
+        nasm_fail(s, "unsupported NASM directive", line);
         goto fail;
       } else if (!nasm_subst(s, &expanded, line, NULL, 0) ||
                  !nasm_statement(s, expanded.data, depth)) {
@@ -453,11 +500,14 @@ fail:
   return 0;
 }
 
-/* Caller supplies inlined text. Returns 1 with owned NUL-terminated source,
+/* Returns 1 with owned NUL-terminated source,
  * 0 with a cleared output. The caller can redefine __OUTPUT_FORMAT__. */
-int ziran_nasm_expand(const char *text, size_t len, char **out, char *error,
-                      size_t capacity) {
+static int nasm_expand_input(const char *text, size_t len,
+                             const ZiranAsmIncludes *includes, char **out, char *error,
+                             size_t capacity) {
   NasmState s = {0};
+  s.includes = includes;
+  s.path = includes ? includes->path : NULL;
   s.error = error;
   s.capacity = capacity;
   if (error && capacity) {
@@ -484,6 +534,11 @@ int ziran_nasm_expand(const char *text, size_t len, char **out, char *error,
       nasm_remove(&s.table[i]);
     }
   }
+  while (s.inputs) {
+    NasmInput *next = s.inputs->next;
+    free(s.inputs);
+    s.inputs = next;
+  }
   free(input);
   if (ok) {
     *out = s.output.data;
@@ -492,4 +547,9 @@ int ziran_nasm_expand(const char *text, size_t len, char **out, char *error,
     nasm_fail(&s, end ? "NASM expansion failed" : "unterminated NASM string", "");
   }
   return ok;
+}
+
+ZIRAN_ASM_API int ziran_nasm_expand(const char *text, size_t len, char **out,
+                                    char *error, size_t capacity) {
+  return nasm_expand_input(text, len, NULL, out, error, capacity);
 }

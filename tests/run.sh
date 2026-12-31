@@ -5,11 +5,11 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/ziran-asm.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cc=${CC:-cc}
 set -- -std=c99 -Wall -Wextra -Werror -pedantic
-for name in encoding expand x87 evex half vex_extra system x87_extra legacy_vector evex_extra amx mpx special hints knc implicit; do
+for name in encoding expand nasm_expand x87 evex half vex_extra system x87_extra legacy_vector evex_extra amx mpx special hints knc implicit; do
   "$cc" "$@" "tests/$name.c" -o "$tmp/$name"
   "$tmp/$name"
 done
-for name in xop mvex seh branch vector_alternates; do
+for name in nasm_lower xop mvex seh branch vector_alternates; do
   "$cc" "$@" "tests/$name.c" ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/$name"
   "$tmp/$name"
 done

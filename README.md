@@ -29,10 +29,14 @@ for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
 The x86-64 `main` label is the entry point. Return the status in `%eax`.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
-`global` or `extern`. A semicolon then starts a line comment, and each
+`global`, `extern` or a `%` directive. A semicolon then starts a line comment, and each
 non-local label gives following dot labels their own scope. GNU Intel input
-starting with `.text` retains semicolon statement separators. NASM macros,
-object formats and arbitrary external functions are outside this subset.
+starting with `.text` retains semicolon statement separators. The SDK expands `%define`, `%assign`,
+conditionals and fixed-arity `%macro` definitions. Active `%include` directives
+search beside the including file, then the project root and its `include/`
+directory. For a source below `src/`, the root is its parent directory.
+`ziran_asm_lower_file` accepts a reader callback for these includes. The
+in-memory API does no file I/O. Arbitrary external functions remain unsupported.
 
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
