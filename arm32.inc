@@ -13,12 +13,13 @@
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb;
-  unsigned address;
+  unsigned address, pc;
 } a32_line;
 
 typedef struct {
   a32_line *lines;
   int count, index, entry, it[4], left;
+  unsigned console;
   char *out;
   size_t size, cap;
 } a32_state;
@@ -274,6 +275,20 @@ static int a32_in(const char *list, const char *op) {
       return 0;                                                                        \
   } while (0)
 
+/* As in portable.inc, reuse ZX C99 stdio. Reserve two function pointers
+ * above the 16384-line code range, only for symbols without definitions. */
+static unsigned a32_external(a32_state *s, const char *name) {
+  if (!strcmp(name, "putchar")) {
+    s->console |= 1;
+    return 131072;
+  }
+  if (!strcmp(name, "getchar")) {
+    s->console |= 2;
+    return 131076;
+  }
+  return 0;
+}
+
 /* Code pointers occupy a disjoint range from data and saved continuations. */
 static int a32_constant(a32_state *s, const char *p, unsigned *v) {
   if (a32_number(p, v)) {
@@ -288,9 +303,13 @@ static int a32_constant(a32_state *s, const char *p, unsigned *v) {
   }
   int i = a32_lookup(s, p);
   if (i < 0) {
-    return 0;
+    *v = a32_external(s, p);
+    if (!*v) {
+      return 0;
+    }
+  } else {
+    *v = s->lines[i].address;
   }
-  *v = s->lines[i].address;
   if (low) {
     *v &= 65535;
   }
@@ -303,6 +322,9 @@ static int a32_constant(a32_state *s, const char *p, unsigned *v) {
 static int a32_value(a32_state *s, const char *dst, const char *p) {
   int r = a32_reg(p);
   unsigned k;
+  if (r == 15 && s->lines[s->index].pc) {
+    return a32_emit(s, "%s=%uu;", dst, s->lines[s->index].pc);
+  }
   if (r >= 0 && r < 15) {
     return a32_emit(s, "%s=r%d;", dst, r);
   }
@@ -491,10 +513,14 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
     count--;
   }
   int base = a32_reg(a[1]), post = count + pair > l->close;
-  if (base < 0 || base >= 15 || l->close < 2) {
+  if (base < 0 || l->close < 2 ||
+      (base == 15 && (!load || post || l->write || !l->pc))) {
     return 0;
   }
-  A32_OUT("x=r%d;y=0;", base);
+  if (!a32_value(s, "x", a[1])) {
+    return 0;
+  }
+  A32_OUT("y=0;");
   int negative = count > 2 && a[2][0] == '-';
   if (negative) {
     a[2]++;
@@ -721,9 +747,21 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
       A32_OUT("goto dispatch;");
       return 1;
     }
+    char *suffix = strstr(a[test], "(PLT)");
+    if (suffix && !suffix[5]) {
+      *suffix = 0;
+    }
     int target = a32_lookup(s, a[test]);
     if (target < 0) {
-      return 0;
+      unsigned external = test ? 0 : a32_external(s, a[test]);
+      if (!external) {
+        return 0;
+      }
+      if (op[1] == 'l') {
+        A32_OUT("r14=%d;", s->index + 2);
+      }
+      A32_OUT("r15=%u;goto dispatch;", external);
+      return 1;
     }
     if (op[1] == 'l') {
       A32_OUT("r14=%d;", s->index + 2);
@@ -847,6 +885,49 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
   }
 }
 
+/* Clang pools contain symbol-(anchor+bias), or a GOT_PREL relocation
+ * where the assembler also subtracts the pool location. Pair the offset
+ * with the synthetic PC of the anchored instruction, independent of width. */
+static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
+  char symbol[256], anchor[256], place[256], bias;
+  int end = 0;
+  int got = sscanf(expr, "%255[^ (](GOT_PREL)-((%255[^+]+%c)-%255[^)])%n", symbol,
+                   anchor, &bias, place, &end) == 4;
+  if (!got) {
+    if (sscanf(expr, "%255[^-]-(%255[^+]+%c)%n", symbol, anchor, &bias, &end) != 3) {
+      return 0;
+    }
+  }
+  int i = a32_lookup(s, anchor);
+  if (!end || expr[end] || i < 0 || !a32_constant(s, symbol, value)) {
+    return 0;
+  }
+  while (i < s->count && !s->lines[i].op) {
+    i++;
+  }
+  if (i == s->count || *s->lines[i].op == '.') {
+    return 0;
+  }
+  a32_line *ins = s->lines + i;
+  if (bias != (ins->thumb ? '4' : '8')) {
+    return 0;
+  }
+  if (got) {
+    int j = a32_lookup(s, place);
+    if (j < 0 || s->lines[j].address != s->lines[s->index].address || *next > 32764) {
+      return 0;
+    }
+    for (int b = 0; b < 4; b++) {
+      A32_OUT("mem[%u]=%u;", *next + b, (*value >> (8 * b)) & 255);
+    }
+    *value = *next;
+    *next += 4;
+  }
+  ins->pc = 65536u + 4u * i + (ins->thumb ? 4 : 8);
+  *value -= ins->pc;
+  return 1;
+}
+
 static int a32_generate(a32_state *s) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
   const char *helpers[] = {vector_helpers, vector_fp_helpers};
@@ -862,10 +943,11 @@ static int a32_generate(a32_state *s) {
     A32_OUT("\n");
   }
 #endif
-  A32_OUT("#include <stdlib.h>\nint main(void){static unsigned char "
-          "mem[65536];unsigned long long "
-          "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
-          "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,x,y,t,k,h,addr;\n");
+  A32_OUT(
+      "#include <stdio.h>\n#include <stdlib.h>\nint main(void){static unsigned char "
+      "mem[65536];unsigned long long "
+      "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
+      "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,x,y,t,k,h,addr;\n");
 #ifdef ZIRAN_ASM_ARM32_VECTOR
   A32_OUT("unsigned long long fpscr=0;\n");
   if (!a32_vector_init(s)) {
@@ -951,6 +1033,7 @@ static int a32_generate(a32_state *s) {
   if (!instructions) {
     return 0;
   }
+  unsigned next = (pos + 3) & ~3u;
   /* Label-only lines take the address of the following statement. */
   int code = 0;
   for (int i = s->count - 1; i >= 0; i--) {
@@ -972,7 +1055,8 @@ static int a32_generate(a32_state *s) {
     pos = l->address;
     for (int j = 0; j < l->count; j++) {
       unsigned value;
-      if (!a32_constant(s, l->arg[j], &value)) {
+      if (!a32_constant(s, l->arg[j], &value) &&
+          (width != 4 || !a32_pool(s, l->arg[j], &next, &value))) {
         return 0;
       }
       for (int b = 0; b < width; b++) {
@@ -1002,6 +1086,13 @@ static int a32_generate(a32_state *s) {
     if (op && a32_in("bl blx", op)) {
       A32_OUT("if(r15==%d)goto L%d;\n", i + 2, i + 1);
     }
+  }
+  /* AAPCS returns the full int in r0, including EOF. A tail branch keeps LR. */
+  if (s->console & 1) {
+    A32_OUT("if(r15==131072){r0=(unsigned)putchar((int)r0);r15=r14;goto dispatch;}\n");
+  }
+  if (s->console & 2) {
+    A32_OUT("if(r15==131076){r0=(unsigned)getchar();r15=r14;goto dispatch;}\n");
   }
   A32_OUT("abort();return 1;}\n");
   return 1;

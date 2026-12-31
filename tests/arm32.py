@@ -14,7 +14,55 @@ __attribute__((noinline)) unsigned squares(unsigned x) {
 }
 int main(void) { return squares(seed) + 2; }
 """
+PIC = b"""
+extern int putchar(int), getchar(void);
+volatile unsigned seed = 7;
+static volatile unsigned offset = 3;
+int main(void) { return putchar(getchar() + seed + offset); }
+"""
+
+# Linux EABI reference routines for the freestanding QEMU executable.
+START = b"""
+.global _start
+_start: bl main
+mov r7,#1
+svc #0
+.weak putchar, getchar
+.type putchar,%function
+putchar:
+    push {r0,r7}
+    mov r1,sp
+    mov r0,#1
+    mov r2,#1
+    mov r7,#4
+    svc #0
+    b result
+.type getchar,%function
+getchar:
+    push {r0,r7}
+    mov r1,sp
+    mov r0,#0
+    mov r2,#1
+    mov r7,#3
+    svc #0
+result:
+    cmp r0,#1
+    ldrbeq r0,[sp]
+    mvnne r0,#0
+    add sp,sp,#4
+    pop {r7}
+    bx lr
+"""
 CASES = {
+    'plt': 'push {r4,lr}; bl getchar(PLT); pop {r4,lr}; b putchar(PLT)',
+    'conditional_tail': 'mov r0,#65; cmp r0,#65; bne putchar; beq getchar',
+    'echo': 'push {r4,lr}; mov r4,#7; bl getchar; bl putchar; add r0,r4,r0; pop {r4,pc}',
+    'put_tail': 'movw r0,#321; b putchar',
+    'get_tail': 'b getchar',
+    'eof': 'push {r4,lr}; bl getchar; bl getchar; lsr r0,r0,#24; pop {r4,pc}',
+    'stdio_ptr': 'push {r4,lr}; ldr r4,=getchar; blx r4; ldr r4,=putchar; blx r4; pop {r4,pc}; .ltorg',
+    'local': 'push {r4,lr}; bl getchar; bl putchar; pop {r4,pc}; getchar: mov r0,#39; bx lr; putchar: add r0,r0,#3',
+    'pool': 'ldr r0,word; bx lr; .align 2; word: .word 259; .ltorg',
     'quoted': 'ldr r1,=msg; ldrb r0,[r1,#5]; bx lr; .data; msg: .asciz "a@;//Z"; .text',
     'escape': r'ldr r1,=msg; ldrb r0,[r1,#1]; bx lr; .data; msg: .ascii "x\123\n"; .text',
     'common': '.comm buf,16,4; ldr r1,=buf; mov r2,#51; str r2,[r1]; ldr r0,[r1]',
@@ -47,7 +95,10 @@ def compare(tmp, name, mode, body):
     prefix = '.syntax unified\n.arch armv7-a\n.arch_extension idiv\n.text\n'
     prefix += '.thumb\n.thumb_func\n' if mode == 'thumb' else '.arm\n'
     src = tmp / f'{name}-{mode}.arm.s'
-    if body is None:
+    if name.startswith('pic'):
+        run(['clang-19', '--target=armv7-linux-gnueabi', '-m' + mode, '-fPIC',
+             '-' + name[3:], '-S', '-x', 'c', '-', '-o', src], input=PIC, check=True)
+    elif body is None:
         run(['clang-19', '--target=armv7-linux-gnueabi', '-m' + mode, '-fno-pic',
              '-' + name, '-S', '-x', 'c', '-', '-o', src], input=GENERATED, check=True)
     else:
@@ -55,14 +106,14 @@ def compare(tmp, name, mode, body):
     obj = tmp / 'arm.o'
     run(['clang-19', '--target=armv7-linux-gnueabi', '-c', src, '-o', obj], check=True)
     run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', obj, '-o', tmp / 'ref'], check=True)
-    expected = run(['qemu-arm', tmp / 'ref'], timeout=5)
+    expected = run(['qemu-arm', tmp / 'ref'], timeout=5, input=b'K', capture_output=True)
     assert expected.returncode >= 0, src
     image = src.with_suffix('.zx')
     run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image], check=True, stdout=-1)
     src.unlink()
     run([BUILD.parent / 'spec/zx-spec/build/zx01-check', image], check=True, stdout=-1)
-    actual = run([BUILD / 'ziran-run', image], timeout=5, capture_output=True)
-    assert actual.returncode == expected.returncode and not actual.stderr, (src, expected, actual)
+    actual = run([BUILD / 'ziran-run', image], timeout=5, input=b'K', capture_output=True)
+    assert actual.returncode == expected.returncode and actual.stdout == expected.stdout and not actual.stderr, (src, expected, actual)
 
 
 if __name__ == '__main__':
@@ -70,18 +121,19 @@ if __name__ == '__main__':
         tmp = Path(folder)
         run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c', '-o', tmp / 'lower'], check=True)
         run(['clang-19', '--target=armv7-linux-gnueabi', '-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'],
-            input=b'.global _start\n_start: bl main\nmov r7,#1\nsvc #0\n', check=True)
+            input=START, check=True)
         for mode in ('arm', 'thumb'):
             for level in ('O0', 'O2', 'Os'):
                 compare(tmp, level, mode, None)
+                compare(tmp, 'pic' + level, mode, None)
             for name, body in CASES.items():
                 compare(tmp, name, mode, body)
             tag = '.thumb_func; ' if mode == 'thumb' else ''
             compare(tmp, 'indirect', mode, 'push {r4,lr}; ldr r4,=func; blx r4; pop {r4,pc}; ' + tag + 'func: mov r0,#55')
             pred = 'ite eq; ' if mode == 'thumb' else ''
             compare(tmp, 'predicate', mode, 'mov r0,#0; cmp r0,#0; ' + pred + 'moveq r0,#37; movne r0,#12')
-        for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid',
+        for bad in ('', 'udf #0', 'b missing', 'bl putchar_extra', 'b getchar(PLT)junk', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid',
                     'ldr r0,[r1', 'push {r1', '.ascii "unterminated', 'pop r2}'):
             result = run([tmp / 'lower'], input=bad.encode(), capture_output=True)
             assert result.returncode == 1 and not result.stdout and b'ARM line' in result.stderr
-    print(f'{2 * (len(CASES) + 5)} ARM/Thumb images match QEMU')
+    print(f'{2 * (len(CASES) + 8)} ARM/Thumb images match QEMU')
