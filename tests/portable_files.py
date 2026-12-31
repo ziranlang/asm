@@ -108,7 +108,7 @@ def verify(command, path, data, restricted):
                            0, s.st_rdev, len(data), s.st_blksize, s.st_blocks), fields
     assert fields[-3:] == (0, 0, 0)
     for i, stamp in [(13, s.st_mtime_ns), (15, s.st_ctime_ns)]:
-        assert 0 <= fields[i+1] < 10**9 and abs(fields[i]*10**9 + fields[i+1] - stamp) < 1000
+        assert 0 <= fields[i+1] < 10**9 and fields[i]*10**9 + fields[i+1] == stamp
     assert path.read_bytes() == data and not path.with_suffix('.absent').exists()
     print(command[0].name, len(data), 'bytes, stat, offsets, close and descriptor reuse passed')
 

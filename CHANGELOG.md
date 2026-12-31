@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Preserve nanosecond file times and use sandbox-compatible directory and atomic save operations.
 - Share size-sealed Linux memory files across renderer processes without per-pixel file I/O.
 - Apply Linux x86-64 renderer restrictions with Landlock and seccomp from NASM and saved ZX.
 - Run Linux NASM renderer children with shared framebuffers, paired sockets, wait status and signal cleanup.
@@ -8,6 +9,7 @@
 - Link multiple NASM files from the SDK command line with private sections, indexed symbols and checked indirect branches and returns.
 - Read live x86 CPU features and XCR0 on Linux x86-64 and lower PAUSE to the ZX spin hint.
 - Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.
+- Link GCC and Clang position-independent ARM, Thumb and AArch64 data references and lower vector masks in compiled pixel loops.
 - Build ARMv7 and Thumb DSP, NEON structured loads and stores, widening, narrowing and VFP fixed-point conversions. AArch64 supports scalar and vector half precision, widening fused arithmetic and rounding modes with exception flags.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
 - Link NASM files with read-only text literals, relative dispatch tables, grouped indexes, immediate masks and qword pushes.

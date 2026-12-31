@@ -108,7 +108,8 @@ static int lower_files_prelude(Assembler *a) {
         if (e) return e;
         if (nr == 258) return file_request(zxv_record("file", zxv_string("mkdir"), "path", name,
                                                       "mode", zxv_number(mode)), &value);
-        if (nr == 263) return file_request(zxv_record("file", zxv_string("unlink"), "path", name), &value);
+        if (nr == 263) return file_request(zxv_record("file", zxv_string(mode ? "rmdir" : "unlink"),
+                                                      "path", name), &value);
         e = file_name(dest, &to);
         if (e) return e;
         return file_request(zxv_record("file", zxv_string("rename"), "path", name, "to", to), &value);
@@ -117,11 +118,6 @@ static int lower_files_prelude(Assembler *a) {
     ASM_FILE_C(
       static double file_field(zx_value info, const char *key) {
         return zxv_as_number(zxv_get(info, zxv_string(key)));
-      }
-      static void file_timestamp(FileWord *out, double ms) {
-        double s = floor(ms / 1000.0);
-        out[0] = (FileWord)(long long)s;
-        out[1] = (FileWord)((ms - s * 1000.0) * 1000000.0);
       }
       static int file_info(int fd, const char *path, FileInfo *out) {
         zx_value info;
@@ -141,13 +137,16 @@ static int lower_files_prelude(Assembler *a) {
         out->mode = (FileWord)file_field(info, "mode");
         out->uid = (FileWord)file_field(info, "uid");
         out->gid = (FileWord)file_field(info, "gid");
-        out->rdev = 0;
+        out->rdev = (FileWord)file_field(info, "rdev");
         out->size = (FileWord)file_field(info, "size");
         out->blocksize = (FileWord)file_field(info, "blksize");
         out->blocks = (FileWord)file_field(info, "blocks");
-        file_timestamp(out->times, file_field(info, "atimeMs"));
-        file_timestamp(out->times + 2, file_field(info, "mtimeMs"));
-        file_timestamp(out->times + 4, file_field(info, "ctimeMs"));
+        out->times[0] = (FileWord)(long long)file_field(info, "atimeSec");
+        out->times[1] = (FileWord)file_field(info, "atimeNs");
+        out->times[2] = (FileWord)(long long)file_field(info, "mtimeSec");
+        out->times[3] = (FileWord)file_field(info, "mtimeNs");
+        out->times[4] = (FileWord)(long long)file_field(info, "ctimeSec");
+        out->times[5] = (FileWord)file_field(info, "ctimeNs");
         return 0;
       }
     ),
@@ -176,9 +175,9 @@ static int lower_files_prelude(Assembler *a) {
       }
       static int file_sync(int fd) { return fsync(fd) ? -errno : 0; }
       static int file_change(unsigned nr, const char *path, const char *dest, unsigned mode) {
-        if (nr == 258) return mkdir(path, mode) ? -errno : 0;
-        if (nr == 263) return unlink(path) ? -errno : 0;
-        return rename(path, dest) ? -errno : 0;
+        if (nr == 258) return mkdirat(AT_FDCWD, path, mode) ? -errno : 0;
+        if (nr == 263) return unlinkat(AT_FDCWD, path, mode ? AT_REMOVEDIR : 0) ? -errno : 0;
+        return renameat(AT_FDCWD, path, AT_FDCWD, dest) ? -errno : 0;
       }
       static int file_release(int fd) { return close(fd) ? -errno : 0; }
       static int file_fetch(int fd, unsigned char *buf, unsigned count, FileWord pos) {
@@ -309,8 +308,8 @@ static int lower_files_prelude(Assembler *a) {
             e = file_path(st, mode, dest);
             if (e) return e;
           }
-          if (nr == 263 && flags) return 0ULL - EINVAL;
-          if (nr != 257) return file_change(nr, path, dest, flags & 511);
+          if (nr == 263 && flags && flags != 512) return 0ULL - EINVAL;
+          if (nr != 257) return file_change(nr, path, dest, nr == 263 ? flags : flags & 511);
           if (flags & ~(FILE_ACCESS | FILE_CREATE | FILE_EXCL | FILE_TRUNC | FILE_APPEND |
                         FILE_DIRECTORY | FILE_NOFOLLOW | FILE_CLOEXEC)) return 0ULL - EINVAL;
           if ((flags & FILE_ACCESS) == 3) return 0ULL - EINVAL;

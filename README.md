@@ -83,8 +83,11 @@ fixed-point conversions and widening fused multiply-add and subtract.
 `tests/arm32_vfp.py` and `tests/arm32_fixed.py` compare ARMv7 and Thumb scalar
 VFP arithmetic and fixed-point conversions against QEMU, including FPSCR
 flags and 16- and 32-bit fixed-point values. Exception traps are unsupported.
-The SDK's
-`tests/asm-roundtrip/` checks reassembled exports on all four architectures.
+`tests/arm32_gcc_pic.py` and `tests/arm64-pic.py` exercise statically linked
+position-independent GCC and Clang inputs with global offset tables, external
+data and indirect callbacks. `tests/arm64-color.py` compares color conversion
+and packed RGB output, including unaligned buffers and reversed strides.
+The SDK's `tests/asm-roundtrip/` checks reassembled exports on all four architectures.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
 `global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
@@ -160,7 +163,9 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   `fsync` (74), `ftruncate` (77), `mkdirat` (258), `unlinkat` (263) and
   `renameat` (264). Guest descriptors are independent of inherited host
   descriptors. File transfers return up to 16 KiB per call. SDK file positions
-  must fit exactly in 53 bits. Timestamps use the provider's millisecond values.
+  must fit exactly in 53 bits. Stat results retain the provider's nanoseconds.
+  `unlinkat` accepts `AT_REMOVEDIR` for empty directories. The host uses the
+  same `*at` calls under the Voyager browser's seccomp policy.
 - Private `mmap` (9) and `munmap` (11) use 4 KiB guest pages between 4 and
   8 GiB. Anonymous pages start zeroed. A regular file mapping accepts a
   page-aligned offset and reads pages on demand. Closing or reusing the

@@ -14,18 +14,54 @@ folder: db "state",0
 path: db "state/tmp",0
 final: db "state/data",0
 old: db "old",0
+scratch: db "empty",0
+; Reject legacy rename, mkdir, rmdir and unlink as in the Voyager sandbox.
+; The guest and both providers must use the *at operations.
+filter:
+    dw 32
+    db 0,0
+    dd 0
+    dw 21
+    db 3,0
+    dd 82
+    dw 21
+    db 2,0
+    dd 83
+    dw 21
+    db 1,0
+    dd 84
+    dw 21
+    db 0,1
+    dd 87
+    dw 6
+    db 0,0
+    dd 0x0005000d
+    dw 6
+    db 0,0
+    dd 0x7fff0000
 payload: db 65,0,255,66
 section .bss
 buf: resb 6
+program: resq 2
 section .text
 main:
 push rbx
+xor r8d,r8d
+mov word [rel program],7
+lea rax,[rel filter]
+mov [rel program+8],rax
 ''']
 
     def op(nr, fd, p, n, expected, offset=0):
         setup = f'lea r10,[rel {offset}]' if isinstance(offset, str) else f'mov r10,{offset}'
         code.append(f'mov ebx,{len(code)}\n{setup}\n' + call(nr, fd, p, n, expected))
 
+    op(157, 38, 1, 0, 0)
+    op(317, 1, 0, '@program', 0)
+    op(258, -100, '@scratch', 448, 0)
+    op(263, -100, '@scratch', 512, 0)
+    op(263, -100, '@scratch', 512, -2)
+    op(263, -100, '@old', 512, -20)
     op(258, -100, '@folder', 511, 0)
     op(257, -100, '@path', 193, 3, 438)
     op(257, -100, '@path', 193, -17, 438)
@@ -83,6 +119,7 @@ push rbx
     op(257, -100, '@old', 577, 3, 384)
     op(8, 3, 0, 2, 0)
     op(3, 3, 0, 0, 0)
+    op(263, -100, '@folder', 512, -39)
     op(263, -100, '@old', 0, 0)
     return ''.join(code) + 'xor ebx,ebx\nfailed: mov eax,ebx\npop rbx\nret\n'
 
