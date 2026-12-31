@@ -6,7 +6,11 @@ from tempfile import TemporaryDirectory
 from arm32 import BUILD, HERE, START
 
 MASK = 0xffffffff
-BAD = ('smmul r0,r1', 'smmulr r0,r1,r2,r3', 'smmls r0,r1,r2', 'smmlar r0,r1,r2,pc',
+BAD = ('pkhbt r0,r1', 'pkhtb r0,r1,pc', 'pkhbt r0,r1,r2,lsl #32',
+       'pkhtb r0,r1,r2,asr #0', 'pkhtb r0,r1,r2,asr #33', 'pkhbt r0,r1,r2,asr #8',
+       'pkhtb r0,r1,r2,lsl #1', 'pkhbt r0,r1,r2,lsl r3', 'pkhtbs r0,r1,r2',
+       '.thumb; pkhbt sp,r1,r2', 'pkhtb r0,r1,r2,asr',
+       'smmul r0,r1', 'smmulr r0,r1,r2,r3', 'smmls r0,r1,r2', 'smmlar r0,r1,r2,pc',
        'smmlss r0,r1,r2,r3', 'umaal r0,r0,r1,r2', 'umaals r0,r1,r2,r3',
        '.thumb; smmla r0,r1,sp,r2', 'umaal r0,r1,r2,#1',
        'uxtab r0,r1', 'uxtah r0,r1,#1', 'sxtab r0,r1,r2,ror #1',
@@ -80,7 +84,23 @@ def high_products():
         yield init, 'umaal r1,r2,r2,r1', {'r1': total, 'r2': total >> 32}, 0x90, 0x90
 
 
+def packing():
+    x = 0x1234abcd
+    for y in (0x87654321, 0x76543210):
+        init = load('r1', x) + load('r2', y)
+        for op, kind, shifts in (('pkhbt', 'lsl', (None, 0, 1, 16, 31)),
+                                 ('pkhtb', 'asr', (None, 1, 16, 29, 32))):
+            for shift in shifts:
+                suffix = '' if shift is None else f',{kind} #{shift}'
+                if kind == 'lsl':
+                    value = (x & 65535) | ((y << (shift or 0)) & 0xffff0000)
+                else:
+                    value = (x & 0xffff0000) | ((signed(y, 32) >> (shift or 0)) & 65535)
+                yield init, f'{op} r2,r1,r2{suffix}', {'r2': value}, 0xb8, 0xb8
+
+
 def cases():
+    yield from packing()
     yield from high_products()
     yield from saturation()
     source, base = 0x82fe7fc1, 0xf00ffff9

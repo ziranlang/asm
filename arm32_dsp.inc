@@ -11,6 +11,30 @@ static int a32_dsp_reg(const a32_state *s, const char *name) {
   return r == 15 || (s->lines[s->index].thumb && r == 13) ? -1 : r;
 }
 
+static int a32_pack(a32_state *s, const char *op, char **a, int count) {
+  if (count != 3 && count != 5) {
+    return 0;
+  }
+  int dst = a32_dsp_reg(s, a[0]), lhs = a32_dsp_reg(s, a[1]),
+      rhs = a32_dsp_reg(s, a[2]);
+  int top = op[3] == 't';
+  unsigned shift = 0;
+  if (dst < 0 || lhs < 0 || rhs < 0 ||
+      (count == 5 && (strcmp(a[3], top ? "asr" : "lsl") || *a[4] == '=' ||
+                      !a32_number(a[4], &shift) || shift < (unsigned)top ||
+                      shift > (top ? 32u : 31u)))) {
+    return 0;
+  }
+  /* Without an ASR, PKHTB is PKHBT with its source operands exchanged. */
+  if (top) {
+    return a32_emit(s,
+                    "y=(r%d^2147483648u)-2147483648u;"
+                    "r%d=(r%d&4294901760u)|((y>>%u)&65535u);",
+                    rhs, dst, lhs, shift);
+  }
+  return a32_emit(s, "r%d=(r%d&65535u)|((r%d<<%u)&4294901760u);", dst, lhs, rhs, shift);
+}
+
 #define A32_HIGH_MULTIPLY "smmul smmulr smmla smmlar smmls smmlsr umaal"
 
 static int a32_high_multiply(a32_state *s, const char *op, char **a, int count) {
