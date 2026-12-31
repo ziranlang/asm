@@ -545,7 +545,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return a32_extract(s, type, a, count);
   }
   if (a32_in("vtbl vtbx", op)) {
-    return !strcmp(type, "8") && a32_table(s, op, a, count);
+    return count == 1 && a32_in("8 i8 u8 s8 p8", type) && a32_table(s, op, a[0]);
   }
   /* Permutations and lane copies operate on bits regardless of element type. */
   if (a32_in("vzip vuzp vtrn vswp vdup", op) ||

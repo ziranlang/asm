@@ -48,39 +48,42 @@ static int a32_extract(a32_state *s, const char *type, char **a, int count) {
 
 /* VTBL zeroes missing bytes. VTBX preserves them from the old destination.
  * The table can overlap either the index vector or the result. */
-static int a32_table(a32_state *s, const char *op, char **a, int count) {
-  if (count < 3 || count > 6) {
+static int a32_table(a32_state *s, const char *op, char *p) {
+  if (tolower((unsigned char)*p) != 'd') {
     return 0;
   }
-  a32_vec d = a32_vreg(a[0]), index = a32_vreg(a[count - 1]);
-  char *dash = strchr(a[1], '-');
-  if (dash) {
-    *dash++ = 0;
-  }
-  a32_vec first = a32_vreg(a[1]);
-  if (d.size != 64 || first.size != 64 || index.size != 64) {
+  a32_vec d = {a32_structure_reg(&p, 1), 64, 0};
+  if (d.base < 0 || !a32_take(&p, ',')) {
     return 0;
   }
-  int regs = count - 2;
-  if (dash) {
-    a32_vec end = a32_vreg(dash);
-    regs = end.base - first.base + 1;
-    if (count != 3 || end.size != 64 || regs < 1 || regs > 4) {
+  a32_structure_list list = {0};
+  if (*p == '{') {
+    if (!a32_structure_regs(&p, &list, 8) || list.lane != -1) {
       return 0;
     }
-  } else {
-    for (int i = 1; i < regs; ++i) {
-      a32_vec next = a32_vreg(a[i + 1]);
-      if (next.size != 64 || next.base != first.base + i) {
+    for (int i = 1; i < list.count; i++) {
+      if (list.reg[i] != list.reg[0] + i) {
         return 0;
       }
     }
+  } else {
+    /* A bare Q operand names only its low D register in Clang's assembler.
+     * The braced list above expands Q operands to both D registers. */
+    list.reg[0] = a32_structure_reg(&p, 1);
+    list.count = 1;
+    if (list.reg[0] < 0 || !a32_take(&p, ',')) {
+      return 0;
+    }
   }
-  if (!a32_vread(s, index, "B", 8) || !a32_vread(s, d, "D", 8)) {
+  /* An unbraced Q index likewise selects the low D register. */
+  a32_vec index = {a32_structure_reg(&p, 1), 64, 0};
+  if (index.base < 0 || *p || !a32_vread(s, index, "B", 8) ||
+      !a32_vread(s, d, "D", 8)) {
     return 0;
   }
   A32_OUT("read_lanes(A,%d,8,%d);for(vi=0;vi<8;++vi)R[vi]=B[vi]<%d?A[B[vi]]:%s;",
-          first.base, regs * 64, regs * 8, !strcmp(op, "vtbx") ? "D[vi]" : "0");
+          list.reg[0], list.count * 64, list.count * 8,
+          !strcmp(op, "vtbx") ? "D[vi]" : "0");
   return a32_vwrite(s, d, 8);
 }
 
