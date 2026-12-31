@@ -566,6 +566,31 @@ static int as_att_mem(Assembler *a, char *s, Operand *v) {
   return !*s || as_value(a, s, v, 0);
 }
 
+/* NASM distributes a scale across an index and constant displacement.
+ * Keep the original address width and let the encoder check the final SIB. */
+static int nasm_scaled_index(Operand *v, char *group, char *scale) {
+  size_t n = strlen(group);
+  if (n < 3 || group[n - 1] != ')' || v->index >= 0 || !as_scale(scale, v)) {
+    return 0;
+  }
+  group[n - 1] = 0;
+  char *reg = as_strip(group + 1);
+  char *end = (char *)nasm_token(reg);
+  const char *rest = gas_space(end);
+  int64_t delta = 0;
+  if (*rest && ((*rest != '+' && *rest != '-') || !asm_eval(rest, &delta))) {
+    return 0;
+  }
+  *end = 0;
+  int index = as_address_reg(reg, v);
+  if (index < 0 || index >= 16 || v->address == 16) {
+    return 0;
+  }
+  v->index = index;
+  v->value = (int64_t)((uint64_t)v->value + (uint64_t)delta * (unsigned)v->scale);
+  return 1;
+}
+
 static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
   int64_t constant;
   char *star = strchr(s, '*');
@@ -576,6 +601,14 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
   if (star) {
     *star = 0;
     char *left = as_strip(s), *right = as_strip(star + 1);
+    if (a->nasm && sign > 0) {
+      if (*left == '(' && !asm_eval(left, &constant)) {
+        return nasm_scaled_index(v, left, right);
+      }
+      if (*right == '(' && !asm_eval(right, &constant)) {
+        return nasm_scaled_index(v, right, left);
+      }
+    }
     int index = as_address_reg(left, v);
     if (index == -1) {
       index = as_address_reg(right, v);
@@ -1101,6 +1134,17 @@ static int as_instruction(Assembler *a, char *op, char *args) {
               : as_operand(a, parts[i], &v[index],
                            (branch && (!mask_branch || index == 1)) || far_indirect))) {
       return as_fail(a, "invalid operand");
+    }
+  }
+  /* Narrow the complement of an in-range NASM bit mask to its destination
+   * width. Other immediates still go through the encoder's range checks. */
+  if (a->nasm && n == 2 && *parts[1] == '~' && v[1].kind == IMM && !v[1].symbol &&
+      (v[0].width == 8 || v[0].width == 16 || v[0].width == 32) &&
+      (!strcmp(op, "and") || !strcmp(op, "or") || !strcmp(op, "xor") ||
+       !strcmp(op, "test"))) {
+    int64_t modulus = INT64_C(1) << v[0].width;
+    if (v[1].value < 0 && v[1].value >= -modulus) {
+      v[1].value += modulus;
     }
   }
   if (control >= 0) {
