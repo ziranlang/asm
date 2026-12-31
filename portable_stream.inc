@@ -5,9 +5,9 @@ static int lower_stream_prelude(Assembler *a) {
   static const char *const parts[] = {
     "#if defined(__ZIRAN__) || defined(ZIRAN_STDLIB_H)\n",
     ASM_STREAM_C(
-      static int stream_open(int family, int nonblock) {
+      static int stream_open(int family, int nonblock, int udp) {
         zx_value value;
-        int e = file_request(zxv_record("file", zxv_string("stream:open"),
+        int e = file_request(zxv_record("file", zxv_string(udp ? "stream:udp:open" : "stream:open"),
                       "family", zxv_number(family), "nonblock", zxv_number(nonblock)), &value);
         if (e) return e;
         if (!zxv_is_number(value)) return -EIO;
@@ -58,9 +58,9 @@ static int lower_stream_prelude(Assembler *a) {
     ),
     "#else\n#include <poll.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <stddef.h>\n",
     ASM_STREAM_C(
-      static int stream_open(int family, int nonblock) {
+      static int stream_open(int family, int nonblock, int udp) {
         int fd = socket(family == 1 ? AF_UNIX : AF_INET,
-                        SOCK_STREAM | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), 0);
+                        (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), 0);
         return fd < 0 ? -errno : fd;
       }
       static int stream_connect(int fd, unsigned char *name, unsigned n) {
@@ -122,7 +122,7 @@ static int lower_stream_prelude(Assembler *a) {
         if (protocol) return -EPROTONOSUPPORT;
         int slot = guest_free_slot();
         if (slot < 0) return -EMFILE;
-        int h = stream_open(1, !!(type & 2048));
+        int h = stream_open(1, !!(type & 2048), 0);
         if (h < 0) return h;
         guest_handle[slot] = h;
         guest_kind[slot] = GUEST_UNIX;
@@ -132,12 +132,14 @@ static int lower_stream_prelude(Assembler *a) {
     ASM_STREAM_C(
       static FileWord guest_stream(FileWord *st, unsigned nr, int slot, FileWord p, FileWord n) {
         if (slot < 0) return -EBADF;
-        if (guest_kind[slot] != GUEST_UNIX && guest_kind[slot] != GUEST_TCP) return -ENOTSOCK;
+        if (guest_kind[slot] != GUEST_UNIX && guest_kind[slot] != GUEST_TCP &&
+            guest_kind[slot] != GUEST_UDP) return -ENOTSOCK;
         int h = guest_handle[slot];
         if (nr == 3) {
           guest_kind[slot] = 0;
           return stream_close(h);
         }
+        if (guest_kind[slot] == GUEST_UDP) return -ENOSYS;
         if (nr == 42) {
           unsigned char path[108];
           if (n < 3 || n > 110) return -EINVAL;
