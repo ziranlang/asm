@@ -1,7 +1,7 @@
 # Changelog
 
 ## [Unreleased]
-- Start Linux NASM programs at `_start` with arguments, environment, console I/O, read-only files, anonymous memory, clocks, Unix streams and IPv4 TCP clients.
+- Start Linux NASM programs at `_start` with arguments, environment, console I/O, file reads, writes, append and truncation, anonymous memory, clocks, Unix streams and IPv4 TCP clients.
 - Link multiple NASM files from the SDK command line with private sections, indexed symbols and checked indirect branches and returns.
 - Read live x86 CPU features and XCR0 on Linux x86-64 and lower PAUSE to the ZX spin hint.
 - Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.

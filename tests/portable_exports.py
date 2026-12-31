@@ -19,7 +19,7 @@ def units():
     canvas_info += canvas[canvas.index('\ncanvas_get_info:'):canvas.index('\ncanvas_reset_all:')]
     driver = '''%include "syscall.inc"
 %include "abi.inc"
-extern sys_openat, sys_write_all, sys_close, sys_pwrite64, sys_pread64
+extern sys_openat, sys_write_all, sys_close, sys_pwrite64, sys_pread64, sys_ftruncate
 extern audio_write_wav, png_encode, mem_free_pages, pdf_export_file
 global main, canvas_get_info
 section .rodata
@@ -66,6 +66,11 @@ main:
     call sys_openat
     cmp rax,3
     jne .done
+    mov edi,3
+    mov esi,17008
+    call sys_ftruncate
+    test rax,rax
+    jnz .done
     mov byte [rel buffer+16999],123
     mov edi,3
     lea rsi,[rel buffer]
@@ -110,7 +115,7 @@ def verify(work, *command):
     assert data['out.wav'].startswith(b'RIFF') and data['out.wav'][8:12] == b'WAVE'
     assert data['out.png'].startswith(b'\x89PNG\r\n\x1a\n')
     assert data['out.pdf'].startswith(b'%PDF-1.4') and data['out.pdf'].rstrip().endswith(b'%%EOF')
-    assert data['state'] == bytes(17006) + b'{'
+    assert data['state'] == bytes(17006) + b'{\x00'
     print(command[0].name, {k: len(v) for k, v in data.items()}, flush=True)
     return data
 

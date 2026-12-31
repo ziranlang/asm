@@ -86,6 +86,16 @@ static int lower_files_prelude(Assembler *a) {
         if (e) return e;
         return zxv_is_number(value) ? (int)zxv_as_number(value) : -EIO;
       }
+      static int file_resize(int fd, FileWord length) {
+        zx_value value;
+        return file_request(zxv_record("file", zxv_string("fd:ftruncate"), "fd", zxv_number(fd),
+                                       "length", zxv_number((double)length)), &value);
+      }
+      static FileWord file_tell(int fd) {
+        zx_value value;
+        int e = file_request(zxv_record("file", zxv_string("fd:tell"), "fd", zxv_number(fd)), &value);
+        return e || !zxv_is_number(value) ? 9007199254740992ULL : (FileWord)zxv_as_number(value);
+      }
       static int file_sync(int fd) {
         zx_value value;
         return file_request(zxv_record("file", zxv_string("fd:fsync"), "fd", zxv_number(fd)), &value);
@@ -151,6 +161,16 @@ static int lower_files_prelude(Assembler *a) {
           n = pos < 0 ? write(fd, buf, count) : pwrite(fd, buf, count, (off_t)pos);
         } while (n < 0 && errno == EINTR);
         return n < 0 ? -errno : (int)n;
+      }
+      static int file_resize(int fd, FileWord length) {
+        if (sizeof(off_t) == 4 && length > 2147483647ULL) return -EOVERFLOW;
+        int status;
+        do { status = ftruncate(fd, (off_t)length); } while (status < 0 && errno == EINTR);
+        return status ? -errno : 0;
+      }
+      static FileWord file_tell(int fd) {
+        off_t pos = lseek(fd, 0, SEEK_CUR);
+        return pos < 0 ? 9007199254740992ULL : (FileWord)pos;
       }
       static int file_sync(int fd) { return fsync(fd) ? -errno : 0; }
       static int file_change(unsigned nr, const char *path, const char *dest, unsigned mode) {
@@ -253,11 +273,7 @@ static int lower_files_prelude(Assembler *a) {
           for (int i = 0; i < len; ++i) mem_access(st, p+i, 1, 1, buf[i]);
         }
         if (len > 0 && !positioned) {
-          if (append) {
-            FileInfo s;
-            int e = file_info(fd, NULL, &s);
-            file_pos[slot] = e ? 9007199254740992ULL : s.size;
-          } else file_pos[slot] += len;
+          file_pos[slot] = append ? file_tell(fd) : pos + len;
         }
         return len;
       }
@@ -303,6 +319,11 @@ static int lower_files_prelude(Assembler *a) {
         slot = guest_slot(arg);
         if (slot < 0 || guest_kind[slot] != GUEST_FILE) return 0ULL - EBADF;
         if (nr <= 1 || nr == 17 || nr == 18) return file_transfer(st, slot, p, n, nr, mode);
+        if (nr == 77) {
+          if (!(file_flags[slot] & FILE_ACCESS) || (p >> 63)) return 0ULL - EINVAL;
+          if (p > 9007199254740991ULL) return 0ULL - EOVERFLOW;
+          return file_resize(guest_handle[slot], p);
+        }
         if (nr == 74) return file_sync(guest_handle[slot]);
         if (nr == 8) return file_seek(slot, p, (unsigned)n);
         if (nr == 5) return file_stat_out(st, p, guest_handle[slot], NULL);

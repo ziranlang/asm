@@ -59,7 +59,7 @@ static int lower_syscall_prelude(Assembler *a) {
                        "if(nr==42||((nr<=1||nr==3)&&slot>=0&&guest_kind[slot]!=GUEST_FILE))"
                        "return guest_stream(st,nr,slot,b,c);\n") &&
          lower_emit(a, "if(nr==257||nr==258||nr==263||nr==264||nr==3||nr==4||nr==5||nr==8||"
-                       "nr==17||nr==18||nr==74||(nr<=1&&(unsigned)a>=3))"
+                       "nr==17||nr==18||nr==74||nr==77||(nr<=1&&(unsigned)a>=3))"
                        "return guest_files(st,nr,a,b,c,d);"
                        "return console_io(st,nr,(unsigned)a,b,c);}\n");
 }
