@@ -48,7 +48,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='arm64-switch-') as folder:
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
-        for expr in ('(main-missing)>>2', '(missing-main)>>2', '(main-main)>>9', 'main-data'):
+        for expr in ('(main-missing)>>2', '(missing-main)>>2', '(main-main)>>9', '(main-data)>>2'):
             reloc['reject'](lower, '.data\ndata: .word ' + expr)
         for opt in ('-O0', '-O2'):
             fx['verify'](tmp, True, lower, *workload(opt))

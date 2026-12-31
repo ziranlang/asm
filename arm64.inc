@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Keep code pointers disjoint from guest memory, including the initial SP. */
+enum { a64_text_base = 65540 };
+
 enum { a64_copy, a64_move, a64_fill, a64_compare, a64_bcmp, a64_search, a64_nmemory };
 
 enum { a64_private, a64_local, a64_weak, a64_common, a64_global };
@@ -466,8 +469,11 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
   if (value > UINT32_MAX) {
     return 0;
   }
+  if (l && !l->data && value < a64_text_base) {
+    return 0;
+  }
   if (l && !l->data && value < u->text_end) {
-    u->targets[value / 4] = 1;
+    u->targets[(value - a64_text_base) / 4] = 1;
   }
   if (got) {
     unsigned *slot = l ? &l->got : &weak->got;
@@ -1130,8 +1136,11 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     a64_emit(u, "a=r%d;", d);
+    if (strcmp(op, "ret")) {
+      a64_emit(u, "if(!a)abort();");
+    }
     if (!strcmp(op, "blr")) {
-      u->targets[u->pc / 4 + 1] = 1;
+      u->targets[(u->pc - a64_text_base) / 4 + 1] = 1;
       a64_emit(u, "r30=%u;", u->pc + 4);
     }
     if (strcmp(op, "ret") || d != 30) {
@@ -1153,7 +1162,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
      * BL still writes LR. No external function body is synthesized. */
     if (!l && n == 1 && a64_is(op, "bl b") && a64_weak_ref(u, v[0])) {
       if (!strcmp(op, "bl")) {
-        u->targets[u->pc / 4 + 1] = 1;
+        u->targets[(u->pc - a64_text_base) / 4 + 1] = 1;
         a64_emit(u, "r30=%u;", u->pc + 4);
       }
       return 1;
@@ -1165,7 +1174,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
      * W0. BL installs a continuation, whereas B keeps the incoming LR. */
     if (!l && n == 1 && a64_is(op, "bl b") && a64_is(v[0], "putchar getchar")) {
       if (!strcmp(op, "bl")) {
-        u->targets[u->pc / 4 + 1] = 1;
+        u->targets[(u->pc - a64_text_base) / 4 + 1] = 1;
         a64_emit(u, "r30=%u;", u->pc + 4);
       }
       a64_emit(u, "r0=(unsigned)%s;a=r30;goto dispatch;",
@@ -1192,7 +1201,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     } else if (branch_cc) {
       a64_emit(u, "if(%s)", branch_cc);
     } else if (!strcmp(op, "bl")) {
-      u->targets[u->pc / 4 + 1] = 1;
+      u->targets[(u->pc - a64_text_base) / 4 + 1] = 1;
       a64_emit(u, "r30=%u;", u->pc + 4);
     }
     a64_emit(u, "goto L%u;", l->pc);
@@ -1486,37 +1495,70 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
   if (a64_immediate(u, s, value)) {
     return 1;
   }
-  int scaled = *s == '(' && strstr(s, ")>>2");
-  if (scaled) {
-    char *end = strchr(++s, ')');
-    if (!end || strcmp(end, ")>>2")) {
-      return 0;
-    }
-    *end = 0;
-  }
-  char *minus = strchr(s, '-');
-  a64_label *base = minus ? a64_lookup(u, minus + 1) : NULL;
-  if (base && base->data != 2) {
-    *minus = 0;
-    a64_label *target = a64_lookup(u, s);
-    if (!target || target->data != base->data) {
-      return 0;
-    }
-    uint64_t delta = (uint64_t)target->pc - base->pc;
-    if (scaled) {
-      if ((delta & 3) || target->pc < base->pc) {
+  /* PREL entries use either a table anchor or the address of this field.
+   * Relative C++ vtables use (method@PLT-table)-address_point. A statically
+   * linked call resolves to the winning definition of that method. */
+  char *expr = s + (*s == '(');
+  char *minus = strchr(expr, '-');
+  /* A directional numeric label (1b or 2f) is also a valid anchor. */
+  size_t digits = minus ? strspn(minus + 1, "0123456789") : 0;
+  if (minus && minus != expr && minus[1] &&
+      (!digits || minus[1 + digits] == 'b' || minus[1 + digits] == 'f')) {
+    int scaled = 0;
+    int64_t addend = 0;
+    if (expr != s) {
+      char *end = strchr(minus + 1, ')');
+      if (!end) {
         return 0;
       }
-      delta >>= 2;
+      *end++ = 0;
+      if (!strcmp(end, ">>2")) {
+        scaled = 1;
+      } else if (!strcmp(end, "/4")) {
+        scaled = 2;
+      } else if (*end) {
+        char *tail;
+        if ((*end != '-' && *end != '+') || !isdigit((unsigned char)end[1])) {
+          return 0;
+        }
+        errno = 0;
+        addend = strtoll(end, &tail, 0);
+        if (errno || *tail || addend < -65535 || addend > 65535) {
+          return 0;
+        }
+      }
     }
-    if (size < 4 && delta >= (1ULL << (8 * size))) {
+    *minus++ = 0;
+    char *plt = strchr(expr, '@');
+    if (plt) {
+      if (strcmp(plt, "@PLT") || size != 4 || scaled) {
+        return 0;
+      }
+      *plt = 0;
+    }
+    a64_label place = {.data = 1, .pc = u->bytes};
+    a64_label *base = !strcmp(minus, ".") ? &place : a64_lookup(u, minus);
+    a64_label *target = a64_lookup(u, expr);
+    if (!target || !base || target->data > 1 || base->data > 1 ||
+        (plt && (target->data || !base->data)) ||
+        (target->data != base->data && (size < 4 || scaled || !base->data))) {
       return 0;
     }
-    *value = delta;
+    int64_t delta = (int64_t)target->pc - base->pc + addend;
+    if (scaled) {
+      if (delta % 4 || target->data || (scaled == 1 && delta < 0)) {
+        return 0;
+      }
+      delta /= 4;
+    }
+    if (size < 8 && (delta < -(1LL << (8 * size - 1)) || delta >= (1LL << (8 * size)))) {
+      return 0;
+    }
+    *value = (uint64_t)delta;
     return 1;
   }
   unsigned address;
-  if (scaled || size < 2 || !a64_reloc(u, s, 0, &address) ||
+  if (size < 2 || !a64_reloc(u, s, 0, &address) ||
       (size == 2 && address > 65535)) {
     return 0;
   }
@@ -1870,7 +1912,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     u->file = 0;
     u->data = 0;
     u->bytes = 4096;
-    u->pc = 4;
+    u->pc = a64_text_base;
     char *start = text + u->pass * (length + 1), *q = start;
     int comment = 0, quoted = 0, escaped = 0;
     for (size_t i = 0; i <= length; i++) {
@@ -1913,13 +1955,13 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
         *q++ = c;
       }
     }
-    if (u->desc_stage || u->pc == 4 || u->entry >= u->pc) {
+    if (u->desc_stage || u->pc == a64_text_base || u->entry >= u->pc) {
       goto done;
     }
   }
   a64_emit(u, "\nL%u:abort();dispatch:if(!a)return (int)(r0&255);", u->pc);
-  for (unsigned i = 4; i < u->pc; i += 4) {
-    if (u->indirect || u->targets[i / 4]) {
+  for (unsigned i = a64_text_base; i < u->pc; i += 4) {
+    if (u->indirect || u->targets[(i - a64_text_base) / 4]) {
       a64_emit(u, "if(a==%u)goto L%u;", i, i);
     }
   }
@@ -1937,7 +1979,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
                l->pc - (l->data >= a64_tdata ? u->tp : 0));
     }
   }
-  a64_emit(u, "goto L%u;}\n", u->entry ? u->entry : 4);
+  a64_emit(u, "goto L%u;}\n", u->entry ? u->entry : a64_text_base);
   if (!u->failed) {
     *program = u->out;
     ok = 1;
