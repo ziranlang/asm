@@ -1071,6 +1071,50 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   return 1;
 }
 
+/* LLVM switch tables contain either byte offsets or instruction counts.
+ * Subtract the guest labels before scaling so the table and ADR agree. */
+static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
+  if (a64_immediate(u, s, value)) {
+    return 1;
+  }
+  int scaled = *s == '(';
+  if (scaled) {
+    char *end = strchr(++s, ')');
+    if (!end || strcmp(end, ")>>2")) {
+      return 0;
+    }
+    *end = 0;
+  }
+  char *minus = strchr(s, '-');
+  a64_label *base = minus ? a64_lookup(u, minus + 1) : NULL;
+  if (base && base->data != 2) {
+    *minus = 0;
+    a64_label *target = a64_lookup(u, s);
+    if (!target || target->data != base->data) {
+      return 0;
+    }
+    uint64_t delta = (uint64_t)target->pc - base->pc;
+    if (scaled) {
+      if ((delta & 3) || target->pc < base->pc) {
+        return 0;
+      }
+      delta >>= 2;
+    }
+    if (size < 4 && delta >= (1ULL << (8 * size))) {
+      return 0;
+    }
+    *value = delta;
+    return 1;
+  }
+  unsigned address;
+  if (scaled || size < 2 || !a64_reloc(u, s, 0, &address) ||
+      (size == 2 && address > 65535)) {
+    return 0;
+  }
+  *value = address;
+  return 1;
+}
+
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   if (a64_is(op, ".text .data .rodata .bss .section")) {
     const char *section = !strcmp(op, ".section") ? v[0] : op;
@@ -1167,13 +1211,8 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     /* Pass two knows every symbol, including forward function pointers.
      * Keep data writes in the initializer, never in the instruction stream. */
     if (u->pass) {
-      if (!a64_immediate(u, v[i], &k)) {
-        unsigned address;
-        if (size < 2 || !a64_reloc(u, v[i], 0, &address) ||
-            (size == 2 && address > 65535)) {
-          return 0;
-        }
-        k = address;
+      if (!a64_data_value(u, v[i], size, &k)) {
+        return 0;
       }
       for (int j = 0; j < size; j++, k >>= 8) {
         u->initializers[u->bytes + j] = (unsigned char)k;
