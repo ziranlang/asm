@@ -109,6 +109,21 @@ static int a32_bind_units(a32_state *s) {
       continue;
     }
     l->binding = a32_binding_kind(s, l->label, l->file);
+    if (l->op && a32_in(".comm .lcomm", l->op)) {
+      int local = !strcmp(l->op, ".lcomm");
+      if (l->binding == A32_WEAK || (local && l->binding == A32_GLOBAL) ||
+          l->count < 2 || l->count > 3 || !a32_number(l->arg[1], &l->common_size) ||
+          l->common_size > 32768) {
+        return 0;
+      }
+      l->common_align = 1;
+      if (l->count == 3 &&
+          (!a32_number(l->arg[2], &l->common_align) || !l->common_align ||
+           l->common_align > 32768 || (l->common_align & (l->common_align - 1)))) {
+        return 0;
+      }
+      l->binding = local || l->binding == A32_LOCAL ? A32_LOCAL : A32_COMMON;
+    }
     for (int j = 0; j < s->index; j++) {
       a32_line *other = s->lines + j;
       if (other->label && !strcmp(other->label, l->label) &&
@@ -123,6 +138,42 @@ static int a32_bind_units(a32_state *s) {
           (!strcmp(l->label, prior->label) && l->binding > prior->binding)) {
         s->entry = s->index + 1;
       }
+    }
+  }
+  return 1;
+}
+
+/* Allocate one block per winning common symbol, combining size and alignment
+ * independently. A strong definition owns storage instead, even if it occurs
+ * later. Local commons never participate in another object's allocation. */
+static int a32_place_commons(a32_state *s, unsigned *pos) {
+  for (s->index = 0; s->index < s->count; s->index++) {
+    a32_line *l = s->lines + s->index;
+    if (!l->common_align) {
+      continue;
+    }
+    unsigned size = l->common_size, align = l->common_align;
+    if (l->binding == A32_COMMON) {
+      if (a32_lookup(s, l->label) != s->index) {
+        continue;
+      }
+      for (int j = s->index + 1; j < s->count; j++) {
+        a32_line *other = s->lines + j;
+        if (other->binding != A32_COMMON || strcmp(other->label, l->label)) {
+          continue;
+        }
+        if (other->common_size > size) {
+          size = other->common_size;
+        }
+        if (other->common_align > align) {
+          align = other->common_align;
+        }
+      }
+    }
+    l->address = (*pos + align - 1) & ~(align - 1);
+    *pos = l->address + size;
+    if (*pos > 32768) {
+      return 0;
     }
   }
   return 1;

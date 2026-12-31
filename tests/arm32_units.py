@@ -176,7 +176,36 @@ done: pop {{r4,pc}}
     return count
 
 
-BAD = ('.weak missing; .file "b"; bl missing',
+def commons(tmp):
+    def tentative(mode, name, size, align, inc):
+        code = compile_unit(mode, f'''
+int shared[{size}] __attribute__((aligned({align})));
+static int local[4];
+int {name}(unsigned i){{local[i]+=shared[i];shared[i]+={inc};return local[i];}}
+''', '-fcommon')
+        assert b'.local\tlocal' in code and b'.comm\tshared' in code
+        return code
+    left = tentative('arm', 'left', 4, 64, 3)
+    right = tentative('thumb', 'right', 2048, 8, 17)
+    strong = compile_unit('arm', 'int shared[2048] __attribute__((aligned(64)))={7,8,9,10};')
+    weak = compile_unit('thumb', '__attribute__((weak)) int shared[2048]={29,8,3,1};')
+    main = compile_unit('thumb', '''
+extern int left(unsigned),right(unsigned),getchar(void),shared[];
+int *ref=shared;
+int main(void){unsigned i=getchar()&3;int v=left(i);v+=right(i);v+=left(i);
+    ref[2047]+=9;return v+shared[i]+ref[2047]+((unsigned)ref&63);}
+''')
+    count = 0
+    for order in ([left, right], [right, left], [strong, left, right],
+                  [right, left, strong], [weak, left, right], [right, left, weak]):
+        count += verify(tmp, [main, *order], range(4))
+    return count
+
+
+BAD = ('.comm a,8,3; bx lr', '.comm a,16384,8; .comm b,16384,8; bx lr',
+       '.file "a"; .local x; .comm x,8,8; .file "b"; .word x; bx lr',
+       '.weak x; .comm x,8,8; bx lr', '.global x; .lcomm x,8; bx lr',
+       '.weak missing; .file "b"; bl missing',
        '.weak missing; .file "b"; .word missing; bx lr',
        '.global missing; bl missing', '.extern missing; .word missing; bx lr',
        '.file "a"; .set a,b; .file "b"; b: bx lr',
@@ -201,5 +230,5 @@ if __name__ == '__main__':
         for text in BAD:
             result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
-        count = private_units(tmp) + aliases(tmp) + weak_units(tmp)
+        count = private_units(tmp) + aliases(tmp) + weak_units(tmp) + commons(tmp)
         print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')
