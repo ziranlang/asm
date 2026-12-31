@@ -19,11 +19,13 @@ static int lower_ipc_prelude(Assembler *a) {
         }
         return 0;
       }
-      static int ipc_io(int handle, int sending, unsigned char *data, unsigned n, unsigned *flags) {
+      static int ipc_io(int handle, int sending, unsigned char *data, unsigned n, unsigned *flags, int attached) {
         zx_value value;
-        int e = file_request(zxv_record("file", zxv_string(sending ? "stream:sendmsg" : "stream:recvmsg"),
+        zx_value request = zxv_record("file", zxv_string(sending ? "stream:sendmsg" : "stream:recvmsg"),
                     "handle", zxv_number(handle), "flags", zxv_number(*flags & 64),
-                    "length", zxv_number(n), "data", zxv_bytes_from(data, sending ? n : 0)), &value);
+                    "length", zxv_number(n), "data", zxv_bytes_from(data, sending ? n : 0));
+        if (attached >= 0) zxv_set(request, zxv_string("memory"), zxv_number(attached));
+        int e = file_request(request, &value);
         if (e) return e;
         if (sending) return zxv_is_number(value) ? (int)zxv_as_number(value) : -EIO;
         if (!zxv_is_bytes(value) || !zxv_length(value) || zxv_length(value) > n+1) return -EIO;
@@ -41,14 +43,25 @@ static int lower_ipc_prelude(Assembler *a) {
       static int ipc_open(int *handles, unsigned type) {
         return socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, handles) ? -errno : 0;
       }
-      static int ipc_io(int handle, int sending, unsigned char *data, unsigned n, unsigned *flags) {
+      static int ipc_io(int handle, int sending, unsigned char *data, unsigned n, unsigned *flags, int attached) {
         struct iovec vec = {data, n};
         struct msghdr msg = {0};
         msg.msg_iov = &vec;
         msg.msg_iovlen = 1;
+        union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+        if (attached >= 0) {
+          if (!n) return -EINVAL;
+          msg.msg_control = control.bytes;
+          msg.msg_controllen = sizeof control.bytes;
+          struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
+          header->cmsg_level = SOL_SOCKET;
+          header->cmsg_type = SCM_RIGHTS;
+          header->cmsg_len = CMSG_LEN(sizeof(int));
+          memcpy(CMSG_DATA(header), &attached, sizeof attached);
+        }
         int options = *flags & MSG_DONTWAIT;
         ssize_t len = sending ? sendmsg(handle, &msg, options | MSG_NOSIGNAL) : recvmsg(handle, &msg, options);
-        *flags = msg.msg_flags & MSG_TRUNC;
+        *flags = msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC);
         return len < 0 ? -errno : (int)len;
       }
     ),
@@ -183,7 +196,7 @@ static int lower_ipc_prelude(Assembler *a) {
         unsigned char *data = malloc(n ? n : 1);
         if (!data) return -ENOMEM;
         if (sending) ipc_copy(st,m,data,n,0);
-        int len = ipc_io(guest_handle[s],sending,data,n,&flags);
+        int len = ipc_io(guest_handle[s],sending,data,n,&flags,-1);
         if (len >= 0 && !sending) ipc_copy(st,m,data,(unsigned)len,1);
         free(data);
         if (len < 0) return len;
@@ -212,7 +225,7 @@ static int lower_ipc_prelude(Assembler *a) {
     ASM_IPC_C(
       static int guest_message(FileWord *st, unsigned nr, int s, FileWord p, FileWord n) {
         if (s < 0) return -EBADF;
-        if (guest_kind[s] != GUEST_PAIR) return -ENOTSOCK;
+        if (guest_kind[s] != GUEST_PAIR && guest_kind[s] != GUEST_UNIX) return -ENOTSOCK;
         if (nr == 3) return ipc_close(s);
         IpcMessage m;
         memset(&m,0,sizeof m);
@@ -228,7 +241,18 @@ static int lower_ipc_prelude(Assembler *a) {
         if (n & ~(nr == 46 ? 16448ULL : 64ULL)) return -EOPNOTSUPP;
         int e = ipc_decode(st,p,nr==46,&m);
         if (e) return e;
-        return ipc_transfer(st,s,p,&m,nr==46,(unsigned)n);
+        if (guest_kind[s] == GUEST_PAIR) return ipc_transfer(st,s,p,&m,nr==46,(unsigned)n);
+        unsigned flags = (unsigned)n;
+        unsigned char *data = malloc(m.total ? m.total : 1);
+        if (!data) return -ENOMEM;
+        if (nr == 46) ipc_copy(st,&m,data,m.total,0);
+        int len = ipc_io(guest_handle[s],nr==46,data,m.total,&flags,m.file ? m.file->fd : -1);
+        if (len >= 0 && nr == 47) {
+          ipc_copy(st,&m,data,(unsigned)len,1);
+          ipc_deliver(st,p,&m,NULL,flags);
+        }
+        free(data);
+        return len;
       }
     )};
   for (size_t i = 0; i < sizeof parts / sizeof *parts; ++i) {

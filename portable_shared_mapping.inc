@@ -10,7 +10,7 @@ static int lower_shared_mapping_prelude(Assembler *a) {
         zx_value text, value;
         int e = file_name(name, &text);
         if (e) return e;
-        e = file_request(zxv_record("file", zxv_string("memfd_create"), "name", text,
+        e = file_request(zxv_record("file", zxv_string("stream:memory"), "name", text,
                                     "flags", zxv_number(flags)), &value);
         if (e) return e;
         return zxv_is_number(value) ? (int)zxv_as_number(value) : -EIO;
