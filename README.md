@@ -160,10 +160,12 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   the stream. Exits use the low byte of the status.
 - `openat` (257) with `AT_FDCWD`, `read` (0), `write` (1), `close` (3),
   `stat` (4), `fstat` (5), `lseek` (8), `pread64` (17), `pwrite64` (18),
-  `fsync` (74), `ftruncate` (77), `mkdirat` (258), `unlinkat` (263) and
+  `fsync` (74), `ftruncate` (77), `getdents64` (217), `mkdirat` (258), `unlinkat` (263) and
   `renameat` (264). Guest descriptors are independent of inherited host
   descriptors. File transfers return up to 16 KiB per call. SDK file positions
-  must fit exactly in 53 bits. Stat results retain the provider's nanoseconds.
+  must fit exactly in 53 bits for regular files. On little-endian Linux,
+  directory reads retain raw filenames, record boundaries and 64-bit seek
+  cookies. Stat results retain the provider's nanoseconds.
   `unlinkat` accepts `AT_REMOVEDIR` for empty directories. The host uses the
   same `*at` calls under the Voyager browser's seccomp policy.
 - Private `mmap` (9) and `munmap` (11) use 4 KiB guest pages between 4 and
@@ -213,7 +215,7 @@ A nonempty buffer must fit entirely in the stack, a data section or an
 accessible mapped range. Invalid spans and read-only input targets return
 `-EFAULT` before I/O. Executing `hlt` or falling off the end after a returning
 call traps. Run `tests/portable_syscall.py`, `tests/portable_files.py`,
-`tests/portable_output.py`, `tests/portable_mapping.py`, `tests/portable_file_mapping.py`,
+`tests/portable_directory.py`, `tests/portable_output.py`, `tests/portable_mapping.py`, `tests/portable_file_mapping.py`,
 `tests/portable_clock.py` and `tests/portable_random.py` with Python 3.
 The socket tests are `tests/portable_stream.py`, `tests/portable_tcp.py` and
 `tests/portable_udp.py`. `tests/portable_exports.py` compares Voyager exports

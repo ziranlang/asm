@@ -30,7 +30,7 @@ static int lower_files_prelude(Assembler *a) {
       static unsigned file_flags[64];
       enum { FILE_ACCESS = 3, FILE_CREATE = 64, FILE_EXCL = 128, FILE_TRUNC = 512,
              FILE_APPEND = 1024, FILE_DIRECTORY = 65536, FILE_NOFOLLOW = 131072,
-             FILE_CLOEXEC = 524288 };
+             FILE_CLOEXEC = 524288, FILE_NONDIR = 1048576 };
     ),
     /* The SDK also preprocesses standalone C without Linux predefined macros. */
     "#if defined(__ZIRAN__) || defined(ZIRAN_STDLIB_H)\n#include <ziran_value.h>\n#include <math.h>\n",
@@ -66,16 +66,37 @@ static int lower_files_prelude(Assembler *a) {
         zx_value value;
         return file_request(zxv_record("file", zxv_string("fd:close"), "fd", zxv_number(fd)), &value);
       }
-      static int file_fetch(int fd, unsigned char *buf, unsigned count, FileWord pos) {
-        zx_value data;
-        int e = file_request(zxv_record("file", zxv_string("fd:read"), "fd", zxv_number(fd),
-                                       "length", zxv_number(count), "position", zxv_number((double)pos)), &data);
-        if (e) return e;
+      static int file_copy_bytes(zx_value data, unsigned char *buf, unsigned count) {
         unsigned len = (unsigned)zxv_length(data);
         if (len > count) return -EIO;
         for (unsigned i = 0; i < len; ++i)
           buf[i] = (unsigned char)zxv_as_number(zxv_get(data, zxv_number(i)));
         return (int)len;
+      }
+      static int file_fetch(int fd, unsigned char *buf, unsigned count, FileWord pos) {
+        zx_value data;
+        int e = file_request(zxv_record("file", zxv_string("fd:read"), "fd", zxv_number(fd),
+                                       "length", zxv_number(count), "position", zxv_number((double)pos)), &data);
+        if (e) return e;
+        return file_copy_bytes(data, buf, count);
+      }
+      static int file_dir_read(int fd, unsigned char *buf, unsigned count) {
+        zx_value data;
+        int e = file_request(zxv_record("file", zxv_string("fd:getdents64"), "fd", zxv_number(fd),
+                                      "length", zxv_number(count)), &data);
+        if (e) return e;
+        return file_copy_bytes(data, buf, count);
+      }
+      static FileWord file_dir_seek(int fd, FileWord off, unsigned whence) {
+        zx_value words;
+        int e = file_request(zxv_record("file", zxv_string("fd:dirseek"), "fd", zxv_number(fd),
+                                      "lo", zxv_number((unsigned)off), "hi", zxv_number((unsigned)(off >> 32)),
+                                      "whence", zxv_number(whence)), &words);
+        if (e) return e;
+        if (zxv_length(words) != 2) return 0ULL - EIO;
+        unsigned lo = (unsigned)zxv_as_number(zxv_get(words, zxv_number(0)));
+        unsigned hi = (unsigned)zxv_as_number(zxv_get(words, zxv_number(1)));
+        return ((FileWord)hi << 32) | lo;
       }
     ),
     ASM_FILE_C(
@@ -151,6 +172,30 @@ static int lower_files_prelude(Assembler *a) {
       }
     ),
     "#else\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <unistd.h>\n",
+    "#if defined(__linux__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__\n#include <sys/syscall.h>\n",
+    ASM_FILE_C(
+      extern long syscall(long,...);
+      static int file_dir_read(int fd, unsigned char *buf, unsigned count) {
+        memset(buf, 0, count);
+        long n = syscall(SYS_getdents64, fd, buf, count);
+        return n < 0 ? -errno : (int)n;
+      }
+      static FileWord file_dir_seek(int fd, FileWord off, unsigned whence) {
+        if ((long long)(off_t)off != (long long)off) return 0ULL - EOVERFLOW;
+        off_t pos = lseek(fd, (off_t)off, (int)whence);
+        return pos == (off_t)-1 ? 0ULL - errno : (FileWord)pos;
+      }
+    ),
+    "#else\n",
+    ASM_FILE_C(
+      static int file_dir_read(int fd, unsigned char *buf, unsigned count) {
+        (void)fd; (void)buf; (void)count; return -ENOSYS;
+      }
+      static FileWord file_dir_seek(int fd, FileWord off, unsigned whence) {
+        (void)fd; (void)off; (void)whence; return 0ULL - ENOSYS;
+      }
+    ),
+    "#endif\n",
     ASM_FILE_C(
       static int file_open_guest(const char *path, unsigned flags, unsigned mode) {
         int fd = open(path, flags | O_CLOEXEC, mode);
@@ -241,6 +286,16 @@ static int lower_files_prelude(Assembler *a) {
         else file_pos[slot] = pos;
       }
       static FileWord file_seek(unsigned slot, FileWord off, unsigned whence) {
+        /* A directory can be opened without O_DIRECTORY. Identify it before
+         * the first seek, even if no getdents64 call has run on this fd. */
+        if (!(file_flags[slot] & (FILE_DIRECTORY | FILE_NONDIR))) {
+          FileInfo info;
+          int e = file_info(guest_handle[slot], NULL, &info);
+          if (e) return e;
+          file_flags[slot] |= (info.mode & 0170000) == 0040000 ? FILE_DIRECTORY : FILE_NONDIR;
+        }
+        if (file_flags[slot] & FILE_DIRECTORY)
+          return file_dir_seek(guest_handle[slot], off, whence);
         FileWord base = 0;
         if (whence == 1) base = file_position(slot);
         else if (whence == 2) {
@@ -332,6 +387,15 @@ static int lower_files_prelude(Assembler *a) {
         slot = guest_slot(arg);
         if (slot < 0 || guest_kind[slot] != GUEST_FILE) return 0ULL - EBADF;
         if (nr <= 1 || nr == 17 || nr == 18) return file_transfer(st, slot, p, n, nr, mode);
+        if (nr == 217) {
+          if (n > 4294967295ULL || (n && !io_span(p, (unsigned)n, 1))) return 0ULL - EFAULT;
+          unsigned char buf[16384];
+          unsigned count = n > sizeof buf ? sizeof buf : (unsigned)n;
+          int len = file_dir_read(guest_handle[slot], buf, count);
+          if (len >= 0) file_flags[slot] |= FILE_DIRECTORY;
+          for (int i = 0; i < len; ++i) mem_access(st, p+i, 1, 1, buf[i]);
+          return len;
+        }
         if (nr == 77) {
           if (!(file_flags[slot] & FILE_ACCESS) || (p >> 63)) return 0ULL - EINVAL;
           if (p > 9007199254740991ULL) return 0ULL - EOVERFLOW;
