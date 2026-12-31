@@ -370,7 +370,8 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   if (!n && !strcmp(op, "emms")) {
     return 1; /* No x87 state in portable programs. */
   }
-  if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG) {
+  if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG ||
+      (n == 2 && d.kind == REG && s.kind == MEM && scalar_conversion_op(op))) {
     return lower_vector(a, op, v, n);
   }
   if (n == 2 &&
