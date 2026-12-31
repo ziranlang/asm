@@ -1,0 +1,710 @@
+/* Like portable.inc, emit typed C and direct jumps. ARM needs its own parser:
+ * predication, shifter carry and the link register have no x86 equivalent.
+ * Only compiler-owned names and parsed numbers enter generated source. */
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+  char *label, *op, *arg[20];
+  int count, line, close, write, thumb;
+  unsigned address;
+} a32_line;
+
+typedef struct {
+  a32_line *lines;
+  int count, index, entry, it[4], left;
+  char *out;
+  size_t size, cap;
+} a32_state;
+
+static int a32_emit(a32_state *s, const char *fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof buf || s->size + n >= 16777216) {
+    return 0;
+  }
+  if (s->size + n >= s->cap) {
+    size_t cap = (s->size + n + 1) * 2;
+    char *p = realloc(s->out, cap);
+    if (!p) {
+      return 0;
+    }
+    s->out = p;
+    s->cap = cap;
+  }
+  memcpy(s->out + s->size, buf, n + 1);
+  s->size += n;
+  return 1;
+}
+
+static int a32_reg(const char *p) {
+  static const char *const names[] = {
+      "r0",  "r1",  "r2",  "r3",  "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
+      "r12", "r13", "r14", "r15", "sb", "sl", "fp", "ip", "sp", "lr", "pc"};
+  for (int i = 0; i < 23; i++) {
+    if (!strcmp(p, names[i])) {
+      return i < 16 ? i : i - 7;
+    }
+  }
+  return -1;
+}
+
+static int a32_number(const char *p, unsigned *v) {
+  char *end;
+  if (*p == '#' || *p == '=') {
+    p++;
+  }
+  long long n = strtoll(p, &end, 0);
+  if (end == p || *end || n < -2147483648LL || n > 4294967295LL) {
+    return 0;
+  }
+  *v = (unsigned)n;
+  return 1;
+}
+
+static int a32_lookup(a32_state *s, const char *p) {
+  char *end;
+  long num = strtol(p, &end, 10);
+  int dir = isdigit((unsigned char)*p) && (*end == 'b' || *end == 'f') && !end[1]
+                ? (*end == 'b' ? -1 : 1)
+                : 0;
+  for (int i = dir ? s->index + (dir > 0) : 0; i >= 0 && i < s->count;
+       i += dir ? dir : 1) {
+    char *q = s->lines[i].label;
+    if (!q) {
+      continue;
+    }
+    if (!dir ? !strcmp(q, p)
+             : (isdigit((unsigned char)*q) && strtol(q, &end, 10) == num && !*end)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static char *a32_skip(char *p) {
+  while (isspace((unsigned char)*p)) {
+    p++;
+  }
+  return p;
+}
+
+static int a32_parse(a32_state *s, char *src) {
+  int line = 1, thumb = 0;
+  while (*src) {
+    char *p = src;
+    while (*src && *src != ';' && *src != '\n' && *src != '@' &&
+           strncmp(src, "//", 2)) {
+      src++;
+    }
+    char c = *src;
+    if (c) {
+      *src++ = 0;
+    }
+    if (c == '@' || c == '/') {
+      while (*src && *src != '\n') {
+        src++;
+      }
+    }
+    p = a32_skip(p);
+    int here = line;
+    line += c == '\n';
+    if (!*p || *p == '#') {
+      continue;
+    }
+    if (s->count >= 16384) {
+      return 0;
+    }
+    a32_line *l = &s->lines[s->count++];
+    l->line = here;
+    l->thumb = thumb;
+    char *q = p + strcspn(p, ": \t\r");
+    if (*q == ':') {
+      *q = 0;
+      l->label = p;
+      if (!strcmp(p, "main") || (!s->entry && !strcmp(p, "_start"))) {
+        s->entry = s->count;
+      }
+      p = a32_skip(q + 1);
+      if (!*p) {
+        continue;
+      }
+    }
+    l->op = p;
+    while (*p && !isspace((unsigned char)*p)) {
+      *p = (char)tolower((unsigned char)*p);
+      p++;
+    }
+    if (*p) {
+      *p++ = 0;
+    }
+    if (!strcmp(l->op, ".thumb") || !strcmp(l->op, ".thumb_func")) {
+      thumb = 1;
+    }
+    if (!strcmp(l->op, ".arm")) {
+      thumb = 0;
+    }
+    if (!strcmp(l->op, ".code")) {
+      thumb = atoi(a32_skip(p)) == 16;
+    }
+    while (*(p = a32_skip(p))) {
+      if (strchr(",[]{}!", *p)) {
+        if (*p == ']') {
+          l->close = l->count;
+        }
+        if (*p == '!') {
+          l->write = 1;
+        }
+        p++;
+        continue;
+      }
+      if (l->count == 20) {
+        return 0;
+      }
+      l->arg[l->count++] = p;
+      p += strcspn(p, " \t\r,[]{}!");
+      if (*p) {
+        if (*p == ']') {
+          l->close = l->count;
+        }
+        if (*p == '!') {
+          l->write = 1;
+        }
+        *p++ = 0;
+      }
+    }
+  }
+  return s->count > 0;
+}
+
+static const char *const a32_cc[] = {"z",    "!z",   "c",        "!c",      "n",
+                                     "!n",   "v",    "!v",       "c&&!z",   "!c||z",
+                                     "n==v", "n!=v", "!z&&n==v", "z||n!=v", "1"};
+
+static int a32_condition(const char *p) {
+  static const char *const names[] = {"eq", "ne", "cs", "cc", "mi", "pl",
+                                      "vs", "vc", "hi", "ls", "ge", "lt",
+                                      "gt", "le", "al", "hs", "lo"};
+  for (int i = 0; i < 17; i++) {
+    if (!strcmp(p, names[i])) {
+      return i < 15 ? i : i - 13;
+    }
+  }
+  return -1;
+}
+
+static int a32_in(const char *list, const char *op) {
+  size_t len = strlen(op);
+  while (*list) {
+    size_t n = strcspn(list, " ");
+    if (n == len && !memcmp(list, op, n)) {
+      return 1;
+    }
+    list += n;
+    if (*list) {
+      list++;
+    }
+  }
+  return 0;
+}
+
+#define A32_OUT(...)                                                                   \
+  do {                                                                                 \
+    if (!a32_emit(s, __VA_ARGS__))                                                     \
+      return 0;                                                                        \
+  } while (0)
+
+static int a32_value(a32_state *s, const char *dst, const char *p) {
+  int r = a32_reg(p);
+  unsigned k;
+  if (r >= 0 && r < 15) {
+    return a32_emit(s, "%s=r%d;", dst, r);
+  }
+  if (!a32_number(p, &k)) {
+    return 0;
+  }
+  return a32_emit(s, "%s=%uu;", dst, k);
+}
+
+/* Shift one bit at a time to cover counts 0, 32 and >32 without C overshifts. */
+static int a32_shift(a32_state *s, const char *op, char **a, int count) {
+  if (!strcmp(op, "rrx")) {
+    if (count) {
+      return 0;
+    }
+    A32_OUT("h=y&1;y=(y>>1)|(c<<31);");
+    return 1;
+  }
+  if (count != 1 || !a32_value(s, "k", a[0])) {
+    return 0;
+  }
+  A32_OUT("k&=255;while(k){");
+  if (!strcmp(op, "lsl") || !strcmp(op, "asl")) {
+    A32_OUT("h=y>>31;y=(y<<1)&4294967295u;");
+  } else if (!strcmp(op, "lsr")) {
+    A32_OUT("h=y&1;y>>=1;");
+  } else if (!strcmp(op, "asr")) {
+    A32_OUT("h=y&1;y=(y>>1)|(y&2147483648u);");
+  } else if (!strcmp(op, "ror")) {
+    A32_OUT("h=y&1;y=(y>>1)|(h<<31);");
+  } else {
+    return 0;
+  }
+  A32_OUT("k--;}");
+  return 1;
+}
+
+static int a32_operand(a32_state *s, char **a, int count) {
+  return count > 0 && a32_value(s, "y", a[0]) &&
+         (count == 1 || a32_shift(s, a[1], a + 2, count - 2));
+}
+
+static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
+  int cmp = a32_in("cmp cmn tst teq", op), d = cmp ? 0 : a32_reg(a[0]);
+  if (d < 0 || d >= 15 || count < 2) {
+    return 0;
+  }
+  A32_OUT("h=c;");
+  if (a32_in("lsl lsr asr asl ror rrx", op)) {
+    int i = count == 2 && strcmp(op, "rrx") ? 0 : 1;
+    if (!a32_value(s, "y", a[i]) || !a32_shift(s, op, a + i + 1, count - i - 1)) {
+      return 0;
+    }
+    A32_OUT("t=y;");
+  } else if (a32_in("mov movw movt mvn neg", op)) {
+    if (!a32_operand(s, a + 1, count - 1)) {
+      return 0;
+    }
+    if (!strcmp(op, "movt")) {
+      A32_OUT("t=(r%d&65535)|(y<<16);", d);
+    } else if (!strcmp(op, "neg")) {
+      A32_OUT("x=0;");
+      op = "sub";
+    } else {
+      A32_OUT("t=%sy;", !strcmp(op, "mvn") ? "~" : "");
+    }
+  } else {
+    int i = cmp || count == 2 ? 0 : 1;
+    if (!a32_value(s, "x", a[i]) || !a32_operand(s, a + i + 1, count - i - 1)) {
+      return 0;
+    }
+    if (a32_in("and tst", op)) {
+      A32_OUT("t=x&y;");
+    } else if (a32_in("eor teq", op)) {
+      A32_OUT("t=x^y;");
+    } else if (!strcmp(op, "orr")) {
+      A32_OUT("t=x|y;");
+    } else if (!strcmp(op, "bic")) {
+      A32_OUT("t=x&~y;");
+    } else if (!strcmp(op, "orn")) {
+      A32_OUT("t=x|~y;");
+    } else if (!strcmp(op, "mul")) {
+      A32_OUT("t=x*y;");
+    } else if (!a32_in("add adc sub sbc rsb rsc cmp cmn addw subw", op)) {
+      return 0;
+    }
+  }
+  if (a32_in("add adc sub sbc rsb rsc cmp cmn addw subw", op)) {
+    int sub = a32_in("sub sbc rsb rsc cmp subw", op);
+    if (a32_in("rsb rsc", op)) {
+      A32_OUT("t=x;x=y;y=t;");
+    }
+    if (sub) {
+      A32_OUT("y^=4294967295u;");
+    }
+    A32_OUT("t=x+y+%s;", a32_in("adc sbc rsc", op) ? "c" : sub ? "1" : "0");
+    if (flags || cmp) {
+      A32_OUT("h=t>>32;v=((~(x^y)&(x^t))>>31)&1;");
+    }
+  }
+  A32_OUT("t&=4294967295u;");
+  if (flags || cmp) {
+    A32_OUT("n=t>>31;z=t==0;c=h;");
+  }
+  if (!cmp) {
+    A32_OUT("r%d=t;", d);
+  }
+  return 1;
+}
+
+static int a32_transfer(a32_state *s, int load, int r, int width, int sign) {
+  A32_OUT("if(addr>%d)abort();", 65536 - width);
+  if (load) {
+    A32_OUT("t=0;");
+  }
+  for (int i = 0; i < width; i++) {
+    if (load) {
+      A32_OUT("t|=(unsigned long long)mem[addr+%d]<<%d;", i, i * 8);
+    } else {
+      A32_OUT("mem[addr+%d]=(r%d>>%d)&255;", i, r, i * 8);
+    }
+  }
+  if (sign) {
+    A32_OUT("if(t&%uu)t|=%uu;", 1u << (width * 8 - 1), ~0u << (width * 8));
+  }
+  if (load) {
+    A32_OUT("r%d=t;", r);
+  }
+  return 1;
+}
+
+static int a32_memory(a32_state *s, char *op, char **a, int count) {
+  a32_line *l = s->lines + s->index;
+  int load = *op == 'l', d = a32_reg(a[0]);
+  if (count < 2 || d < 0) {
+    return 0;
+  }
+  int width = strchr(op, 'b') ? 1 : strchr(op, 'h') ? 2 : 4;
+  if (!l->close) {
+    int literal = *a[1] == '=';
+    if (!load || count != 2) {
+      return 0;
+    }
+    if (literal && a32_value(s, "t", a[1])) {
+      A32_OUT("r%d=t;", d);
+      return 1;
+    }
+    int i = a32_lookup(s, a[1] + literal);
+    if (i < 0) {
+      return 0;
+    }
+    if (literal) {
+      A32_OUT("r%d=%u;", d, s->lines[i].address);
+      return 1;
+    }
+    A32_OUT("addr=%u;", s->lines[i].address);
+    return a32_transfer(s, 1, d, width, strchr(op, 's') != NULL);
+  }
+  int base = a32_reg(a[1]), post = count > l->close;
+  if (base < 0 || base >= 15 || l->close < 2) {
+    return 0;
+  }
+  A32_OUT("x=r%d;y=0;", base);
+  int negative = count > 2 && a[2][0] == '-';
+  if (negative) {
+    a[2]++;
+  }
+  if (count > 2 && !a32_operand(s, a + 2, count - 2)) {
+    return 0;
+  }
+  A32_OUT("k=(x%sy)&4294967295u;addr=%s;", negative ? "-" : "+", post ? "x" : "k");
+  if (!a32_transfer(s, load, d, width, strchr(op, 's') != NULL)) {
+    return 0;
+  }
+  if (post || l->write) {
+    A32_OUT("r%d=k;", base);
+  }
+  if (d == 15 && load) {
+    A32_OUT("goto dispatch;");
+  }
+  return 1;
+}
+
+static int a32_multi(a32_state *s, char *op, char **a, int count) {
+  int stack = *op == 'p', load = !strcmp(op, "pop") || *op == 'l',
+      base = stack ? 13 : a32_reg(a[0]),
+      down = !strcmp(op, "push") || strstr(op, "db") != NULL;
+  if (base < 0 || base >= 15) {
+    return 0;
+  }
+  unsigned mask = 0;
+  int bytes = 0;
+  for (int i = !stack; i < count; i++) {
+    char *end = strchr(a[i], '-');
+    if (end) {
+      *end++ = 0;
+    }
+    int r = a32_reg(a[i]), last = end ? a32_reg(end) : r;
+    if (r < 0 || last < r) {
+      return 0;
+    }
+    for (; r <= last; r++) {
+      if (mask & (1u << r)) {
+        return 0;
+      }
+      mask |= 1u << r;
+      bytes += 4;
+    }
+  }
+  if (!mask) {
+    return 0;
+  }
+  A32_OUT("addr=r%d-%d;", base, down ? bytes : 0);
+  for (int r = 0; r < 16; r++) {
+    if (mask & (1u << r)) {
+      if (!a32_transfer(s, load, r, 4, 0)) {
+        return 0;
+      }
+      A32_OUT("addr+=4;");
+    }
+  }
+  if (stack || s->lines[s->index].write) {
+    A32_OUT("r%d%s=%d;", base, down ? "-" : "+", bytes);
+  }
+  if (load && (mask & 32768)) {
+    A32_OUT("goto dispatch;");
+  }
+  return 1;
+}
+
+static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
+  if (!strcmp(op, "nop")) {
+    return count == 0;
+  }
+  if (!count) {
+    return 0;
+  }
+  if (a32_in("push pop ldm ldmia ldmdb stm stmia stmdb", op)) {
+    return a32_multi(s, op, a, count);
+  }
+  if (a32_in("ldr str ldrb strb ldrh strh ldrsh ldrsb", op)) {
+    return a32_memory(s, op, a, count);
+  }
+  if (a32_in("b bl bx blx cbz cbnz", op)) {
+    int test = !strncmp(op, "cb", 2);
+    if (count != 1 + test) {
+      return 0;
+    }
+    int r = a32_reg(a[test]);
+    if (test) {
+      int d = a32_reg(a[0]);
+      if (d < 0) {
+        return 0;
+      }
+      A32_OUT("if(r%d%s0)", d, op[2] == 'z' ? "==" : "!=");
+    }
+    if (!strcmp(op, "bx") || (!strcmp(op, "blx") && r >= 0)) {
+      if (r < 0) {
+        return 0;
+      }
+      A32_OUT("r15=r%d;", r);
+      if (op[1] == 'l') {
+        A32_OUT("r14=%d;", s->index + 2);
+      }
+      A32_OUT("goto dispatch;");
+      return 1;
+    }
+    int target = a32_lookup(s, a[test]);
+    if (target < 0) {
+      return 0;
+    }
+    if (op[1] == 'l') {
+      A32_OUT("r14=%d;", s->index + 2);
+    }
+    A32_OUT("goto L%d;", target);
+    return 1;
+  }
+  if (count == 2 && !strcmp(op, "mov") && a32_reg(a[0]) == 15) {
+    return a32_body(s, "bx", a + 1, 1, 0);
+  }
+  return a32_alu(s, op, a, count, flags);
+}
+
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+#include "arm32_vector.inc"
+#endif
+static int a32_instruction(a32_state *s, a32_line *l) {
+  char *op = l->op;
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  if (*op == 'v') {
+    return a32_vector(s, op, l->arg, l->count);
+  }
+#endif
+  size_t len = strlen(op);
+  if (len > 2 && (!strcmp(op + len - 2, ".w") || !strcmp(op + len - 2, ".n"))) {
+    len -= 2;
+    op[len] = 0;
+  }
+  if (!strncmp(op, "it", 2)) {
+    if (s->left || len > 5 || l->count != 1) {
+      return 0;
+    }
+    int cc = a32_condition(l->arg[0]);
+    if (cc < 0 || cc == 14) {
+      return 0;
+    }
+    for (size_t i = 1; i < len; i++) {
+      if (op[i] != 't' && op[i] != 'e') {
+        return 0;
+      }
+      s->it[len - 1 - i] = cc ^ (op[i] == 'e');
+    }
+    s->left = (int)len - 1;
+    return 1;
+  }
+  int cc = 14;
+  if (len > 2 && !a32_in("adcs sbcs rscs movs bics teq mls lsls muls", op)) {
+    int cond = a32_condition(op + len - 2);
+    if (cond >= 0) {
+      cc = cond;
+      len -= 2;
+      op[len] = 0;
+    }
+  }
+  if (s->left && s->it[--s->left] != cc) {
+    return 0;
+  }
+  int flags = len > 1 && op[len - 1] == 's' && !a32_in("mls", op);
+  if (flags) {
+    op[len - 1] = 0;
+  }
+  if (cc != 14) {
+    A32_OUT("if(%s){", a32_cc[cc]);
+  }
+  if (!a32_body(s, op, l->arg, l->count, flags)) {
+    return 0;
+  }
+  if (cc != 14) {
+    A32_OUT("}");
+  }
+  A32_OUT("\n");
+  return 1;
+}
+
+static int a32_generate(a32_state *s) {
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  const char *helpers[] = {vector_helpers, vector_fp_helpers};
+  for (int i = 0; i < 2; i++) {
+    const char *p = helpers[i];
+    size_t remaining = strlen(p);
+    while (remaining) {
+      int chunk = remaining > 900 ? 900 : (int)remaining;
+      A32_OUT("%.*s", chunk, p);
+      remaining -= chunk;
+      p += chunk;
+    }
+    A32_OUT("\n");
+  }
+#endif
+  A32_OUT("#include <stdlib.h>\nint main(void){static unsigned char "
+          "mem[65536];unsigned long long "
+          "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
+          "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,x,y,t,k,h,addr;\n");
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  A32_OUT("unsigned long long fpscr=0;\n");
+  if (!a32_vector_init(s)) {
+    return 0;
+  }
+#endif
+  unsigned pos = 256;
+  int instructions = 0;
+  for (s->index = 0; s->index < s->count; s->index++) {
+    a32_line *l = s->lines + s->index;
+    l->address = pos;
+    char *op = l->op;
+    if (!op) {
+      continue;
+    }
+    if (*op != '.') {
+      instructions++;
+      continue;
+    }
+    if (a32_in(".byte .short .hword .word .long .2byte .4byte", op)) {
+      int width = !strcmp(op, ".byte") ? 1 : a32_in(".short .hword .2byte", op) ? 2 : 4;
+      for (int j = 0; j < l->count; j++) {
+        unsigned value;
+        if (!a32_number(l->arg[j], &value) || pos + width > 32768) {
+          return 0;
+        }
+        for (int b = 0; b < width; b++) {
+          A32_OUT("mem[%u]=%u;", pos++, (value >> (8 * b)) & 255);
+        }
+      }
+    } else if (a32_in(".zero .space .align .p2align .balign", op)) {
+      unsigned k;
+      if (!l->count || !a32_number(l->arg[0], &k) || k > 32768) {
+        return 0;
+      }
+      if (a32_in(".zero .space", op)) {
+        pos += k;
+      } else {
+        if (strcmp(op, ".balign")) {
+          if (k > 15) {
+            return 0;
+          }
+          k = 1u << k;
+        }
+        if (k) {
+          pos = (pos + k - 1) / k * k;
+        }
+      }
+      if (pos > 32768) {
+        return 0;
+      }
+    } else if (!a32_in(".text .data .bss .rodata .section .thumb .thumb_func .arm "
+                       ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
+                       ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
+                       ".fnstart .fnend .cantunwind .save .pad .hidden .weak",
+                       op) &&
+               strncmp(op, ".cfi_", 5)) {
+      return 0;
+    }
+  }
+  if (!instructions) {
+    return 0;
+  }
+  A32_OUT("goto L%d;\n", s->entry ? s->entry - 1 : 0);
+  for (s->index = 0; s->index < s->count; s->index++) {
+    a32_line *l = s->lines + s->index;
+    A32_OUT("L%d:;", s->index);
+    if (l->op && *l->op != '.' && !a32_instruction(s, l)) {
+      return 0;
+    }
+  }
+  if (s->left) {
+    return 0;
+  }
+  A32_OUT("L%d:return (int)(r0&255);dispatch:if(!r15)return (int)(r0&255);\n",
+          s->count);
+  for (int i = 0; i < s->count; i++) {
+    char *op = s->lines[i].op;
+    if (op && a32_in("bl blx", op)) {
+      A32_OUT("if(r15==%d)goto L%d;\n", i + 2, i + 1);
+    }
+  }
+  A32_OUT("abort();return 1;}\n");
+  return 1;
+}
+
+#undef A32_OUT
+
+ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **program,
+                                      char *error, size_t capacity) {
+  a32_state s = {0};
+  char *src = NULL;
+  int ok = 0;
+  if (program) {
+    *program = NULL;
+  }
+  if (error && capacity) {
+    *error = 0;
+  }
+  if (program && source && length && length <= 4194304 && !memchr(source, 0, length)) {
+    src = malloc(length + 1);
+    s.lines = calloc(length < 16384 ? length : 16384, sizeof *s.lines);
+    if (src && s.lines) {
+      memcpy(src, source, length);
+      src[length] = 0;
+      ok = a32_parse(&s, src) && a32_generate(&s);
+    }
+  }
+  if (ok) {
+    *program = s.out;
+  } else {
+    free(s.out);
+    if (error && capacity) {
+      snprintf(error, capacity, "ARM line %d: invalid or unsupported assembly",
+               s.index < s.count ? s.lines[s.index].line : 0);
+    }
+  }
+  free(src);
+  free(s.lines);
+  return ok;
+}

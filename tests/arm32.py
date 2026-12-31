@@ -1,0 +1,52 @@
+"""Compare identical GNU ARM sources on Linux user-mode QEMU and saved ZX."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+BUILD = HERE.parents[2] / 'build'
+CASES = {
+    'loop': 'mov r0,#0; mov r1,#9; 1: add r0,r0,r1; subs r1,r1,#1; bne 1b',
+    'carry': 'mvn r1,#0; adds r1,r1,#1; adc r0,r1,#37',
+    'shift': 'mov r0,#5; mov r2,#32; lsrs r3,r0,r2; adc r0,r3,r0,lsl #3',
+    'overflow': 'ldr r1,=0x7fffffff; adds r2,r1,#1; mov r0,#0; bvc 1f; mov r0,#47; 1:',
+    'call': 'push {r4,lr}; mov r0,#7; bl twice; bl twice; pop {r4,pc}; twice: add r0,r0,r0',
+    'memory': 'sub sp,sp,#16; mov r1,#88; str r1,[sp,#4]!; ldrb r0,[sp],#4; add sp,sp,#8',
+    'data': 'ldr r2,=table; mov r1,#1; ldr r0,[r2,r1,lsl #2]; bx lr; .data; .align 2; table: .word 7,93; .text',
+    'signed': 'mov r1,#255; push {r1,r2}; ldrsb r0,[sp]; add sp,sp,#8; asr r0,r0,#3',
+}
+
+
+def compare(tmp, name, mode, body):
+    prefix = '.syntax unified\n.arch armv7-a\n.arch_extension idiv\n.text\n'
+    prefix += '.thumb\n.thumb_func\n' if mode == 'thumb' else '.arm\n'
+    src = tmp / f'{name}-{mode}.arm.s'
+    src.write_text(prefix + '.global main\nmain:\n' + body.replace('; ', '\n') + '\nbx lr\n')
+    obj = tmp / 'arm.o'
+    run(['clang-19', '--target=armv7-linux-gnueabi', '-c', src, '-o', obj], check=True)
+    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', obj, '-o', tmp / 'ref'], check=True)
+    expected = run(['qemu-arm', tmp / 'ref'], timeout=5)
+    assert expected.returncode >= 0, src
+    c = src.with_suffix('.c')
+    c.write_bytes(run([tmp / 'lower'], input=src.read_bytes(), capture_output=True, check=True).stdout)
+    image = c.with_suffix('.zx')
+    run([BUILD / 'ziran-compile', 'build', c, '--target', 'zx', '-o', image], check=True)
+    actual = run([BUILD / 'ziran-run', image], timeout=5, capture_output=True)
+    assert actual.returncode == expected.returncode and not actual.stderr, (src, expected, actual)
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c', '-o', tmp / 'lower'], check=True)
+        run(['clang-19', '--target=armv7-linux-gnueabi', '-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'],
+            input=b'.global _start\n_start: bl main\nmov r7,#1\nsvc #0\n', check=True)
+        for mode in ('arm', 'thumb'):
+            for name, body in CASES.items():
+                compare(tmp, name, mode, body)
+            pred = 'ite eq; ' if mode == 'thumb' else ''
+            compare(tmp, 'predicate', mode, 'mov r0,#0; cmp r0,#0; ' + pred + 'moveq r0,#37; movne r0,#12')
+        for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid'):
+            result = run([tmp / 'lower'], input=bad.encode(), capture_output=True)
+            assert result.returncode == 1 and not result.stdout and b'ARM line' in result.stderr
+    print(f'{2 * (len(CASES) + 1)} ARM/Thumb images match QEMU')
