@@ -50,9 +50,20 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
     check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', MODULE / 'tests/arm64.c', '-o', lower)
     for invalid in ['b missing', 'mov w0,#oops', 'ldr x1,[x2', 'svc #0', 'add x0,x0,x1,lsl #64']:
         assert run(lower, input=invalid.encode()).returncode == 1
-    for name, body in CASES.items():
+    diagnostic = run(lower, input=b'main: nop; nop\n  nop\n  brk #1\n')
+    assert diagnostic.returncode == 1 and b'line 3' in diagnostic.stderr and b'brk' in diagnostic.stderr
+    clang_input = b"""
+    static volatile int a[4] = {12, 8, 2, 10};
+    __attribute__((noinline)) int f(int x, int y) { return (x*23 + y)/3; }
+    int main(void) { return f(a[0], a[1]) + f(a[2], a[3]); }
+    """
+    for name, body in list(CASES.items()) + [('O0', None), ('O2', None)]:
         src, image = tmp / (name + '.c'), tmp / (name + '.zx')
-        source = '.text\n.global main\nmain: ' + body.replace('; ', '\n') + '\n'
+        if body is None:
+            source = check('clang-19', '--target=aarch64-linux-gnu', '-' + name, '-S', '-x', 'c',
+                           '-', '-o', '-', input=clang_input).decode()
+        else:
+            source = '.text\n.global main\nmain: ' + body.replace('; ', '\n') + '\n'
         wrapper = '.text\n.global _start\n_start: bl main\nmov x8,#93\nsvc #0\n'
         check('clang-19', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld-19',
               '-x', 'assembler', '-', '-o', ref, input=(wrapper + source).encode())

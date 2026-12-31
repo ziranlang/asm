@@ -20,7 +20,8 @@ typedef struct {
   char *out;
   size_t used, cap;
   a64_label *labels;
-  unsigned count, pc, line, entry, bytes;
+  unsigned count, pc, line, entry, bytes, physical;
+  char token[64];
   int data, pass, failed, indirect;
   unsigned char *targets;
 } a64_unit;
@@ -724,6 +725,7 @@ static int a64_line(a64_unit *u, char *s) {
   if (*p) {
     *p++ = 0;
   }
+  snprintf(u->token, sizeof u->token, "%.63s", s);
   if (a64_is(s, ".ascii .asciz .string")) {
     if (!u->data) {
       return 0;
@@ -855,6 +857,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       a64_emit(u, "goto L%u;", u->entry ? u->entry : 4);
     }
     u->line = 0;
+    u->physical = 1;
     u->data = 0;
     u->bytes = 4096;
     u->pc = 4;
@@ -892,6 +895,9 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
         if (!a64_line(u, start)) {
           goto done;
         }
+        if (c == '\n' && i < length) {
+          u->physical++;
+        }
         start = q;
       } else {
         *q++ = c;
@@ -916,8 +922,9 @@ done:
   if (!ok) {
     free(u->out);
     if (error && capacity) {
-      snprintf(error, capacity, "AArch64: invalid or unsupported statement %u",
-               u->line);
+      snprintf(error, capacity,
+               "AArch64 line %u: invalid or unsupported statement %.63s", u->physical,
+               u->token);
     }
   }
   free(text);
