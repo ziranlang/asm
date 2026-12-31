@@ -1,5 +1,7 @@
 #include "portable_clock.inc"
 #include "portable_files.inc"
+#include "portable_stream.inc"
+#include "portable_tcp.inc"
 
 /* Linux x86-64 console, file, clock and anonymous memory calls over C99. Guest
  * addresses stay numeric. Validate the whole span before consuming a byte
@@ -22,7 +24,7 @@ static int lower_syscall_prelude(Assembler *a) {
     }
   }
   return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) &&
-         lower_files_prelude(a) &&
+         lower_files_prelude(a) && lower_stream_prelude(a) && lower_tcp_prelude(a) &&
          lower_emit(
              a,
              "static unsigned long long console_io(unsigned long long *st,"
@@ -46,7 +48,15 @@ static int lower_syscall_prelude(Assembler *a) {
                        "if(nr==9)return guest_mmap(a,b,c,d,e,f);"
                        "if(nr==11)return guest_munmap(a,b);"
                        "if(nr==228)return guest_clock_gettime(st,(unsigned)a,b);"
-                       "if(nr==257||nr==3||nr==4||nr==5||nr==8||(!nr&&(unsigned)a>=3))"
+                       "int slot=guest_slot(a);"
+                       "if(nr==7)return guest_poll(st,a,b,(int)c);\n") &&
+         lower_emit(a, "if((nr==41&&a==2)||nr==54||nr==72||"
+                       "(nr==42&&slot>=0&&guest_kind[slot]==GUEST_TCP))"
+                       "return guest_tcp(st,nr,a,b,c,d,e,f);"
+                       "if(nr==41)return guest_unix_socket(a,b,c);"
+                       "if(nr==42||((nr<=1||nr==3)&&slot>=0&&guest_kind[slot]!=GUEST_FILE))"
+                       "return guest_stream(st,nr,slot,b,c);\n") &&
+         lower_emit(a, "if(nr==257||nr==3||nr==4||nr==5||nr==8||(!nr&&(unsigned)a>=3))"
                        "return guest_files(st,nr,a,b,c,d);"
                        "return console_io(st,nr,(unsigned)a,b,c);}\n");
 }

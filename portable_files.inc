@@ -14,7 +14,16 @@ static int lower_files_prelude(Assembler *a) {
         FileWord dev, ino, links, mode, uid, gid, rdev, size, blocksize, blocks;
         FileWord times[6];
       } FileInfo;
-      static int file_used[64], file_handle[64];
+      enum { GUEST_FILE = 1, GUEST_UNIX = 2, GUEST_TCP = 3 };
+      static int guest_kind[64], guest_handle[64];
+      static int guest_free_slot(void) {
+        for (int i = 0; i < 64; ++i) if (!guest_kind[i]) return i;
+        return -1;
+      }
+      static int guest_slot(FileWord fd) {
+        unsigned slot = (unsigned)fd - 3;
+        return slot < 64 && guest_kind[slot] ? (int)slot : -1;
+      }
       static FileWord file_pos[64];
     ),
     /* The SDK also preprocesses standalone C without Linux predefined macros. */
@@ -165,7 +174,7 @@ static int lower_files_prelude(Assembler *a) {
         if (whence == 1) base = file_pos[slot];
         else if (whence == 2) {
           FileInfo s;
-          int e = file_info(file_handle[slot], NULL, &s);
+          int e = file_info(guest_handle[slot], NULL, &s);
           if (e) return e;
           base = s.size;
         } else if (whence) return 0ULL - EINVAL;
@@ -180,7 +189,7 @@ static int lower_files_prelude(Assembler *a) {
         if (file_pos[slot] > 9007199254740991ULL) return -EOVERFLOW;
         unsigned char buf[16384];
         unsigned count = n > sizeof buf ? sizeof buf : (unsigned)n;
-        int len = file_fetch(file_handle[slot], buf, count, file_pos[slot]);
+        int len = file_fetch(guest_handle[slot], buf, count, file_pos[slot]);
         if (len < 0) return len;
         for (int i = 0; i < len; ++i) mem_access(st, p + i, 1, 1, buf[i]);
         file_pos[slot] += len;
@@ -191,7 +200,7 @@ static int lower_files_prelude(Assembler *a) {
       static FileWord guest_files(FileWord *st, unsigned nr, FileWord arg, FileWord p,
                                   FileWord n, FileWord mode) {
         char path[4096];
-        unsigned slot;
+        int slot;
         int e;
         (void)mode;
         if (nr == 257) {
@@ -199,13 +208,13 @@ static int lower_files_prelude(Assembler *a) {
           if ((unsigned)n & ~524288U) return 0ULL - EACCES;
           e = file_path(st, p, path);
           if (e) return e;
-          for (slot = 0; slot < 64 && file_used[slot]; ++slot) {}
-          if (slot == 64) return 0ULL - EMFILE;
+          slot = guest_free_slot();
+          if (slot < 0) return 0ULL - EMFILE;
           int fd = file_open_read(path);
           if (fd < 0) return fd;
-          file_handle[slot] = fd;
+          guest_handle[slot] = fd;
           file_pos[slot] = 0;
-          file_used[slot] = 1;
+          guest_kind[slot] = GUEST_FILE;
           return slot + 3;
         }
         if (nr == 4) {
@@ -213,14 +222,14 @@ static int lower_files_prelude(Assembler *a) {
           if (e) return e;
           return file_stat_out(st, p, -1, path);
         }
-        slot = (unsigned)arg - 3;
-        if (slot >= 64 || !file_used[slot]) return 0ULL - EBADF;
+        slot = guest_slot(arg);
+        if (slot < 0 || guest_kind[slot] != GUEST_FILE) return 0ULL - EBADF;
         if (nr == 0) return file_read_guest(st, slot, p, n);
         if (nr == 8) return file_seek(slot, p, (unsigned)n);
-        if (nr == 5) return file_stat_out(st, p, file_handle[slot], NULL);
+        if (nr == 5) return file_stat_out(st, p, guest_handle[slot], NULL);
         if (nr == 3) {
-          file_used[slot] = 0;
-          return file_release(file_handle[slot]);
+          guest_kind[slot] = 0;
+          return file_release(guest_handle[slot]);
         }
         return 0ULL - ENOSYS;
       }
