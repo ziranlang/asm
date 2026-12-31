@@ -1196,6 +1196,25 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]);
+  /* Clang places the arrangement on the conversion in packed-pixel
+   * loops. Both operands must then be bare vectors of the same width. */
+  size_t len = strcspn(op, ".");
+  if (len == 5 || len == 6) {
+    char name[7];
+    memcpy(name, op, len);
+    name[len] = 0;
+    if (a64_is(name, "scvtf ucvtf fcvtzs fcvtzu fcvtns fcvtnu fcvtas fcvtau "
+                     "fcvtms fcvtmu fcvtps fcvtpu")) {
+      if (op[len]) {
+        d = a64_fp_operand(v[0], op + len);
+        x = a64_fp_operand(v[1], op + len);
+        if (d.count < 2 || !a64_same(d, x)) {
+          return 0;
+        }
+      }
+      return n <= 3 && d.bits <= 64 && x.bits <= 64 && a64_convert(u, name, v, n, d, x);
+    }
+  }
   if (strchr(op, '.')) {
     int form = a64_shift_form(u, op, v, n);
     if (form >= 0) {
@@ -1212,9 +1231,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     }
     return a64_vec_mem(u, structure.name, v, n, d, structure.arrangement);
   }
-  if (d.base < 0 &&
-      (x.base < 0 || !a64_is(op, "mov umov smov fmov fcvtzs fcvtzu fcvtns fcvtnu "
-                                 "fcvtas fcvtau fcvtms fcvtmu fcvtps fcvtpu"))) {
+  if (d.base < 0 && (x.base < 0 || !a64_is(op, "mov umov smov fmov"))) {
     return -1;
   }
   if (a64_is(op, "ldr str ldur stur ldp stp ldnp stnp")) {
@@ -1225,11 +1242,6 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   }
   if (n == 2 && a64_is(op, "mov fmov dup ins umov smov")) {
     return a64_vec_move(u, op, v, d, x);
-  }
-  if ((n == 2 || n == 3) &&
-      a64_is(op, "scvtf ucvtf fcvtzs fcvtzu fcvtns fcvtnu fcvtas fcvtau "
-                 "fcvtms fcvtmu fcvtps fcvtpu")) {
-    return a64_convert(u, op, v, n, d, x);
   }
   if (d.base < 0 || d.lane >= 0) {
     return 0;
