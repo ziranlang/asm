@@ -1044,7 +1044,7 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
       A32_OUT("if(r%d%s0)", d, op[2] == 'z' ? "==" : "!=");
     }
     if (!strcmp(op, "bx") || (!strcmp(op, "blx") && r >= 0)) {
-      if (r < 0) {
+      if (r < 0 || r == 15 || flags) {
         return 0;
       }
       A32_OUT("r15=r%d;", r);
@@ -1089,6 +1089,17 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
     return 1;
   }
   if (count == 2 && !strcmp(op, "mov") && a32_reg(a[0]) == 15) {
+    int r = a32_reg(a[1]);
+    if (flags || r < 0 || r == 15) {
+      return 0;
+    }
+    /* Thumb MOV to PC stays in Thumb state even for a raw, even block
+     * address. BX and A32 MOV select the state from the operand instead.
+     * Keep the synthetic zero link used to return from the entry point. */
+    if (s->lines[s->index].thumb) {
+      A32_OUT("r15=r%d;if(r15)r15|=1;goto dispatch;", r);
+      return 1;
+    }
     return a32_body(s, "bx", a + 1, 1, 0);
   }
   return a32_alu(s, op, a, count, flags);

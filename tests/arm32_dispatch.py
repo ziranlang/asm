@@ -37,7 +37,35 @@ def switches(tmp):
     return count
 
 
-BAD = ('a: bx lr; .byte a-missing', 'a: bx lr; x: .short a-x',
+def indirect(tmp):
+    block = compile_unit('thumb', """
+unsigned choose(unsigned x){
+    static void *const table[]={&&A,&&B};
+    goto *(void *)((unsigned)table[x&1]&~1u);
+A:  return x+7;
+B:  return x+17;
+}
+""")
+    assert b'bic\t' in block and b'mov\tpc,' in block
+    inputs = [0, 1, 2, 3, 127, 255]
+    count = verify(tmp, [compile_unit('arm', CALLER), block], inputs)
+    left = compile_unit('arm', 'unsigned left(unsigned x){return x*11+37;}')
+    right = compile_unit('thumb', 'unsigned right(unsigned x){return x*7-11;}')
+    for mode, other in [('arm', 'thumb'), ('thumb', 'arm')]:
+        tail = compile_unit(mode, """
+extern unsigned left(unsigned),right(unsigned);
+unsigned choose(unsigned x){
+    static unsigned (*const f[])(unsigned)={left,right};
+    return f[x&1](x);
+}
+""")
+        assert b'bx\tr' in tail
+        count += verify(tmp, [compile_unit(other, CALLER), tail, left, right], inputs)
+    return count
+
+
+BAD = ('movs pc,lr', '.thumb; movs pc,r1', 'blx pc', '.thumb; mov pc,pc',
+       'a: bx lr; .byte a-missing', 'a: bx lr; x: .short a-x',
        '.arm; a: bx lr; .thumb; b: bx lr; .long a-b',
        'a: bx lr; ' + 'nop; '*32 + 'b: bx lr; .byte a-b',
        'a: bx lr; b: bx lr; .short a-b+1')
@@ -52,5 +80,5 @@ if __name__ == '__main__':
         for text in BAD:
             result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
-        count = switches(tmp)
+        count = switches(tmp) + indirect(tmp)
         print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')
