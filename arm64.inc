@@ -681,6 +681,17 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     if (!a64_field(u, op, v, n, d, w)) {
       return 0;
     }
+  } else if (a64_is(op, "crc32b crc32h crc32w crc32x crc32cb crc32ch crc32cw crc32cx")) {
+    char size = op[strlen(op) - 1];
+    int bits = size == 'b' ? 8 : size == 'h' ? 16 : size == 'w' ? 32 : 64;
+    if (n != 3 || !a64_gpr(v[0], 32) || !a64_gpr(v[1], 32) ||
+        !a64_gpr(v[2], bits == 64 ? 64 : 32) || !a64_value(u, v[1], "a") ||
+        !a64_value(u, v[2], "b")) {
+      return 0;
+    }
+    /* Reflected IEEE or Castagnoli polynomial, without initial/final inversion. */
+    a64_emit(u, "t=a;for(i=0;i<%d;i++){t=(t>>1)^(((t^b)&1)?%uULL:0);b>>=1;}", bits,
+             op[5] == 'c' ? 0x82f63b78u : 0xedb88320u);
   } else if (!strcmp(op, "extr")) {
     if (n != 4 || d == 31 || !a64_gpr(v[1], w) || !a64_gpr(v[2], w) ||
         !a64_immediate(u, v[3], &k) || k >= (unsigned)w || !a64_value(u, v[1], "a") ||
