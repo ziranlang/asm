@@ -64,15 +64,19 @@ byte differences in both instruction modes.
 
 `tests/arm32_neon.py` covers ARM and Thumb table lookups (`vtbl`, `vtbx`),
 extraction, narrowing and rounding shifts, including overlapping registers
-and the sticky FPSCR saturation flag. `tests/arm64-neon-integer.py` covers
+and the sticky FPSCR saturation flag. `tests/arm32_neon_pairs.py` exercises
+widening shifts and integer pairwise operations. `tests/arm32_structure.py`
+and `tests/arm64-neon-structures.py` check interleaved transfers, lane loads,
+replication and writeback. `tests/arm64-neon-integer.py` covers
 integer extrema, absolute differences and halving operations. The AArch64
 floating-point tests in `tests/arm64-fp-extra.py` include literal loads,
 indexed multiplication and reductions. `tests/arm64-widen.py` covers widening
 and indexed saturating products. `tests/arm64-fpsr.py` checks that integer
 saturation sets FPSR.QC, that it remains set and that software can clear it.
-Floating-point arithmetic does not yet raise FPSR exception flags.
-The SDK's `tests/asm-roundtrip/`
-also checks reassembled exports on each of the four output architectures.
+`tests/arm64-fp-flags.py` and `tests/arm64-fpcr.py` check cumulative exception
+flags, flush-to-zero, default NaN and the four rounding directions for supported
+scalar FP32 and FP64 operations. Exception traps are unsupported. The SDK's
+`tests/asm-roundtrip/` checks reassembled exports on all four architectures.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
 `global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
@@ -143,22 +147,34 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
 - `read` (0) from stdin, `write` (1) to stdout or stderr, `exit` (60) and
   `exit_group` (231). Console transfers are limited to 64 KiB. Writes flush
   the stream. Exits use the low byte of the status.
-- Read-only `openat` (257) with `AT_FDCWD` and optional `O_CLOEXEC`,
-  `read` (0), `close` (3), `stat` (4), `fstat` (5) and `lseek` (8).
-  The 64 guest file slots are independent of inherited host descriptors.
-  Reads return up to 16 KiB per call. SDK file positions must fit exactly
-  in 53 bits and timestamps use the process provider's millisecond values.
-- Private anonymous `mmap` (9) and `munmap` (11) use 4 KiB guest pages
-  between 4 and 8 GiB. The offset must be zero. Pages start zeroed and
-  allow read, write, both or neither. Executable mappings are rejected.
+- `openat` (257) with `AT_FDCWD`, `read` (0), `write` (1), `close` (3),
+  `stat` (4), `fstat` (5), `lseek` (8), `pread64` (17), `pwrite64` (18),
+  `fsync` (74), `ftruncate` (77), `mkdirat` (258), `unlinkat` (263) and
+  `renameat` (264). Guest descriptors are independent of inherited host
+  descriptors. File transfers return up to 16 KiB per call. SDK file positions
+  must fit exactly in 53 bits. Timestamps use the provider's millisecond values.
+- Private `mmap` (9) and `munmap` (11) use 4 KiB guest pages between 4 and
+  8 GiB. Anonymous pages start zeroed. A regular file mapping accepts a
+  page-aligned offset and reads pages on demand. Closing or reusing the
+  descriptor preserves live mappings. Private writes stay in guest memory.
+  An access to a whole page beyond the end of the file traps. Executable
+  mappings are rejected.
+- Unix stream and IPv4 TCP clients use `socket` (41), `connect` (42), `read`,
+  `write`, `poll` (7) and `close`. IPv4 UDP datagrams use `sendto` (44) and
+  `recvfrom` (45). Selected `setsockopt` (54) and `fcntl` (72) calls support
+  TCP_NODELAY and nonblocking connections.
 - `clock_gettime` (228) accepts `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+  `getrandom` (318) fills a checked writable guest buffer from the OS.
 
 A nonempty buffer must fit entirely in the stack, a data section or an
 accessible mapped range. Invalid spans and read-only input targets return
 `-EFAULT` before I/O. Executing `hlt` or falling off the end after a returning
 call traps. Run `tests/portable_syscall.py`, `tests/portable_files.py`,
-`tests/portable_mapping.py` and `tests/portable_clock.py` with Python 3.
-The last three accept a Voyager checkout path for the original NASM routines.
+`tests/portable_output.py`, `tests/portable_mapping.py`, `tests/portable_file_mapping.py`,
+`tests/portable_clock.py` and `tests/portable_random.py` with Python 3.
+The socket tests are `tests/portable_stream.py`, `tests/portable_tcp.py` and
+`tests/portable_udp.py`. `tests/portable_exports.py` compares Voyager exports
+with Linux NASM.
 
 Signed `idiv` and unsigned `div` accept 8-, 16-, 32- and 64-bit register divisors. They use
 AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and trap on zero divisors
