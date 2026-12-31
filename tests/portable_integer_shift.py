@@ -2,7 +2,6 @@
 from pathlib import Path
 import tempfile
 
-from portable import run
 from portable_integer import ASM, checked, compare
 
 
@@ -13,9 +12,6 @@ def main():
         checked('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic',
                 ASM / 'tests/portable_integer.c', ASM / 'ziran_asm.c',
                 ASM / '../elf/ziran_elf.c', '-lm', '-o', lower)
-        for op in ('cpuid', 'xgetbv'):
-            result = run(lower, input=f'main:\n{op}\nret\n'.encode())
-            assert result.returncode == 1 and b'host CPU' in result.stderr, result
         a, d = 0x9234567880018081, 0x76543210ffee5555
         for op in ('shld', 'shrd'):
             for bits, dst, src in [(16, 'ax', 'dx'), (32, 'eax', 'edx'), (64, 'rax', 'rdx')]:

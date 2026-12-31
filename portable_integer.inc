@@ -99,12 +99,37 @@ static int lower_double_shift(Assembler *a, Operand *v, int left) {
          lower_emit(a, "}") && lower_write(a, d, "t");
 }
 
+/* One provider call snapshots all output words before changing any register.
+ * Keep the leaf and subleaf in the low halves, and zero-extend every result. */
+static int lower_cpu_query(Assembler *a, int cpuid) {
+  a->portable->cpu = 1;
+  if (!lower_emit(a,
+                  "{zx_value cpu=zxv_call3(zxv_native(\"host.machine\"),"
+                  "zxv_number(%d),zxv_number((unsigned)%s),zxv_number((unsigned)r1));"
+                  "if(zxv_as_number(zxv_get(cpu,zxv_number(0))))"
+                  "zxv_throw(zxv_get(cpu,zxv_number(1)));\n",
+                  cpuid ? 5 : 6, cpuid ? "r0" : "r1")) {
+    return 0;
+  }
+  static const int order[] = {0, 3, 1, 2};
+  for (int i = 0; i < (cpuid ? 4 : 2); ++i) {
+    if (!lower_emit(a, "r%d=(unsigned)zxv_as_number(zxv_get(cpu,zxv_number(%d)));",
+                    cpuid ? order[i] : 2 * i, i + 1)) {
+      return 0;
+    }
+  }
+  return lower_emit(a, "}\n");
+}
+
 static int lower_integer_extra(Assembler *a, const char *op, Operand *v, int n) {
   if (n == 3 && (!strcmp(op, "shld") || !strcmp(op, "shrd"))) {
     return lower_double_shift(a, v, op[2] == 'l');
   }
   if (!n && (!strcmp(op, "cpuid") || !strcmp(op, "xgetbv"))) {
-    return as_fail(a, "CPUID/XGETBV require host CPU and OS state in ZX assembly");
+    return lower_cpu_query(a, *op == 'c');
+  }
+  if (!n && !strcmp(op, "pause")) {
+    return lower_emit(a, "__builtin_ia32_pause();\n");
   }
   if (!n) {
     return lower_accumulator_extension(a, op);

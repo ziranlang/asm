@@ -8,7 +8,7 @@ typedef struct Portable {
   size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory, indirect;
-  int atomics, locked;
+  int atomics, locked, cpu;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -639,6 +639,7 @@ static int lower_finish(Assembler *a, char **program) {
   p->code = (GasBuffer){0};
   int ok =
       lower_memory_prelude(a) &&
+      (!p->cpu || lower_emit(a, "#include <ziran_value.h>\n")) &&
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
       (!p->vectors ||
        gas_append(&p->code, vector_pack_helpers, strlen(vector_pack_helpers))) &&
