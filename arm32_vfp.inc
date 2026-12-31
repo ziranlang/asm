@@ -40,9 +40,14 @@ static Word a32_calc(Word a,Word b,Word c,unsigned w,unsigned op){
 static unsigned a32_fpscr_mask(a32_state *s) {
   unsigned mask = 0xfff7009fu;
   int fp16 = -1;
-  for (int i = s->index - 1; i >= 0 && s->lines[i].file == s->lines[s->index].file;
-       i--) {
+  for (int i = s->index - 1; i >= 0; i--) {
     const a32_line *l = &s->lines[i];
+    /* Clang puts its target directives immediately before .file. Stop at
+     * the end of this preamble, without inheriting a preceding unit. */
+    if (l->file != s->lines[s->index].file &&
+        (!l->op || !a32_in(".eabi_attribute .cpu .arch .arch_extension .fpu", l->op))) {
+      break;
+    }
     if (!l->op || l->count != 1) {
       continue;
     }
@@ -51,6 +56,9 @@ static unsigned a32_fpscr_mask(a32_state *s) {
       fp16 = !strcmp(name, "fp16");
     }
     if (!strcmp(l->op, ".cpu")) {
+      if (fp16 < 0 && !strcmp(name, "cortex-a55")) {
+        fp16 = 1;
+      }
       if (!strcmp(name, "cortex-r5")) {
         return mask & ~0x08000000u;
       }

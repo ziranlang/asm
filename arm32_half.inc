@@ -98,3 +98,35 @@ static int a32_half(a32_state *s, const char *op, const char *type, a32_vec d,
   A32_OUT("fpscr|=a64_fpsr;");
   return a32_vwrite(s, d, d.size);
 }
+
+/* Full FP16 Advanced SIMD conversions use standard rounding controls and
+ * IEEE half values even when VFP alternative half precision is selected. */
+static int a32_half_integer(a32_state *s, a32_vec d, a32_vec src, const char *type,
+                            const char *rounding, unsigned scale) {
+  const a32_line *line = &s->lines[s->index];
+  if (line->close || line->write || d.size != src.size ||
+      (d.size != 64 && d.size != 128) || !(a32_fpscr_mask(s) & 0x80000u) ||
+      !a32_vread(s, src, "A", 16)) {
+    return 0;
+  }
+  int floating = *type == 'f';
+  int sign = (floating ? type[4] : type[0]) == 's';
+  A32_OUT("a64_fpcr=fpscr&0x80000U;a64_fpsr=0;for(vi=0;vi<%d;vi++){", d.size / 16);
+  if (floating) {
+    A32_OUT("vp=(double)((int)(A[vi]^%d)-%d)/%u.0;"
+            "R[vi]=a64_half_precision(real_bits(vp,64),64,16);"
+            "if(a64_flush(16)&&(R[vi]&32767)&&(R[vi]&32767)<1024){"
+            "R[vi]&=32768;a64_fpsr|=8;}",
+            sign << 15, sign << 15, 1u << scale);
+  } else {
+    int low = sign ? -32768 : 0, high = low + 65535;
+    A32_OUT("vp=a64_value(a64_input(A[vi],16),16)*%u.0;vq=%s;"
+            "if(vp!=vp){a64_fpsr|=1;R[vi]=0;}"
+            "else if(vq<%d.0){a64_fpsr|=1;R[vi]=%d;}"
+            "else if(vq>%d.0){a64_fpsr|=1;R[vi]=%d;}"
+            "else{if(vq!=vp)a64_fpsr|=16;R[vi]=(int)vq;}",
+            1u << scale, rounding, low, low, high, high);
+  }
+  A32_OUT("}fpscr|=a64_fpsr;");
+  return a32_vwrite(s, d, 16);
+}

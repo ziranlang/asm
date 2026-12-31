@@ -578,7 +578,8 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return count == 2 && !*type && a32_fpscr_transfer(s, !strcmp(op, "vmsr"), a);
   }
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
-  if (a32_in("vcvtb vcvtt", op) || (!strcmp(op, "vcvt") && strstr(type, "f16"))) {
+  if (a32_in("vcvtb vcvtt", op) ||
+      (!strcmp(op, "vcvt") && a32_in("f16.f32 f32.f16", type))) {
     return count == 2 && a32_half(s, op, type, d, b);
   }
   if (a32_in("vrinta vrintn vrintp vrintm vrintz vrintr vrintx", op)) {
@@ -589,6 +590,13 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     if (count == 3 &&
         (op[4] || a[2][0] != '#' || !a32_number(a[2], &scale) || scale > 32)) {
       return 0;
+    }
+    if (a32_in("f16.s16 f16.u16 s16.f16 u16.f16", type)) {
+      if ((count == 3 && (!scale || scale > 16)) || op[4] == 'r' ||
+          (op[4] && *type == 'f')) {
+        return 0;
+      }
+      return a32_half_integer(s, d, b, type, a32_round_expr(op[4]), scale);
     }
     return a32_convert(s, d, b, type, op[4], scale, count == 3);
   }
