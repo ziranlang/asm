@@ -85,6 +85,7 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
 }
 
 #include "arm64_fp_status.inc"
+#include "arm64_permute.inc"
 
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
                         a64_vec third, int n) {
@@ -928,6 +929,12 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (x.base < 0 || x.lane >= 0) {
     return 0;
   }
+  if (n == 2 && !strcmp(op, "addp")) {
+    return a64_pair_sum(u, d, x);
+  }
+  if (n == 2 && a64_is(op, "rbit cls clz")) {
+    return a64_lane_bits(u, op, d, x);
+  }
   if (a64_is(op, "sminv smaxv uminv umaxv sminp smaxp uminp umaxp")) {
     return a64_extrema(u, op, v, n, d, x);
   }
@@ -954,7 +961,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return a64_resize(u, op, v, n, d, x);
   }
   if (n == 4 && !strcmp(op, "ext") && d.bits == 8 && d.count > 1 && a64_same(d, x) &&
-      a64_num(v[3], &k) && k < (unsigned)d.count) {
+      a64_immediate(u, v[3], &k) && k < (unsigned)d.count) {
     a64_vec y = a64_shape(v[2]);
     if (!a64_same(d, y)) {
       return 0;
