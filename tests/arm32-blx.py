@@ -4,7 +4,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-from arm32 import BUILD, START
+from arm32 import BUILD, START, compare
 
 CLANG = ['clang-19', '--target=armv7-linux-gnueabi']
 
@@ -36,8 +36,40 @@ def execute(command):
     return result.returncode
 
 
+def register_returns():
+    # BLX LR must read its target before replacing LR with the continuation.
+    for caller, callee in product(('arm', 'thumb'), repeat=2):
+        forms = {
+            'ldr': 'str lr,[sp,#-4]!; ldr pc,[sp],#4',
+            'fd': 'stmfd sp!,{r4,lr}; ldmfd sp!,{r4,pc}',
+            'ia': 'push {r4,lr}; ldmia sp!,{r4,pc}',
+        }
+        if caller == callee:
+            forms['mov'] = 'mov pc,lr'
+        if callee == 'arm':
+            forms.update({
+                'add': 'add pc,lr,#0',
+                'sub': 'sub pc,lr,#0',
+                # Cross-check each addressing mode against an ordinary stack
+                # operation so matching load/store offset bugs cannot cancel.
+                'ib': 'push {r4,lr}; sub sp,sp,#4; ldmib sp!,{r4,pc}',
+                'da': 'push {r4,lr}; add sp,sp,#4; ldmda sp!,{r4,pc}',
+                'store-ib': 'sub sp,sp,#12; stmib sp,{r4,lr}; add sp,sp,#4; pop {r4,pc}',
+                'store-da': 'sub sp,sp,#4; stmda sp,{r4,lr}; sub sp,sp,#4; pop {r4,pc}',
+            })
+        for name, ret in forms.items():
+            lines = ['push {r4,lr}', 'ldr lr,=probe', 'blx lr']
+            if name in ('ib', 'da'):
+                lines.append('add sp,sp,#4' if name == 'ib' else 'add sp,sp,#12')
+            lines.extend(['add r0,r0,#40', 'pop {r4,pc}', '.balign 4',
+                          *function(callee, 'probe'), 'and r0,lr,#1', ret])
+            yield caller, f'lr-{callee}-{name}', '\n'.join(lines)
+
+
 def main():
     failures = []
+    if not __debug__:
+        raise RuntimeError('The shared ARM comparison requires Python assertions')
     total = 0
     with TemporaryDirectory(prefix='arm32-blx-') as folder:
         tmp = Path(folder)
@@ -63,6 +95,9 @@ def main():
             total += 1
             if actual != expected:
                 failures.append(f'{name}: QEMU {expected}, saved ZX {actual}')
+        for caller, name, body in register_returns():
+            compare(tmp, name, caller, body)
+            total += 1
     if failures:
         raise SystemExit('\n'.join([*failures, f'{len(failures)}/{total} return states failed']))
     print(f'{total} BL/BLX return states match QEMU on saved ZX')

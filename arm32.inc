@@ -406,7 +406,11 @@ static int a32_alu_operand(a32_state *s, const char *op, char **a, int count) {
 
 static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
   int cmp = a32_in("cmp cmn tst teq", op), d = cmp ? 0 : a32_reg(a[0]);
-  if (d < 0 || d >= 15 || count < 2) {
+  /* A32 non-flag-setting ADD/SUB to PC interwork like BX. The S forms
+   * are exception returns, which require privileged state. */
+  if (d < 0 || count < 2 ||
+      (d == 15 &&
+       (flags || s->lines[s->index].thumb || count < 3 || !a32_in("add sub", op)))) {
     return 0;
   }
   A32_OUT("h=c;");
@@ -466,7 +470,9 @@ static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
   if (flags || cmp) {
     A32_OUT("n=t>>31;z=t==0;c=h;");
   }
-  if (!cmp) {
+  if (d == 15) {
+    A32_OUT("r15=t;goto dispatch;");
+  } else if (!cmp) {
     A32_OUT("r%d=t;", d);
   }
   return 1;
@@ -572,7 +578,11 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
 static int a32_multi(a32_state *s, char *op, char **a, int count) {
   int stack = *op == 'p', load = !strcmp(op, "pop") || *op == 'l',
       base = stack ? 13 : a32_reg(a[0]),
-      down = !strcmp(op, "push") || strstr(op, "db") != NULL;
+      down = a32_in("push stmfd stmdb ldmdb stmda ldmda", op),
+      offset = a32_in("stmib ldmib stmda ldmda", op) ? 4 : 0;
+  if (offset && s->lines[s->index].thumb) {
+    return 0;
+  }
   if (base < 0 || base >= 15) {
     return 0;
   }
@@ -598,7 +608,9 @@ static int a32_multi(a32_state *s, char *op, char **a, int count) {
   if (!mask) {
     return 0;
   }
-  A32_OUT("addr=r%d-%d;", base, down ? bytes : 0);
+  /* Transfer registers in ascending address order. IB and DA start one
+   * word above the IA and DB ranges, with identical base writeback. */
+  A32_OUT("addr=r%d-%d+%d;", base, down ? bytes : 0, offset);
   for (int r = 0; r < 16; r++) {
     if (mask & (1u << r)) {
       if (!a32_transfer(s, load, r, 4, 0)) {
@@ -746,7 +758,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (a32_in("ubfx sbfx bfi bfc uxtb uxth sxtb sxth clz rbit rev rev16 revsh", op)) {
     return a32_bits(s, op, a, count);
   }
-  if (a32_in("push pop ldm ldmia ldmdb stm stmia stmdb", op)) {
+  if (a32_in("push pop ldm ldmia ldmdb ldmfd ldmib ldmda "
+             "stm stmia stmdb stmfd stmib stmda",
+             op)) {
     return a32_multi(s, op, a, count);
   }
   if (a32_in("ldr str ldrb strb ldrh strh ldrsh ldrsb ldrd strd", op)) {
