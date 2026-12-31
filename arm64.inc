@@ -32,13 +32,22 @@ typedef struct {
   unsigned got;
   char *alias;
   unsigned file, binding, common_size, common_align;
+  const char *section;
 } a64_label;
+
+typedef struct {
+  const char *name;
+  int kind;
+} a64_named_section;
 
 typedef struct {
   char *out;
   size_t used, cap;
   a64_label *labels;
   a64_binding *bindings;
+  a64_named_section *sections;
+  unsigned nsections, section_cap;
+  const char *section;
   unsigned nbindings, binding_cap;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end, got_base;
@@ -350,6 +359,7 @@ static int a64_resolve_aliases(a64_unit *u) {
       }
       l->pc = target->data == 2 ? 0 : (unsigned)address;
       l->data = target->data;
+      l->section = target->section;
       uint64_t part = l->constant;
       l->constant = target->constant + offset;
       offset -= part;
@@ -1624,7 +1634,9 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
     }
     int64_t delta = (int64_t)target->pc - base->pc + addend;
     if (scaled) {
-      if (delta % 4 || target->data || (scaled == 1 && delta < 0)) {
+      if (delta % 4 || target->data || (scaled == 1 && delta < 0) ||
+          target->file != u->file || base->file != u->file ||
+          !target->section || !base->section || strcmp(target->section, base->section)) {
         return 0;
       }
       delta /= 4;
@@ -1647,6 +1659,65 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
   return 1;
 }
 
+/* GCC switches back from .rodata with a bare .section name. Remember
+ * the ELF flags within this input unit, including non-.text code sections. */
+static int a64_select_section(a64_unit *u, char *name, const char *flags) {
+  if (*name == '"') {
+    size_t len = strlen(name);
+    if (len < 3 || name[len - 1] != '"') {
+      return 0;
+    }
+    name[len - 1] = 0;
+    name++;
+  }
+  if (!*name) {
+    return 0;
+  }
+  int kind = strncmp(name, ".text", 5) || (name[5] && name[5] != '.');
+  if (!strncmp(name, ".tdata", 6) && (!name[6] || name[6] == '.')) {
+    kind = a64_tdata;
+  } else if (!strncmp(name, ".tbss", 5) && (!name[5] || name[5] == '.')) {
+    kind = a64_tbss;
+  }
+  if (flags) {
+    if (kind >= a64_tdata) {
+      if (strchr(flags, 'x')) {
+        return 0;
+      }
+    } else {
+      if (strchr(flags, 'T')) {
+        return 0;
+      }
+      kind = !strchr(flags, 'x');
+    }
+  }
+  unsigned i = 0;
+  while (i < u->nsections && strcmp(name, u->sections[i].name)) {
+    i++;
+  }
+  if (i == u->nsections) {
+    if (i == u->section_cap) {
+      unsigned cap = i ? i * 2 : 8;
+      a64_named_section *p = realloc(u->sections, cap * sizeof *p);
+      if (!p) {
+        return 0;
+      }
+      u->sections = p;
+      u->section_cap = cap;
+    }
+    u->sections[u->nsections++] = (a64_named_section){name, kind};
+  } else if (flags && kind != u->sections[i].kind) {
+    return 0;
+  }
+  kind = u->sections[i].kind;
+  u->section = name;
+  a64_section(u, kind);
+  if (kind >= a64_tdata && !u->tls_align[kind - 3]) {
+    u->tls_align[kind - 3] = 1;
+  }
+  return 1;
+}
+
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   if (!strcmp(op, ".tlsdesccall")) {
     return !u->pass || a64_tlsdesc(u, op, v, n);
@@ -1658,6 +1729,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     /* Numbered .file entries belong to the current unit's debug line table. */
     if (n && *v[0] == '"') {
       u->file++;
+      u->nsections = 0;
     }
     return 1;
   }
@@ -1666,20 +1738,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return !n;
   }
   if (a64_is(op, ".text .data .rodata .bss .section .tdata .tbss")) {
-    const char *section = !strcmp(op, ".section") ? v[0] : op;
-    int kind = strncmp(section, ".text", 5) != 0;
-    if (!strncmp(section, ".tdata", 6) && (!section[6] || section[6] == '.')) {
-      kind = a64_tdata;
-    } else if (!strncmp(section, ".tbss", 5) && (!section[5] || section[5] == '.')) {
-      kind = a64_tbss;
-    } else if (n > 1 && strchr(v[1], 'T')) {
-      return 0;
-    }
-    a64_section(u, kind);
-    if (kind >= a64_tdata && !u->tls_align[kind - 3]) {
-      u->tls_align[kind - 3] = 1;
-    }
-    return 1;
+    return a64_select_section(u, !strcmp(op, ".section") ? v[0] : op, n > 1 ? v[1] : NULL);
   }
   if (a64_is(op, ".global .globl .weak .local")) {
     unsigned kind = !strcmp(op, ".weak") ? a64_weak
@@ -1721,7 +1780,8 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         u->labels[u->count++] = (a64_label){.name = v[0], .pc = (unsigned)at,
             .line = u->physical, .data = u->data, .file = u->file};
       } else {
-        u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0, 0, 0};
+        u->labels[u->count++] = (a64_label){.name = v[0], .line = u->physical, .data = 2,
+            .constant = k, .alias = alias, .file = u->file};
       }
     }
     return 1;
@@ -1854,8 +1914,8 @@ static int a64_line(a64_unit *u, char *s) {
       if (!isdigit((unsigned char)*s) && a64_lookup(u, s)) {
         return 0;
       }
-      u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file, 0, 0, 0};
+      u->labels[u->count++] = (a64_label){.name = s, .pc = u->data ? u->bytes : u->pc,
+          .line = u->line, .data = u->data, .file = u->file, .section = u->section};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -2034,6 +2094,8 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     u->line = 0;
     u->physical = 1;
     u->file = 0;
+    u->section = ".text";
+    u->nsections = 0;
     u->data = 0;
     u->bytes = 4096;
     u->pc = a64_text_base;
@@ -2119,6 +2181,7 @@ done:
   }
   free(text);
   free(u->bindings);
+  free(u->sections);
   free(u->labels);
   free(u->targets);
   free(u->initializers);
