@@ -30,6 +30,7 @@ global main
 section .rodata
 path: db {name(path)}
 missing: db {name(path.with_suffix('.absent'))}
+empty: db {name(path.with_suffix('.empty'))}
 readonly: times 144 db 90
 section .data
 shortbuf: times 143 db 90
@@ -77,7 +78,8 @@ jne failed
     text += call(1, 1, '@buf', '[rel info+48]', '[rel info+48]')
     text += call(3, 'r12', 0, 0, 0) + call(3, 'r12', 0, 0, -9)
     text += call(0, 'r12', '@buf', 1, -9) + call(5, 'r12', '@info', 0, -9)
-    text += call(257, -100, '@path', 0, 3) + call(3, 3, 0, 0, 0) + call(3, 'r13', 0, 0, 0)
+    text += call(257, -100, '@empty', 0, 3) + call(8, 3, 0, 2, 0)
+    text += call(0, 3, '@buf', 1, 0) + call(3, 3, 0, 0, 0) + call(3, 'r13', 0, 0, 0)
     return text + '''xor eax,eax
 jmp done
 failed: mov eax,1
@@ -104,7 +106,13 @@ def standalone(source, work):
 
 
 def verify(command, path, data, restricted):
-    result = run(*command)
+    # Leave fd 3 occupied by an inherited temporary file. The guest must
+    # still receive 3 for its own first open and read from the right file.
+    if restricted:
+        with path.with_suffix('.empty').open('rb') as inherited:
+            result = run(*command, pass_fds=(inherited.fileno(),))
+    else:
+        result = run(*command)
     assert not result.returncode and not result.stderr, (command[0], result.returncode,
                                                          len(result.stdout), result.stderr[:400])
     output = result.stdout
@@ -129,6 +137,7 @@ def main(args, work):
     path = work / 'local λ.html'
     data = '<html>λ'.encode() + bytes(range(256))*70 + b'</html>'
     path.write_bytes(data)
+    path.with_suffix('.empty').touch()
     asm, obj, ref = work / 'input.asm', work / 'input.o', work / 'reference'
     asm.write_text(fixture(root, path, False))
     check('nasm', '-felf64', '-I' + str(root / 'include') + '/', asm, '-o', obj)
