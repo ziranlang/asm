@@ -41,7 +41,7 @@ typedef struct {
   a64_binding *bindings;
   unsigned nbindings, binding_cap;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
-  unsigned cursor[3], tls_align[3], tp, data_end;
+  unsigned cursor[3], tls_align[3], tp, data_end, got_base;
   a64_label imports[a64_nimports];
   a64_label *descriptor;
   unsigned desc_stage;
@@ -461,6 +461,13 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
   if (suffix && (got || !a64_offset(&name, &delta))) {
     return 0;
   }
+  if (kind == a64_direct && !strcmp(name, "_GLOBAL_OFFSET_TABLE_")) {
+    if (delta) {
+      return 0;
+    }
+    *address = u->got_base;
+    return 1;
+  }
   a64_label *l = a64_lookup(u, name);
   a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
   if (!l && !weak && !tls && !suffix) {
@@ -819,7 +826,12 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   if (n <= i) {
     return 0;
   }
-  if (n == 3 && !strncmp(v[2], ":gottprel_lo12:", 15)) {
+  /* GCC prefixes symbolic load offsets with the optional immediate '#'. */
+  if (n == 3 && v[2][0] == '#' && v[2][1] == ':') {
+    ++v[2];
+  }
+  int got_page = n == 3 && !strncmp(v[2], ":gotpage_lo15:", 14);
+  if (got_page || (n == 3 && !strncmp(v[2], ":gottprel_lo12:", 15))) {
     unsigned address;
     size_t len = strlen(v[2]);
     if (strcmp(op, "ldr") || !a64_gpr(v[0], 64) || *v[1] != '[' ||
@@ -827,10 +839,17 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     v[2][len - 1] = 0;
-    if (!a64_reloc(u, v[2] + 15, a64_gottprel, &address)) {
+    if (!a64_reloc(u, v[2] + (got_page ? 14 : 15),
+                   got_page ? a64_got : a64_gottprel, &address)) {
       return 0;
     }
-    a64_emit(u, "a=r%d+%u;", a64_reg(v[1] + 1), address & 4095);
+    /* GCC -fpic shares one ADRP across symbols. GOTPAGE_LO15 is relative
+     * to Page(GOT), even when the slot falls on a later 4 KiB page. */
+    unsigned offset = got_page ? address - (u->got_base & ~4095u) : address & 4095;
+    if (offset > 32760 || (offset & 7)) {
+      return 0;
+    }
+    a64_emit(u, "a=r%d+%u;", a64_reg(v[1] + 1), offset);
   } else if (op[2] == 't') {
     /* All guest memory is user memory. LDTR/STTR use ordinary byte accesses
      * with an unscaled signed offset, no writeback and no atomic alignment. */
@@ -1981,7 +2000,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       if (!u->targets) {
         goto done;
       }
-      u->got_end = (u->data_end + 7) & ~7u;
+      u->got_base = u->got_end = (u->data_end + 7) & ~7u;
       a64_emit(u, "unsigned long long a64_tp=%u;", u->tp);
       if (u->exclusive) {
         a64_emit(u, ARM_MONITOR_DECL "unsigned a64_pair=0;");
