@@ -475,6 +475,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vcnt vclz vcls vqabs vqneg", op)) {
     return count == 2 && a32_neon_unary(s, op, type, d, b, w);
   }
+  if (a32_in("vshl vrshl vqshl vqrshl vqshlu", op)) {
+    return a32_neon_shift(s, op, a, count, kind, w);
+  }
   if (a32_in("vsli vsri vshr vrshr vsra vrsra", op)) {
     return a32_neon_immediate(s, op, a, count, kind, w);
   }
@@ -543,18 +546,12 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (compare && (d.size < 64 || w > 32 || (absolute && !fp))) {
     return 0;
   }
-  int unary = a32_in("vneg vabs vsqrt", op), shift = !strcmp(op, "vshl");
+  int unary = a32_in("vneg vabs vsqrt", op);
   if (count != 3 - unary + indexed || d.size != b.size || !a32_vread(s, b, "A", w) ||
       !a32_vread(s, d, "D", w)) {
     return 0;
   }
-  if (shift) {
-    unsigned amount;
-    if (fp || !a32_number(a[2], &amount) || amount >= (unsigned)w) {
-      return 0;
-    }
-    A32_OUT("vb=%u;", amount);
-  } else if (indexed) {
+  if (indexed) {
     if (d.size < 64 || (!a32_in("i16 i32 s16 s32 u16 u32 f32", type)) ||
         !a32_multiplier(s, a, count, w, d.size)) {
       return 0;
@@ -585,7 +582,6 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
              {"vbsl", "(D[vi]&va)|(~D[vi]&vb)", NULL},
              {"vbit", "(va&vb)|(D[vi]&~vb)", NULL},
              {"vbif", "(va&~vb)|(D[vi]&vb)", NULL},
-             {"vshl", "va<<vb", NULL},
              {"vmax", "vs>vu?va:vb", "vp>vq?vp:vq"},
              {"vmin", "vs<vu?va:vb", "vp<vq?vp:vq"},
              {"vceq", "-(va==vb)", NULL},
@@ -646,10 +642,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       A32_OUT("R[vi]=real_bits(%s,%d);", expr, w);
     }
   } else {
-    A32_OUT("va=A[vi];");
-    if (!shift) {
-      A32_OUT("vb=B[vi];");
-    }
+    A32_OUT("va=A[vi];vb=B[vi];");
     if (kind == 's') {
       A32_OUT("vs=(long long)(va<<%d)>>%d;vu=(long long)(vb<<%d)>>%d;", 64 - w, 64 - w,
               64 - w, 64 - w);

@@ -228,6 +228,78 @@ static int a32_neon_unary(a32_state *s, const char *op, const char *type, a32_ve
   return a32_vwrite(s, d, w);
 }
 
+/* Shift by k positive places to the right. For signed lanes clamp the
+ * effective count at the sign bit. A rounded shift beyond the lane is zero. */
+static int a32_right_lane(a32_state *s, int w, int sign, int round) {
+  if (sign) {
+    A32_OUT("vb=(long long)(va<<%d)>>(k>=%d?63:%d+k);", 64 - w, w, 64 - w);
+  } else {
+    A32_OUT("vb=k>=%d?0:va>>k;", w);
+  }
+  if (round) {
+    A32_OUT("if(k<=%d)vb+=(va>>(k-1))&1;else vb=0;", w);
+  }
+  return 1;
+}
+
+/* VSHL and its saturating variants interpret only the low signed byte
+ * of each count. As in A64, check magnitudes before shifting so INT64_MIN
+ * and shifts larger than the lane never require signed overflow. */
+static int a32_neon_shift(a32_state *s, const char *op, char **a, int count, char kind,
+                          int w) {
+  a32_vec d = a32_vreg(a[0]), b = count == 2 ? d : a32_vreg(a[1]);
+  const char *operand = a[count - 1];
+  int imm = *operand == '#', sat = op[1] == 'q', round = strchr(op, 'r') != NULL;
+  int convert = !strcmp(op, "vqshlu");
+  unsigned amount = 0;
+  if (d.size < 64 || d.size != b.size ||
+      (kind != 's' && kind != 'u' && !(imm && !sat && kind == 'i')) ||
+      (convert && (kind != 's' || !imm)) || !a32_vread(s, b, "A", w)) {
+    return 0;
+  }
+  if (imm) {
+    if (round || !a32_number(operand, &amount) || amount >= (unsigned)w) {
+      return 0;
+    }
+  } else {
+    a32_vec shifts = a32_vreg(operand);
+    if (shifts.size != d.size || !a32_vread(s, shifts, "B", w)) {
+      return 0;
+    }
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){va=A[vi];", d.size / w);
+  if (imm) {
+    A32_OUT("k=%u;", amount);
+  } else {
+    A32_OUT("k=B[vi]&255;if(k>=128){k=256-k;");
+    if (!a32_right_lane(s, w, kind == 's', round)) {
+      return 0;
+    }
+    A32_OUT("}else{");
+  }
+  if (sat) {
+    A32_OUT("Word top=1ULL<<%d,mask=top+(top-1);", w - 1);
+    if (convert) {
+      A32_OUT("if(va&top){va=0;fpscr|=134217728;}");
+    }
+    if (kind == 's' && !convert) {
+      A32_OUT("Word limit=(va&top)?top:top-1,mag=(va&top)?(0ULL-va)&mask:va;");
+    } else {
+      A32_OUT("Word limit=mask,mag=va;");
+    }
+    A32_OUT("if(!va)vb=0;else "
+            "if(k>=%d||mag>(limit>>k)){vb=limit;fpscr|=134217728;}else vb=va<<k;",
+            w);
+  } else {
+    A32_OUT("vb=k>=%d?0:va<<k;", w);
+  }
+  if (!imm) {
+    A32_OUT("}");
+  }
+  A32_OUT("R[vi]=vb;}");
+  return a32_vwrite(s, d, w);
+}
+
 /* ARM permits a full-width right shift. Split out the rounding bit so
  * neither a carry out of bit 63 nor a shift by 64 is lost to host rules. */
 static int a32_neon_immediate(a32_state *s, const char *op, char **a, int count,
@@ -251,15 +323,9 @@ static int a32_neon_immediate(a32_state *s, const char *op, char **a, int count,
       A32_OUT("R[vi]=(va>>%u)|(D[vi]&(~0ULL<<%u));", n, w - n);
     }
   } else {
-    if (kind == 's') {
-      A32_OUT("vb=(long long)(va<<%d)>>%u;", 64 - w, 64 - w + n - (n == (unsigned)w));
-    } else if (n == (unsigned)w) {
-      A32_OUT("vb=0;");
-    } else {
-      A32_OUT("vb=va>>%u;", n);
-    }
-    if (op[1] == 'r') {
-      A32_OUT("vb+=(va>>%u)&1;", n - 1);
+    A32_OUT("k=%u;", n);
+    if (!a32_right_lane(s, w, kind == 's', op[1] == 'r')) {
+      return 0;
     }
     A32_OUT("R[vi]=vb%s;", a32_in("vsra vrsra", op) ? "+D[vi]" : "");
   }
