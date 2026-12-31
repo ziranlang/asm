@@ -1,0 +1,120 @@
+"""Compare ARM TLS access with the PT_TLS block of separately linked objects."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+from arm32_units import CLANG, HERE, START, compile_unit, verify
+
+# Linux freestanding startup. Locate PT_TLS using AT_PHDR and AT_PHNUM, copy
+# its template after the ARM TCB and install TPIDRURO with ARM_set_tls.
+SETUP = b'''
+    ldr r0,[sp]
+    add r0,sp,r0,lsl #2
+    add r0,r0,#8
+1:  ldr r1,[r0],#4
+    cmp r1,#0
+    bne 1b
+    mov r3,#0
+    mov r4,#0
+2:  ldmia r0!,{r1,r2}
+    cmp r1,#3
+    moveq r3,r2
+    cmp r1,#5
+    moveq r4,r2
+    cmp r1,#0
+    bne 2b
+3:  cmp r4,#0
+    beq 9f
+    ldr r1,[r3]
+    cmp r1,#7
+    beq 4f
+    sub r4,r4,#1
+    add r3,r3,#32
+    b 3b
+4:  ldr r1,[r3,#8]
+    ldr r2,[r3,#16]
+    ldr r4,[r3,#20]
+    ldr r5,[r3,#28]
+    cmp r4,#8192
+    bhi 9f
+    cmp r5,#64
+    bhi 9f
+    cmp r5,#8
+    movlo r5,#8
+    ldr r0,=block
+    add r6,r0,r5
+    ldr r3,=template_start
+    str r6,[r3]
+5:  cmp r2,#0
+    beq 6f
+    ldrb r3,[r1],#1
+    strb r3,[r6],#1
+    sub r2,r2,#1
+    b 5b
+6:  ldr r7,=0xf0005
+    svc #0
+    cmp r0,#0
+    beq 7f
+9:  udf #0
+.bss
+.balign 64
+block: .zero 8256
+template_start: .zero 4
+.text
+.global __aeabi_read_tp
+.type __aeabi_read_tp,%function
+__aeabi_read_tp:
+    mrc p15,0,r0,c13,c0,3
+    bx lr
+7:
+'''
+DEFS = '''
+_Thread_local int total=17;
+_Thread_local int ticks __attribute__((aligned(32)));
+_Thread_local int pad[520]={1,2,3};
+_Thread_local int tail=-23;
+int readback(void){return total ^ ticks ^ pad[2] ^ tail;}
+'''
+UPDATE = '''
+extern _Thread_local int total, ticks, pad[], tail;
+int update(int x){ticks++;pad[2]+=x;tail-=x;return (total+=x)+ticks+tail+pad[2];}
+'''
+MAIN = '''
+extern int readback(void),update(int),getchar(void);
+int main(void){int x=getchar();int a=readback();int b=update(x);int c=update(7);
+    return a+3*b+5*c+readback();}
+'''
+BAD = ('mrc p15,#0,r1,c13,c0,#2', 'mrc p15,0,pc,c13,c0,3', 'mrc p14,0,r0,c13,c0,3',
+       'mrc p15,0,r0,c13,c1,3', 'mrc p15,1,r0,c13,c0,3', '.thumb; mrc p15,0,sp,c13,c0,3',
+       '.long absent(TPOFF)', '.data; a: .word 1; .long a(TPOFF)', '.long main(TPOFF)',
+       '.tbss; .word 1', '.tbss; .ascii "x"', '.tbss; .space 4,1', '.tdata; .balign 3',
+       '.tdata; .space 32768', 'ldr r0,=t; .tdata; t: .word 1', 'adr r1,t; .tbss; t: .zero 8')
+
+
+def units(mode, model, tp):
+    other = 'thumb' if mode == 'arm' else 'arm'
+    update = compile_unit(mode, UPDATE, '-ftls-model=' + model, '-mtp=' + tp)
+    definitions = compile_unit(other, DEFS, '-ftls-model=local-exec', '-mtp=' + tp)
+    assert (b'__aeabi_read_tp' if tp == 'soft' else b'\tmrc\t') in definitions
+    assert b'(TPOFF)' in update
+    return [compile_unit(mode, MAIN), update, definitions]
+
+
+def suite(tmp):
+    startup = START.replace(b'_start: bl main', b'_start:\n' + SETUP + b'    bl main')
+    run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=startup, check=True)
+    run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c', '-o', tmp / 'lower'], check=True)
+    for text in BAD:
+        result = run([tmp / 'lower'], input=('main: bx lr; ' + text).encode(), capture_output=True)
+        assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
+    count = 0
+    for mode in ('arm', 'thumb'):
+        for tp in ('soft', 'cp15'):
+            group = units(mode, 'local-exec', tp)
+            count += verify(tmp, group, (0, 1, 9, 127, 255))
+    print(f'{count} ARM/Thumb TLS cases matched QEMU, C99 and both saved ZX paths; {len(BAD)} rejections')
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory(prefix='arm32-tls-') as folder:
+        suite(Path(folder))

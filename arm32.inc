@@ -13,7 +13,7 @@
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
-  int file, binding;
+  int file, binding, tls;
   int table_owner, table_target, alias, redirect;
   unsigned address, pc, common_size, common_align;
 } a32_line;
@@ -28,7 +28,7 @@ typedef struct {
   int nbindings, binding_cap;
   a32_line *lines;
   int count, index, entry, it[4], left;
-  unsigned externals;
+  unsigned externals, tp, tls_align;
   int exclusive;
   char *out;
   size_t size, cap;
@@ -309,6 +309,8 @@ static int a32_in(const char *list, const char *op) {
       return 0;                                                                        \
   } while (0)
 
+#include "arm32_tls.inc"
+
 /* Allocate external addresses above all code labels and below saved links.
  * The caller resolves local definitions before consulting this list. */
 enum {
@@ -340,7 +342,8 @@ enum {
   A32_EABI_CLEAR8,
   A32_MEMCMP,
   A32_BCMP,
-  A32_MEMCHR
+  A32_MEMCHR,
+  A32_READ_TP
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
@@ -355,7 +358,7 @@ static unsigned a32_external(a32_state *s, const char *name) {
       "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
       "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
       "__aeabi_memclr4", "__aeabi_memclr8",  "memcmp",           "bcmp",
-      "memchr"};
+      "memchr",          "__aeabi_read_tp"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -392,7 +395,7 @@ static int a32_data_address(a32_state *s, const char *expr, unsigned *value,
   if (base->alias && !a32_resolve_alias(s, i, depth + 1)) {
     return 0;
   }
-  if (base->address >= 65536) {
+  if (base->tls || base->address >= 65536) {
     return 0;
   }
   long long result = base->address;
@@ -442,6 +445,7 @@ static int a32_resolve_alias(a32_state *s, int index, int depth) {
     }
     a32_line *target = s->lines + i;
     l->address = target->address;
+    l->tls = target->tls;
     l->redirect = target->redirect ? target->redirect : i + 1;
   } else if (!a32_data_address(s, l->arg[1], &l->address, depth)) {
     return 0;
@@ -475,6 +479,9 @@ static int a32_constant(a32_state *s, const char *p, unsigned *v) {
       return 0;
     }
   } else {
+    if (s->lines[i].tls) {
+      return 0;
+    }
     *v = s->lines[i].address;
   }
   if (low) {
@@ -730,7 +737,7 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
       A32_OUT("r%d=t;", d);
     } else {
       int i = a32_lookup(s, a[1]);
-      if (i < 0) {
+      if (i < 0 || s->lines[i].tls) {
         return 0;
       }
       A32_OUT("addr=%u;", s->lines[i].address);
@@ -988,13 +995,16 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (a32_in("mrs msr", op)) {
     return !flags && a32_status(s, op, a, count);
   }
+  if (!strcmp(op, "mrc")) {
+    return !flags && a32_read_tp(s, a, count);
+  }
   if (!strcmp(op, "adr")) {
     if (count != 2) {
       return 0;
     }
     int d = a32_reg(a[0]);
     int target = a32_lookup(s, a[1]);
-    if (d < 0 || d >= 15 || target < 0) {
+    if (d < 0 || d >= 15 || target < 0 || s->lines[target].tls) {
       return 0;
     }
     A32_OUT("r%d=%u;", d, s->lines[target].address);
@@ -1062,6 +1072,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
     }
     if (op[1] == 'l') {
       A32_OUT("r14=%u;", a32_link(s, s->index));
+    }
+    if (s->lines[target].tls) {
+      return 0;
     }
     if (s->lines[target].redirect) {
       target = s->lines[target].redirect - 1;
@@ -1245,7 +1258,7 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
           return 0;
         }
       }
-      if (*pos >= 32768 || ch > 255) {
+      if (*pos >= 32768 || ch > 255 || (ch && s->lines[s->index].tls == A32_TBSS)) {
         return 0;
       }
       A32_OUT("mem[%u]=%u;", (*pos)++, ch);
@@ -1376,53 +1389,14 @@ static int a32_memory_calls(a32_state *s) {
   return 1;
 }
 
-static int a32_generate(a32_state *s) {
-#ifdef ZIRAN_ASM_ARM32_VECTOR
-  const char *helpers[] = {
-      vector_helpers,    vector_fp_helpers, "static unsigned a64_fpcr,a64_fpsr;\n",
-      a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
-      a32_vfp_code,      a64_fp_half_code,  a32_half_code};
-  size_t helper_count = 2;
-  for (int i = 0; i < s->count; i++) {
-    const char *op = s->lines[i].op;
-    if (op && *op == 'v' && strstr(op, ".f")) {
-      helper_count = sizeof helpers / sizeof *helpers;
-      if (strstr(op, ".f16")) {
-        break;
-      }
-      helper_count -= 2;
-    }
-  }
-  for (size_t i = 0; i < helper_count; i++) {
-    const char *p = helpers[i];
-    size_t remaining = strlen(p);
-    while (remaining) {
-      int chunk = remaining > 900 ? 900 : (int)remaining;
-      A32_OUT("%.*s", chunk, p);
-      remaining -= chunk;
-      p += chunk;
-    }
-    A32_OUT("\n");
-  }
-#endif
-  A32_OUT(
-      "#include <stdio.h>\n#include <stdlib.h>\nint main(void){static unsigned char "
-      "mem[65536];unsigned long long "
-      "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
-      "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,q=0,ge=0,x,y,t,k,h,addr;\n");
-#ifdef ZIRAN_ASM_ARM32_VECTOR
-  A32_OUT("unsigned long long fpscr=0;\n");
-  if (!a32_vector_init(s)) {
-    return 0;
-  }
-#endif
-  if (s->exclusive) {
-    A32_OUT(ARM_MONITOR_DECL);
-  }
-  unsigned pos = 256;
+static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
+  unsigned pos = *cursor;
   int instructions = 0;
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
+    if (l->tls != section) {
+      continue;
+    }
     l->address = pos;
     char *op = l->op;
     if (!op) {
@@ -1465,6 +1439,9 @@ static int a32_generate(a32_state *s) {
             (l->count == 2 && (!a32_number(l->arg[1], &fill) || fill > 255))) {
           return 0;
         }
+        if (fill && section == A32_TBSS) {
+          return 0;
+        }
         if (fill && k) {
           A32_OUT("t=%u;while(t<%u){mem[t]=%u;t++;}", pos, pos + k, fill);
         }
@@ -1483,7 +1460,8 @@ static int a32_generate(a32_state *s) {
       if (pos > 32768) {
         return 0;
       }
-    } else if (!a32_in(".text .data .bss .rodata .section .thumb .thumb_func .arm "
+    } else if (!a32_in(".text .data .bss .rodata .section .tdata .tbss .thumb "
+                       ".thumb_func .arm "
                        ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
                        ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
                        ".fnstart .fnend .cantunwind .save .pad .hidden .weak .setfp "
@@ -1493,8 +1471,69 @@ static int a32_generate(a32_state *s) {
       return 0;
     }
   }
-  if (!instructions || !a32_place_commons(s, &pos)) {
+  *cursor = pos;
+  return section != A32_DATA || instructions;
+}
+
+static int a32_generate(a32_state *s) {
+  if (!a32_tls_sections(s)) {
     return 0;
+  }
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  const char *helpers[] = {
+      vector_helpers,    vector_fp_helpers, "static unsigned a64_fpcr,a64_fpsr;\n",
+      a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
+      a32_vfp_code,      a64_fp_half_code,  a32_half_code};
+  size_t helper_count = 2;
+  for (int i = 0; i < s->count; i++) {
+    const char *op = s->lines[i].op;
+    if (op && *op == 'v' && strstr(op, ".f")) {
+      helper_count = sizeof helpers / sizeof *helpers;
+      if (strstr(op, ".f16")) {
+        break;
+      }
+      helper_count -= 2;
+    }
+  }
+  for (size_t i = 0; i < helper_count; i++) {
+    const char *p = helpers[i];
+    size_t remaining = strlen(p);
+    while (remaining) {
+      int chunk = remaining > 900 ? 900 : (int)remaining;
+      A32_OUT("%.*s", chunk, p);
+      remaining -= chunk;
+      p += chunk;
+    }
+    A32_OUT("\n");
+  }
+#endif
+  A32_OUT("#include <stdio.h>\n#include <stdlib.h>\nint main(void){%sunsigned char "
+          "mem[65536]%s;unsigned long long "
+          "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
+          "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,q=0,ge=0,x,y,t,k,h,addr;\n",
+          s->tls_align ? "" : "static ", s->tls_align ? "={0}" : "");
+#ifdef ZIRAN_ASM_ARM32_VECTOR
+  A32_OUT("unsigned long long fpscr=0;\n");
+  if (!a32_vector_init(s)) {
+    return 0;
+  }
+#endif
+  if (s->exclusive) {
+    A32_OUT(ARM_MONITOR_DECL);
+  }
+  unsigned pos = 256;
+  if (!a32_layout_section(s, A32_DATA, &pos) || !a32_place_commons(s, &pos)) {
+    return 0;
+  }
+  if (s->tls_align) {
+    s->tp = (pos + s->tls_align - 1) & ~(s->tls_align - 1);
+    pos = s->tp + s->tls_align;
+    if (pos > 32768 || !a32_layout_section(s, A32_TDATA, &pos) ||
+        !a32_layout_section(s, A32_TBSS, &pos)) {
+      return 0;
+    }
+  } else {
+    s->tp = (pos + 7) & ~7u;
   }
   unsigned next = (pos + 3) & ~3u;
   /* Label-only lines take the address of the following statement. */
@@ -1533,8 +1572,12 @@ static int a32_generate(a32_state *s) {
     for (int j = 0; j < l->count; j++) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
-          (width != 4 || (!a32_relative_word(s, l->arg[j], &value) &&
+          (width != 4 || (!a32_tpoff(s, l->arg[j], &value) &&
+                          !a32_relative_word(s, l->arg[j], &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {
+        return 0;
+      }
+      if (l->tls == A32_TBSS && value) {
         return 0;
       }
       for (int b = 0; b < width; b++) {
@@ -1620,6 +1663,10 @@ static int a32_generate(a32_state *s) {
     }
     A32_OUT("r0=t&4294967295u;r1=t>>32;r2=x&4294967295u;r3=x>>32;"
             "r15=r14;goto dispatch;}\n");
+  }
+  if (s->externals & (1u << A32_READ_TP)) {
+    A32_OUT("if(r15==%d){r0=%u;r15=r14;goto dispatch;}\n", 131072 + 4 * A32_READ_TP,
+            s->tp);
   }
   if (!a32_memory_calls(s)) {
     return 0;
