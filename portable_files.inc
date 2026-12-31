@@ -233,9 +233,16 @@ static int lower_files_prelude(Assembler *a) {
     /* The process service takes exact integer positions through 2^53-1.
      * Test the magnitude of negative offsets without negating INT64_MIN. */
     ASM_FILE_C(
+      static FileWord file_position(unsigned slot) {
+        return shared_fd[slot] ? shared_fd[slot]->cursor : file_pos[slot];
+      }
+      static void file_set_position(unsigned slot, FileWord pos) {
+        if (shared_fd[slot]) shared_fd[slot]->cursor = pos;
+        else file_pos[slot] = pos;
+      }
       static FileWord file_seek(unsigned slot, FileWord off, unsigned whence) {
         FileWord base = 0;
-        if (whence == 1) base = file_pos[slot];
+        if (whence == 1) base = file_position(slot);
         else if (whence == 2) {
           FileInfo s;
           int e = file_info(guest_handle[slot], NULL, &s);
@@ -244,8 +251,8 @@ static int lower_files_prelude(Assembler *a) {
         } else if (whence) return 0ULL - EINVAL;
         if ((off >> 63) && 0ULL - off > base) return 0ULL - EINVAL;
         if (base + off > 9007199254740991ULL) return 0ULL - EOVERFLOW;
-        file_pos[slot] = base + off;
-        return file_pos[slot];
+        file_set_position(slot, base + off);
+        return base + off;
       }
     ),
     /* Preflight even the portion beyond this bounded short transfer. Append
@@ -257,7 +264,7 @@ static int lower_files_prelude(Assembler *a) {
         int writing = nr == 1 || nr == 18, positioned = nr >= 17;
         int append = writing && (flags & FILE_APPEND);
         int fd = guest_handle[slot];
-        FileWord pos = positioned ? offset : file_pos[slot];
+        FileWord pos = positioned ? offset : file_position(slot);
         if (writing ? !access : access == 1) return -EBADF;
         if (pos >> 63) return -EINVAL;
         if (pos > 9007199254740991ULL) return -EOVERFLOW;
@@ -278,7 +285,7 @@ static int lower_files_prelude(Assembler *a) {
           memset(shared_fd[slot]->tail, 0, 4096);
         }
         if (len > 0 && !positioned) {
-          file_pos[slot] = append ? file_tell(fd) : pos + len;
+          file_set_position(slot, append ? file_tell(fd) : pos + len);
         }
         return len;
       }
