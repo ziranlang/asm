@@ -1087,6 +1087,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     int index = a->intel || !strncmp(op, "enter", 5) || !strncmp(op, "bound", 5)
                     ? i
                     : n - 1 - i;
+    if (a->nasm && *op == 'f' && x87_nasm_register(parts[i], &v[index])) {
+      continue;
+    }
     if (!(*op == 'v'
               ? as_vector_operand(a, parts[i], &v[index], index == 0)
               : as_operand(a, parts[i], &v[index],

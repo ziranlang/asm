@@ -8,7 +8,7 @@ typedef struct Portable {
   size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory, indirect;
-  int atomics, locked, cpu, syscalls;
+  int atomics, locked, cpu, syscalls, x87;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -360,6 +360,7 @@ static int lower_div(Assembler *a, Operand divisor) {
 #include "portable_integer.inc"
 #include "portable_string.inc"
 #include "portable_vector.inc"
+#include "portable_x87.inc"
 
 #include "portable_atomic.inc"
 
@@ -368,7 +369,12 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Operand d = v[0], s = v[1];
   p->terminal = 0;
   if (!n && !strcmp(op, "emms")) {
-    return 1; /* No x87 state in portable programs. */
+    p->x87 = 1;
+    return lower_emit(a, "fn=0;\n");
+  }
+  if (*op == 'f') {
+    p->x87 = p->floating = 1;
+    return lower_x87(a, op, v, n);
   }
   if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG ||
       (n == 2 && d.kind == REG && s.kind == MEM && scalar_conversion_op(op))) {
@@ -649,17 +655,21 @@ static int lower_finish(Assembler *a, char **program) {
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
       (!p->vectors ||
        gas_append(&p->code, vector_pack_helpers, strlen(vector_pack_helpers))) &&
+      (!p->floating || p->vectors || lower_emit(a, "typedef unsigned long long Word;\n")) &&
       (!p->floating ||
        gas_append(&p->code, vector_fp_helpers, strlen(vector_fp_helpers))) &&
       lower_emit(a,
                  "%s%sint main(void){\n"
                  "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
-                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%sgoto L%u;\n",
+                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
-                 p->stack || p->division || p->indirect ? "#include <stdlib.h>\n" : "",
+                 p->stack || p->division || p->indirect || p->x87
+                     ? "#include <stdlib.h>\n"
+                     : "",
                  p->stack ? "static unsigned long long stack[4096];" : "",
-                 p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "", p->entry) &&
+                 p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "",
+                 p->x87 ? x87_locals : "", p->entry) &&
       lower_body(a, body);
   free(body.data);
   if (ok) {
