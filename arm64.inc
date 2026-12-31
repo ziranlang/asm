@@ -553,7 +553,7 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
     }
     p = end;
   } else {
-    size_t len = strcspn(p, "()+-*");
+    size_t len = strcspn(p, "()+-*<");
     if (!len) {
       return 0;
     }
@@ -573,16 +573,25 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
   }
   for (;;) {
     char op = *p;
-    unsigned next = op == '*' ? 2 : (op == '+' || op == '-');
+    /* Assembler shifts and multiplication have equal precedence. */
+    int shift = op == '<' && p[1] == '<';
+    unsigned next = (shift || op == '*') ? 2 : (op == '+' || op == '-');
     if (next < priority) {
       break;
     }
-    ++p;
+    p += 1 + shift;
     uint64_t rhs;
     if (!a64_count_expr(u, &p, next + 1, depth + 1, &rhs)) {
       return 0;
     }
-    result = op == '*' ? result * rhs : op == '+' ? result + rhs : result - rhs;
+    if (shift) {
+      if (rhs >= 64) {
+        return 0;
+      }
+      result <<= rhs;
+    } else {
+      result = op == '*' ? result * rhs : op == '+' ? result + rhs : result - rhs;
+    }
   }
   *text = p;
   *value = result;

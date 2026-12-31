@@ -6,7 +6,7 @@ typedef struct {
 } a64_vec;
 
 static int a64_width(char c) {
-  switch (c) {
+  switch (tolower((unsigned char)c)) {
   case 'b':
     return 8;
   case 'h':
@@ -36,7 +36,7 @@ static a64_vec a64_parse_shape(const char *s, int allow_1d) {
   if (bits && !*p) {
     return (a64_vec){2 * reg, bits, 1, -1};
   }
-  if (*s != 'v' || *p++ != '.') {
+  if ((*s != 'v' && *s != 'V') || *p++ != '.') {
     return bad;
   }
   if (isdigit((unsigned char)*p)) {
@@ -1026,7 +1026,7 @@ static int a64_dot(a64_unit *u, const char *op, char **v) {
 static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
   const char *dot = strchr(op, '.');
   size_t len = dot ? (size_t)(dot - op) : strlen(op);
-  if (len != 3 && len != 8) {
+  if (len != 3 && len != 4 && len != 8) {
     return -1;
   }
   char name[9];
@@ -1034,7 +1034,7 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
     name[i] = (char)tolower((unsigned char)op[i]);
   }
   name[len] = 0;
-  if (!a64_is(name, "mul mla mls sqrdmlah sqrdmlsh") ||
+  if (!a64_is(name, "mul mla mls sqrdmlah sqrdmlsh fmul fmla fmls") ||
       (!dot && len == 3 && tolower((unsigned char)*v[0]) != 'v')) {
     return -1;
   }
@@ -1044,14 +1044,23 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
   const char *shape = dot ? dot : "";
   a64_vec d = a64_list_register(v[0], shape, ""),
           x = a64_list_register(v[1], shape, "");
-  if (!dot && d.base < 0) {
+  int scalar_suffix = dot && *name == 'f' && a64_is(dot, ".h .s .d");
+  if ((!dot && d.base < 0) || scalar_suffix) {
     d = a64_shape(v[0]);
     x = a64_shape(v[1]);
   }
+  if (d.bits > 64 || (d.count == 1 && tolower((unsigned char)*v[0]) == 'v') ||
+      (scalar_suffix && (d.count != 1 || d.bits != a64_width(dot[1])))) {
+    return 0;
+  }
   a64_vec y;
   if (strchr(v[2], '[')) {
-    y = a64_indexed_reg(u, v[2], dot ? (d.bits == 16 ? ".h" : ".s") : "");
+    const char *element = d.bits == 16 ? ".h" : d.bits == 32 ? ".s" : ".d";
+    y = a64_indexed_reg(u, v[2], dot ? element : "");
   } else {
+    if (scalar_suffix) {
+      return 0;
+    }
     y = d.count == 1 ? a64_shape(v[2]) : a64_list_register(v[2], shape, "");
   }
   return a64_vec_math(u, name, d, x, y, d, n);
