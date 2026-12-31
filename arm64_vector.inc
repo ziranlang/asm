@@ -22,7 +22,7 @@ static int a64_width(char c) {
   }
 }
 
-static a64_vec a64_shape(const char *s) {
+static a64_vec a64_parse_shape(const char *s, int allow_1d) {
   const a64_vec bad = {-1, 0, 0, -1};
   if (!s || !*s || !isdigit((unsigned char)s[1])) {
     return bad;
@@ -43,7 +43,7 @@ static a64_vec a64_shape(const char *s) {
     long count = strtol(p, &p, 10);
     bits = a64_width(*p);
     if (!bits || bits > 64 || p[1] || count > 16 ||
-        (count * bits != 64 && count * bits != 128) || count == 1) {
+        (count * bits != 64 && count * bits != 128) || (count == 1 && !allow_1d)) {
       return bad;
     }
     return (a64_vec){2 * reg, bits, count, -1};
@@ -57,6 +57,10 @@ static a64_vec a64_shape(const char *s) {
     return bad;
   }
   return (a64_vec){2 * reg, bits, 1, lane};
+}
+
+static a64_vec a64_shape(const char *s) {
+  return a64_parse_shape(s, 0);
 }
 
 static int a64_same(a64_vec x, a64_vec y) {
@@ -341,7 +345,10 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
   return a64_write_vec(u, d);
 }
 
-static int a64_reg_list(char **v, int n, a64_vec *regs, int allow_lane) {
+/* A range occupies one comma-separated operand even when it names four
+ * registers. Keep the address operand index separate from the transfer count. */
+static int a64_reg_list(a64_unit *u, char **v, int n, a64_vec *regs, int allow_lane,
+                        int *used) {
   if (n < 1 || *v[0] != '{') {
     return 0;
   }
@@ -353,21 +360,50 @@ static int a64_reg_list(char **v, int n, a64_vec *regs, int allow_lane) {
   if (!end || (end[1] && (!allow_lane || end[1] != '['))) {
     return 0;
   }
+  *used = count;
   *end = 0;
-  const char *suffix = end + 1;
-  for (int j = 0; j < count; j++) {
-    const char *s = v[j] + (j == 0);
-    char shape[32];
-    if (snprintf(shape, sizeof shape, "%s%s", s, suffix) >= (int)sizeof shape) {
+  char suffix[8] = "";
+  if (end[1]) {
+    char *close = strchr(end + 2, ']');
+    if (!close || close[1] || end[2] == '#') {
       return 0;
     }
-    regs[j] = a64_shape(shape);
-    if (*suffix ? regs[j].lane < 0 : regs[j].count < 2) {
+    *close = 0;
+    uint64_t lane;
+    if (!a64_immediate(u, end + 2, &lane) || lane > 15) {
+      return 0;
+    }
+    snprintf(suffix, sizeof suffix, "[%u]", (unsigned)lane);
+  }
+  char *range = count == 1 ? strchr(v[0], '-') : NULL;
+  if (range) {
+    *range++ = 0;
+    count = 2;
+  }
+  for (int j = 0; j < count; j++) {
+    const char *s = j == 0 ? v[0] + 1 : range ? range : v[j];
+    char shape[32];
+    if (*s != 'v' ||
+        snprintf(shape, sizeof shape, "%s%s", s, suffix) >= (int)sizeof shape) {
+      return 0;
+    }
+    regs[j] = a64_parse_shape(shape, 1);
+    if (regs[j].base < 0 || (*suffix ? regs[j].lane < 0 : regs[j].lane >= 0)) {
       return 0;
     }
     if (j && (regs[j].bits != regs[0].bits || regs[j].count != regs[0].count ||
-              regs[j].base != (regs[0].base + 2 * j) % 64)) {
+              (!range && regs[j].base != (regs[0].base + 2 * j) % 64))) {
       return 0;
+    }
+  }
+  if (range) {
+    count = 1 + ((regs[1].base - regs[0].base + 64) % 64) / 2;
+    if (count < 2 || count > 4) {
+      return 0;
+    }
+    for (int j = 1; j < count; j++) {
+      regs[j] = regs[0];
+      regs[j].base = (regs[0].base + 2 * j) % 64;
     }
   }
   return count;
@@ -375,8 +411,8 @@ static int a64_reg_list(char **v, int n, a64_vec *regs, int allow_lane) {
 
 static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d) {
   a64_vec regs[4], idx = a64_shape(v[n - 1]);
-  int count = a64_reg_list(v + 1, n - 2, regs, 0);
-  if (!count || count != n - 2 || d.bits != 8 || !a64_same(d, idx) || d.count < 2 ||
+  int used, count = a64_reg_list(u, v + 1, n - 2, regs, 0, &used);
+  if (!count || used != n - 2 || d.bits != 8 || !a64_same(d, idx) || d.count < 2 ||
       regs[0].count != 16) {
     return 0;
   }
@@ -400,14 +436,19 @@ static int a64_vec_mem(a64_unit *u, char *op, char **v, int n, a64_vec d) {
       list = a64_is(op, a64_struct_ops);
   int count = 1 + pair, replicate = list && op[3] == 'r',
       interleave = list && op[2] != '1';
+  int address = count;
   a64_vec regs[4] = {d};
   if (list) {
-    count = a64_reg_list(v, n, regs, !replicate);
+    count = a64_reg_list(u, v, n, regs, !replicate, &address);
     if (!count ||
         ((interleave || replicate || regs[0].lane >= 0) && count != op[2] - '0')) {
       return 0;
     }
     d = regs[0];
+    /* LD1/ST1 and replicate loads admit .1d, interleaved whole vectors do not. */
+    if (interleave && !replicate && d.count == 1 && d.lane < 0) {
+      return 0;
+    }
   } else {
     if (d.count != 1 || d.lane >= 0) {
       return 0;
@@ -421,24 +462,32 @@ static int a64_vec_mem(a64_unit *u, char *op, char **v, int n, a64_vec d) {
   }
   int bytes = d.bits / 8, size = bytes * d.count,
       total = count * (replicate ? bytes : size);
-  if (n <= count) {
+  if (n <= address) {
     return 0;
   }
   if (list) {
-    uint64_t step;
-    if (n > count + 2 || !strchr(v[count], ']') || strchr(v[count], '!')) {
+    if (n > address + 2 || !strchr(v[address], ']') || strchr(v[address], '!')) {
       return 0;
     }
-    if (n == count + 2) {
-      char *post = v[count + 1];
-      if (a64_num(post, &step)
-              ? step != (unsigned)total
-              : (*post != 'x' || a64_reg(post) < 0 || a64_reg(post) > 30)) {
+    char *args[2] = {v[address], NULL};
+    char immediate[16];
+    if (n == address + 2) {
+      char *post = v[address + 1];
+      uint64_t step;
+      if (!strcmp(post, "xzr")) {
+        /* Rm=31 encodes the fixed stride, even when spelled as XZR. */
+        snprintf(immediate, sizeof immediate, "#%d", total);
+        post = immediate;
+      } else if (!a64_gpr(post, 64) &&
+                 (!a64_immediate(u, post, &step) || step != (unsigned)total)) {
         return 0;
       }
+      args[1] = post;
     }
-  }
-  if (!a64_address(u, v, n, count)) {
+    if (!a64_address(u, args, n - address, 0)) {
+      return 0;
+    }
+  } else if (!a64_address(u, v, n, address)) {
     return 0;
   }
   a64_emit(u, "if(a<4096||a>%d)abort();", 65536 - total);
