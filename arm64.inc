@@ -15,6 +15,7 @@ typedef struct {
   int data;
   uint64_t constant;
   unsigned got;
+  char *alias;
 } a64_label;
 
 typedef struct {
@@ -24,7 +25,7 @@ typedef struct {
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end;
   char token[64];
   int data, pass, failed, indirect, exclusive;
-  unsigned char *targets;
+  unsigned char *targets, *initializers;
 } a64_unit;
 
 static void a64_emit(a64_unit *u, const char *fmt, ...) {
@@ -159,6 +160,40 @@ static a64_label *a64_lookup(a64_unit *u, const char *s) {
   return hit;
 }
 
+static int a64_resolve_aliases(a64_unit *u) {
+  /* Resolve .set chains before instructions or data refer to them. */
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i, *target = l;
+    if (!l->alias) {
+      continue;
+    }
+    u->physical = l->line;
+    snprintf(u->token, sizeof u->token, "%.63s", l->name);
+    while (target->alias) {
+      if (target->data == 3) {
+        return 0;
+      }
+      target->data = 3;
+      target = a64_lookup(u, target->alias);
+      if (!target) {
+        return 0;
+      }
+    }
+    while (l->alias) {
+      a64_label *next = a64_lookup(u, l->alias);
+      l->pc = target->pc;
+      l->data = target->data;
+      l->constant = target->constant;
+      l->alias = NULL;
+      if (!l->data && (!strcmp(l->name, "main") || (!u->entry && !strcmp(l->name, "_start")))) {
+        u->entry = l->pc;
+      }
+      l = next;
+    }
+  }
+  return 1;
+}
+
 /* Apply the addend to S before selecting the page or low twelve bits.
  * The local GOT follows the data section and contains 8-byte addresses. */
 static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
@@ -244,7 +279,7 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
     unsigned i = 0;
     for (; i < u->count; i++) {
       const a64_label *label = u->labels + i;
-      if (label->data == 2 && strlen(label->name) == len &&
+      if (label->data == 2 && !label->alias && strlen(label->name) == len &&
           !memcmp(p, label->name, len)) {
         result = label->constant;
         break;
@@ -1024,14 +1059,15 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   }
   uint64_t k;
   if (a64_is(op, ".equ .equiv .set")) {
-    if (n != 2 || !a64_immediate(u, v[1], &k)) {
+    if (n != 2) {
       return 0;
     }
     if (!u->pass) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], 0, u->line, 2, k, 0};
+      char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
+      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias};
     }
     return 1;
   }
@@ -1057,7 +1093,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0};
+      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL};
     }
     u->bytes += k;
     return 1;
@@ -1099,14 +1135,25 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return 0;
   }
   for (int i = 0; i < n; i++) {
-    if (!a64_num(v[i], &k) || u->bytes + size > 32768) {
+    if (u->bytes + size > 32768) {
       return 0;
     }
-    for (int j = 0; j < size; j++, u->bytes++, k >>= 8) {
-      if (!u->pass && (k & 255)) {
-        a64_emit(u, "m[%u]=%u;", u->bytes, (unsigned)k & 255);
+    /* Pass two knows every symbol, including forward function pointers.
+     * Keep data writes in the initializer, never in the instruction stream. */
+    if (u->pass) {
+      if (!a64_immediate(u, v[i], &k)) {
+        unsigned address;
+        if (size < 2 || !a64_reloc(u, v[i], 0, &address) ||
+            (size == 2 && address > 65535)) {
+          return 0;
+        }
+        k = address;
+      }
+      for (int j = 0; j < size; j++, k >>= 8) {
+        u->initializers[u->bytes + j] = (unsigned char)k;
       }
     }
+    u->bytes += size;
   }
   return 1;
 }
@@ -1124,7 +1171,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -1172,8 +1219,8 @@ static int a64_line(a64_unit *u, char *s) {
         if (u->bytes >= 32768 || c > 255) {
           return 0;
         }
-        if (!u->pass) {
-          a64_emit(u, "m[%u]=%u;", u->bytes, c);
+        if (u->pass) {
+          u->initializers[u->bytes] = (unsigned char)c;
         }
         u->bytes++;
       }
@@ -1257,7 +1304,8 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
   text = malloc(2 * (length + 1));
   u->labels = calloc(length / 2 + 1, sizeof(a64_label));
   u->targets = calloc(length + 2, 1);
-  if (!text || !u->labels || !u->targets) {
+  u->initializers = calloc(32768, 1);
+  if (!text || !u->labels || !u->targets || !u->initializers) {
     goto done;
   }
 #ifdef ZIRAN_ASM_ARM64_VECTOR
@@ -1274,6 +1322,9 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #endif
   for (u->pass = 0; u->pass < 2; u->pass++) {
     if (u->pass) {
+      if (!a64_resolve_aliases(u)) {
+        goto done;
+      }
       u->text_end = u->pc;
       u->got_end = (u->bytes + 7) & ~7u;
       if (u->exclusive) {
@@ -1339,6 +1390,11 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     }
   }
   a64_emit(u, "abort();init:;");
+  for (unsigned i = 4096; i < u->bytes; i++) {
+    if (u->initializers[i]) {
+      a64_emit(u, "m[%u]=%u;", i, (unsigned)u->initializers[i]);
+    }
+  }
   for (unsigned i = 0; i < u->count; i++) {
     a64_label *l = u->labels + i;
     if (l->got) {
@@ -1363,5 +1419,6 @@ done:
   free(text);
   free(u->labels);
   free(u->targets);
+  free(u->initializers);
   return ok;
 }
