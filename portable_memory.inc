@@ -7,7 +7,13 @@ static int lower_memory_address(Assembler *a, Operand m) {
     return as_fail(a, "unsupported ZX memory address");
   }
   a->portable->memory = 1;
-  if (!lower_emit(a, "ma=%lluULL;", (unsigned long long)m.value)) {
+  int base = m.base >= 0 && m.base < 16;
+  if (base) {
+    if (!lower_emit(a, "ma=r%d;", m.base) ||
+        (m.value && !lower_emit(a, "ma+=%lluULL;", (unsigned long long)m.value))) {
+      return 0;
+    }
+  } else if (!lower_emit(a, "ma=%lluULL;", (unsigned long long)m.value)) {
     return 0;
   }
   if (m.symbol) {
@@ -17,9 +23,6 @@ static int lower_memory_address(Assembler *a, Operand m) {
     if (!as_fix(a, id, 0, as_here(a), 0) || !lower_emit(a, "ma+=MS%u;", id)) {
       return 0;
     }
-  }
-  if (m.base >= 0 && m.base < 16 && !lower_emit(a, "ma+=r%d;", m.base)) {
-    return 0;
   }
   if (m.index >= 0 && !lower_emit(a, "ma+=r%d*%d;", m.index, m.scale)) {
     return 0;

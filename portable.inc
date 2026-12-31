@@ -140,17 +140,24 @@ static const char *lower_type(int width) {
 #include "portable_start.inc"
 #include "portable_mapping.inc"
 #include "portable_memory.inc"
+#include "portable_dispatch.inc"
 
 static int lower_read(Assembler *a, const char *name, Operand v, int width) {
   if (v.kind == MEM || (v.kind == IMM && v.symbol)) {
     return lower_memory_read(a, name, v, width);
   }
   if (v.kind == IMM && !v.symbol) {
-    return lower_emit(a, "%s=(%s)%lluULL;", name, lower_type(width),
-                      (unsigned long long)v.value);
+    uint64_t value = v.value;
+    if (width == 8 || width == 16 || width == 32) {
+      value &= (UINT64_C(1) << width) - 1;
+    }
+    return lower_emit(a, "%s=%lluULL;", name, (unsigned long long)value);
   }
   if (v.kind != REG) {
     return as_fail(a, "ZX assembly requires an integer register or constant");
+  }
+  if (v.width == 64) {
+    return lower_emit(a, "%s=r%d;", name, v.reg);
   }
   return lower_emit(a, "%s=(%s)(r%d%s);", name, lower_type(v.width), v.reg & 15,
                     v.reg >= 16 ? ">>8" : "");
@@ -164,7 +171,10 @@ static int lower_write(Assembler *a, Operand d, const char *value) {
   if (d.reg == 4) {
     a->portable->stack = 1;
   }
-  if (d.width >= 32) {
+  if (d.width == 64) {
+    return lower_emit(a, "r%d=%s;\n", d.reg, value);
+  }
+  if (d.width == 32) {
     return lower_emit(a, "r%d=(%s)(%s);\n", d.reg, lower_type(d.width), value);
   }
   int shift = d.reg >= 16 ? 8 : 0, reg = d.reg & 15;
@@ -407,10 +417,9 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     }
     p->stack = 1;
     unsigned site = ++p->calls;
-    return lower_emit(a,
-                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
-                      "ZX_GUEST_CALL();stack[r4>>3]=%u;goto indirect;C%u:;\n",
-                      site, site);
+    return lower_emit(
+        a, "ZX_GUEST_CALL();r4=guest_push(stack,r4,%u);goto indirect;C%u:;\n", site,
+        site);
   }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
@@ -443,8 +452,7 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (!strcmp(op, "pop") && d.width == 64) {
     p->stack = 1;
-    return lower_emit(a, "if(r4>=32768||(r4&7))abort();x=stack[r4>>3];r4+=8;\n") &&
-           lower_write(a, d, "x");
+    return lower_emit(a, "x=guest_pop(stack,r4);r4+=8;\n") && lower_write(a, d, "x");
   }
   if (!strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
     d.width = 8;
@@ -458,7 +466,30 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return as_fail(a, "expected source width for extending move in ZX assembly");
   }
   if (!strcmp(op, "mov") || !strcmp(op, "movabs") || !strcmp(op, "movzx")) {
+    /* A full register move or a zero-extending load can write the result
+     * directly. Narrow destinations must retain their other bytes. */
+    if (d.kind == REG && d.width >= 32 && s.width <= d.width) {
+      char reg[16];
+      snprintf(reg, sizeof reg, "r%d", d.reg);
+      if (d.reg == 4) {
+        p->stack = 1;
+      }
+      return lower_read(a, reg, s, d.width) && lower_emit(a, "\n");
+    }
     return lower_read(a, "y", s, d.width) && lower_write(a, d, "y");
+  }
+  /* Register self-tests and clears are common in generated assembly.
+   * Preserve all defined condition codes, including even parity of zero. */
+  if (n == 2 && d.kind == REG && s.kind == REG && d.reg == s.reg &&
+      d.width == s.width) {
+    if (!strcmp(op, "test")) {
+      return lower_read(a, "t", d, d.width) && lower_emit(a, "cf=of=0;") &&
+             lower_status(a, d.width, 0);
+    }
+    if (!strcmp(op, "xor") || !strcmp(op, "sub") || !strcmp(op, "cmp")) {
+      return lower_emit(a, "cf=of=sf=0;zf=pf=1;\n") &&
+             (!strcmp(op, "cmp") || lower_write(a, d, "0"));
+    }
   }
   /* A register bit index addresses a signed bit string in memory. Split it
    * into a word displacement and an in-word bit before reading the operand. */
@@ -542,9 +573,7 @@ static int lower_body(Assembler *a, GasBuffer body) {
     start = (size_t)r->offset + 1;
     unsigned site = (unsigned)r->addend;
     if (p->stack) {
-      if (!lower_emit(a,
-                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
-                      "ZX_GUEST_CALL();stack[r4>>3]=%u;goto L%u;C%u:;\n",
+      if (!lower_emit(a, "ZX_GUEST_CALL();r4=guest_push(stack,r4,%u);goto L%u;C%u:;\n",
                       site, r->symbol, site)) {
         return 0;
       }
@@ -633,38 +662,9 @@ static int lower_finish(Assembler *a, char **program, int linked) {
       return 0;
     }
   }
-  if (p->indirect) {
-    if (!lower_emit(a, "indirect:;\n")) {
-      return 0;
-    }
-    for (size_t i = 0; i < a->nsym; ++i) {
-      ziran_elf_symbol s = a->symbols[i];
-      if (s.section == 1 && s.value < p->text_end &&
-          !lower_emit(a, "if(x==%lluULL)goto L%u;\n",
-                      (unsigned long long)lower_text_address(s.value), (unsigned)i + 1)) {
-        return 0;
-      }
-    }
-    if (!lower_emit(a, "abort();\n")) {
-      return 0;
-    }
-  }
-  if (!lower_emit(a, "done:;\n") || (process && !lower_start_return(a))) {
+  if ((p->indirect && !lower_indirect_dispatch(a)) || !lower_emit(a, "done:;\n") ||
+      (process && !lower_start_return(a)) || (p->stack && !lower_return_dispatch(a))) {
     return 0;
-  }
-  if (p->stack) {
-    if (!lower_emit(
-            a, "if(r4!=32768){if(r4>32768||(r4&7))abort();x=stack[r4>>3];r4+=8;\n")) {
-      return 0;
-    }
-    for (unsigned i = 1; i <= p->calls; i++) {
-      if (!lower_emit(a, "if(x==%u)goto C%u;\n", i, i)) {
-        return 0;
-      }
-    }
-    if (!lower_emit(a, "abort();}\n")) {
-      return 0;
-    }
   }
   if (!lower_emit(a, "return (int)r0;}\n")) {
     return 0;
@@ -677,7 +677,7 @@ static int lower_finish(Assembler *a, char **program, int linked) {
             a, "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n") &&
         lower_mapping_prelude(a))) &&
       lower_memory_prelude(a) && (!p->syscalls || lower_syscall_prelude(a)) &&
-      (!process || lower_start_prelude(a)) &&
+      (!process || lower_start_prelude(a)) && (!p->stack || lower_stack_prelude(a)) &&
       (!p->calls || !p->stack ||
        lower_emit(a, "#define ZX_GUEST_CALL() %s\n",
                   process ? "(++entry_depth)" : "((void)0)")) &&

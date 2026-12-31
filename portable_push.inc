@@ -25,5 +25,5 @@ static int lower_push(Assembler *a, Operand source, int count) {
   a->portable->stack = 1;
   /* Both PUSH RSP and a memory source based on RSP use its old value. */
   return lower_read(a, "x", source, 64) &&
-         lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;stack[r4>>3]=x;\n");
+         lower_emit(a, "r4=guest_push(stack,r4,x);\n");
 }
