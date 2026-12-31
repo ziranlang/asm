@@ -8,6 +8,21 @@ static const char vector_fp_helpers[] =
     "static Word real_bits(double x,unsigned w){F32 a;F64 "
     "b;if(w==32){a.f=(float)x;return a.u;}b.f=x;return b.u;}\n";
 
+/* Load only the required bytes. Packed singles expand in reverse order so
+ * no unpacked lane overwrites a word that is still needed. */
+static int float_source(Assembler *a, Operand s, int w, int bits, int aligned) {
+  if (s.kind == XMM) {
+    return vector_read(a, "B", s, w);
+  }
+  if (!vector_memory(a, s, bits, aligned, "B", 0, 0)) {
+    return 0;
+  }
+  return w == 64 || bits == 32 ||
+         lower_emit(
+             a, "for(i=%d;i>0;--i){B[2*i-1]=B[i-1]>>32;B[2*i-2]=(unsigned)B[i-1];}\n",
+             bits / 64);
+}
+
 static int vector_float(Assembler *a, const char *op, Operand *v, int n, int vex) {
   Operand d = v[0];
   size_t len = strlen(op);
@@ -16,6 +31,9 @@ static int vector_float(Assembler *a, const char *op, Operand *v, int n, int vex
     return as_fail(a, "expected floating-point vector registers");
   }
   for (int k = 1; k < n; k++) {
+    if (k == n - 1 && v[k].kind == MEM) {
+      continue;
+    }
     if (v[k].kind != XMM || v[k].width != d.width) {
       return as_fail(a, "expected equal-width vector registers");
     }
@@ -59,7 +77,8 @@ static int vector_float(Assembler *a, const char *op, Operand *v, int n, int vex
   }
   a->portable->floating = 1;
   return vector_read(a, "A", n == 3 ? v[1] : d, w) &&
-         vector_read(a, "B", v[n - 1], w) && vector_read(a, "D", d, w) &&
+         float_source(a, v[n - 1], w, scalar ? w : d.width, !scalar && !vex) &&
+         vector_read(a, "D", d, w) &&
          lower_emit(a,
                     "w=%d;for(i=0;i<%d;++i){if(%d&&i){R[i]=%s[i];}else{double "
                     "P=real_value(A[i],w),Q=real_value(B[i],w),T=real_value(D[i],w);R["
@@ -89,28 +108,30 @@ static int scalar_from_int(Assembler *a, Operand d, Operand merge, Operand src,
 }
 
 static int scalar_to_int(Assembler *a, Operand d, Operand src, int bits, int chop) {
-  if (d.kind != REG || src.kind != XMM) {
+  if (d.kind != REG || (src.kind != XMM && src.kind != MEM)) {
     return as_fail(a, "expected scalar conversion registers");
   }
   a->portable->floating = 1;
-  return lower_emit(a,
-                    "{double F=%s(real_value(z[%d],%d)),L=%s;"
+  return float_source(a, src, bits, bits, 0) &&
+         lower_emit(a,
+                    "{double F=%s(real_value(B[0],%d)),L=%s;"
                     "t=F>=-L&&F<L?(Word)(long long)F:1ULL<<%d;}\n",
-                    chop ? "trunc" : "rint", vector_base(src), bits,
+                    chop ? "trunc" : "rint", bits,
                     d.width == 32 ? "2147483648.0" : "9223372036854775808.0",
                     d.width - 1) &&
          lower_write(a, d, "t");
 }
 
 static int scalar_compare(Assembler *a, Operand d, Operand src, int bits) {
-  if (d.kind != XMM || src.kind != XMM) {
+  if (d.kind != XMM || (src.kind != XMM && src.kind != MEM)) {
     return as_fail(a, "expected scalar comparison registers");
   }
   a->portable->floating = 1;
-  return lower_emit(a,
-                    "{double P=real_value(z[%d],%d),Q=real_value(z[%d],%d);"
+  return float_source(a, src, bits, bits, 0) &&
+         lower_emit(a,
+                    "{double P=real_value(z[%d],%d),Q=real_value(B[0],%d);"
                     "pf=P!=P||Q!=Q;zf=pf||P==Q;cf=pf||P<Q;sf=of=0;}\n",
-                    vector_base(d), bits, vector_base(src), bits);
+                    vector_base(d), bits, bits);
 }
 
 /* Width-changing packed conversions consume only the low input lanes that

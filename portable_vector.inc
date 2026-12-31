@@ -110,6 +110,42 @@ static const char *vector_binary(const char *op, int *bits) {
 #include "portable_float.inc"
 #include "portable_mask.inc"
 
+/* A memory-to-GPR conversion has no vector register to trigger dispatch. */
+static int scalar_conversion_op(const char *op) {
+  op += *op == 'v';
+  return !strcmp(op, "cvttsd2si") || !strcmp(op, "cvttss2si") ||
+         !strcmp(op, "cvtsd2si") || !strcmp(op, "cvtss2si");
+}
+
+/* MOVD and MOVQ transfer raw bits. A write to an XMM register zeros the
+ * rest of the low 128 bits, then applies the encoding's upper-lane rule. */
+static int vector_narrow_move(Assembler *a, Operand d, Operand s, int bits, int vex) {
+  if (d.kind == REG && vector_register(s)) {
+    return lower_emit(a, "x=z[%d];", vector_base(s)) && lower_write(a, d, "x");
+  }
+  if (d.kind == MEM && vector_register(s)) {
+    return vector_memory(a, d, bits, 0, "z", vector_base(s), 1);
+  }
+  if (!vector_register(d)) {
+    return as_fail(a, "expected vector move destination");
+  }
+  int base = vector_base(d);
+  if (s.kind == MEM) {
+    if (!vector_memory(a, s, bits, 0, "z", base, 0)) {
+      return 0;
+    }
+  } else if (s.kind == REG) {
+    if (!lower_read(a, "x", s, bits) || !lower_emit(a, "z[%d]=x;", base)) {
+      return 0;
+    }
+  } else if (!vector_register(s) || bits != 64 ||
+             !lower_emit(a, "z[%d]=z[%d];", base, vector_base(s))) {
+    return as_fail(a, "expected vector move source");
+  }
+  return d.kind == MM ||
+         (lower_emit(a, "z[%d]=0;\n", base + 1) && vector_clear_upper(a, d, vex));
+}
+
 static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   int vex = *op == 'v';
   op += vex;
@@ -128,8 +164,7 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   if (n == 2 + vex && (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss"))) {
     return scalar_from_int(a, d, vex ? s : d, v[n - 1], op[7] == 'd' ? 64 : 32, vex);
   }
-  if (n == 2 && (!strcmp(op, "cvttsd2si") || !strcmp(op, "cvttss2si") ||
-                 !strcmp(op, "cvtsd2si") || !strcmp(op, "cvtss2si"))) {
+  if (n == 2 && scalar_conversion_op(op)) {
     int chop = op[3] == 't';
     return scalar_to_int(a, d, s, op[4 + chop] == 'd' ? 64 : 32, chop);
   }
@@ -140,21 +175,11 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   if (n == 2 && !strncmp(op, "cvt", 3)) {
     return vector_convert(a, op, d, s, vex);
   }
-  if (n == 2 && (d.kind == MEM || s.kind == MEM) &&
-      (!strcmp(op, "movss") || !strcmp(op, "movsd") || !strcmp(op, "movd") ||
-       !strcmp(op, "movq"))) {
+  if (n == 2 && (!strcmp(op, "movd") || !strcmp(op, "movq") ||
+                 ((d.kind == MEM || s.kind == MEM) &&
+                  (!strcmp(op, "movss") || !strcmp(op, "movsd"))))) {
     int bits = !strcmp(op, "movss") || !strcmp(op, "movd") ? 32 : 64;
-    int store = d.kind == MEM;
-    Operand reg = store ? s : d;
-    if (!vector_register(reg) ||
-        !vector_memory(a, store ? d : s, bits, 0, "z", vector_base(reg), store)) {
-      return 0;
-    }
-    /* Narrow loads zero the rest of the XMM register. Legacy encodings
-     * preserve the upper YMM/ZMM words, VEX encodings clear them. */
-    return store || reg.kind == MM ||
-           (lower_emit(a, "z[%d]=0;\n", vector_base(d) + 1) &&
-            vector_clear_upper(a, d, vex));
+    return vector_narrow_move(a, d, s, bits, vex);
   }
   if (n == 2 &&
       (!strcmp(op, "movaps") || !strcmp(op, "movapd") || !strcmp(op, "movdqa") ||
@@ -169,8 +194,7 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
     return vector_mask(a, op, v, n);
   }
   if (n == 2 &&
-      ((!strcmp(op, "movq") && (d.kind == MM || s.kind == MM)) ||
-       !strcmp(op, "movups") || !strcmp(op, "movupd") || !strcmp(op, "movdqu") ||
+      (!strcmp(op, "movups") || !strcmp(op, "movupd") || !strcmp(op, "movdqu") ||
        !strcmp(op, "movdqu8") || !strcmp(op, "movdqu16") || !strcmp(op, "movdqu32") ||
        !strcmp(op, "movdqu64"))) {
     return vector_move(a, d, s, vex, 0);
@@ -185,22 +209,6 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
     const char *end = op + strlen(op) - 2;
     if (!strcmp(end, "ss") || !strcmp(end, "sd") || !strcmp(end, "ps") ||
         !strcmp(end, "pd")) {
-      if (*end == 's' && (n == 2 || n == 3) && v[n - 1].kind == MEM && d.kind == XMM &&
-          d.width == 128) {
-        /* Only the low scalar is consumed. Borrow a word outside the live
-         * inputs and restore it after the common FP and merge logic. */
-        Operand args[3] = {d, s, v[2]};
-        Operand temp = {.kind = XMM, .width = 128};
-        while (temp.reg == d.reg || (n == 3 && temp.reg == s.reg)) {
-          ++temp.reg;
-        }
-        args[n - 1] = temp;
-        int base = vector_base(temp);
-        return lower_emit(a, "{Word saved=z[%d];", base) &&
-               vector_memory(a, v[n - 1], end[1] == 's' ? 32 : 64, 0, "z", base, 0) &&
-               vector_float(a, op, args, n, vex) &&
-               lower_emit(a, "z[%d]=saved;}\n", base);
-      }
       return vector_float(a, op, v, n, vex);
     }
   }
