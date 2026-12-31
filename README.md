@@ -75,7 +75,9 @@ and indexed saturating products. `tests/arm64-fpsr.py` checks that integer
 saturation sets FPSR.QC, that it remains set and that software can clear it.
 `tests/arm64-fp-flags.py` and `tests/arm64-fpcr.py` check cumulative exception
 flags, flush-to-zero, default NaN and the four rounding directions for supported
-scalar FP32 and FP64 operations. Exception traps are unsupported. The SDK's
+scalar FP32 and FP64 operations. `tests/arm64-half.py` checks scalar FP16
+transfers, arithmetic and conversions, including all 65,536 bit patterns through
+both FP32 and FP64. Exception traps are unsupported. The SDK's
 `tests/asm-roundtrip/` checks reassembled exports on all four architectures.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
@@ -159,6 +161,10 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   descriptor preserves live mappings. Private writes stay in guest memory.
   An access to a whole page beyond the end of the file traps. Executable
   mappings are rejected.
+- `memfd_create` (319) creates guest-owned memory files. `MAP_SHARED` is
+  available for these files. Aliases observe writes and changes in file size,
+  even after the original descriptor closes. `tests/portable_memfd.py` covers
+  Voyager's shared framebuffer lifecycle and descriptor reuse.
 - Unix stream and IPv4 TCP clients use `socket` (41), `connect` (42), `read`,
   `write`, `poll` (7) and `close`. IPv4 UDP datagrams use `sendto` (44) and
   `recvfrom` (45). Selected `setsockopt` (54) and `fcntl` (72) calls support
