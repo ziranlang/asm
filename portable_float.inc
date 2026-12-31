@@ -87,24 +87,47 @@ static int vector_float(Assembler *a, const char *op, Operand *v, int n, int vex
          vector_result(a, d, vex, w, d.width);
 }
 
-/* Scalar conversion preserves the inactive XMM lanes of the merge source.
- * Convert the unsigned magnitude directly at the target precision, avoiding
+/* The result is already in t, so the input may alias either the merge
+ * register or the destination. Legacy SSE retains the destination's other
+ * lanes. VEX takes them from its first source and clears above bit 127. */
+static int scalar_merge(Assembler *a, Operand d, Operand merge, int bits, int vex) {
+  if (merge.kind != XMM || d.kind != XMM || merge.width != 128 || d.width != 128) {
+    return as_fail(a, "expected scalar XMM destination and merge source");
+  }
+  return lower_emit(a, "z[%d]=z[%d];z[%d]=(z[%d]&%s)|t;\n", vector_base(d) + 1,
+                    vector_base(merge) + 1, vector_base(d), vector_base(merge),
+                    bits == 32 ? "0xffffffff00000000ULL" : "0ULL") &&
+         vector_clear_upper(a, d, vex);
+}
+
+/* Register moves copy even signaling NaNs bit-for-bit. Only conversions
+ * change precision. A scalar memory source reads exactly its own width. */
+static int scalar_transfer(Assembler *a, Operand d, Operand merge, Operand src,
+                           int from, int to, int vex) {
+  if (!float_source(a, src, from, from, 0)) {
+    return 0;
+  }
+  if (from == to) {
+    return lower_emit(a, "t=B[0];") && scalar_merge(a, d, merge, to, vex);
+  }
+  a->portable->floating = 1;
+  return lower_emit(a, "t=real_bits(real_value(B[0],%d),%d);", from, to) &&
+         scalar_merge(a, d, merge, to, vex);
+}
+
+/* Convert the unsigned magnitude directly at the target precision, avoiding
  * double rounding for a 64-bit integer converted to single precision. */
 static int scalar_from_int(Assembler *a, Operand d, Operand merge, Operand src,
                            int bits, int vex) {
-  if (src.kind != REG || merge.kind != XMM || d.kind != XMM) {
-    return as_fail(a, "expected scalar conversion registers");
+  if ((src.kind != REG && src.kind != MEM) || (src.width != 32 && src.width != 64)) {
+    return as_fail(a, "expected dword or qword integer conversion source");
   }
   a->portable->floating = 1;
   const char *type = bits == 32 ? "float" : "double";
   return lower_read(a, "x", src, src.width) &&
-         lower_emit(a,
-                    "h=1ULL<<%d;t=real_bits((x&h)?-(%s)(h-(x^h)):(%s)x,%d);"
-                    "z[%d]=z[%d];z[%d]=(z[%d]&%s)|t;\n",
-                    src.width - 1, type, type, bits, vector_base(d) + 1,
-                    vector_base(merge) + 1, vector_base(d), vector_base(merge),
-                    bits == 32 ? "0xffffffff00000000ULL" : "0ULL") &&
-         vector_clear_upper(a, d, vex);
+         lower_emit(a, "h=1ULL<<%d;t=real_bits((x&h)?-(%s)(h-(x^h)):(%s)x,%d);",
+                    src.width - 1, type, type, bits) &&
+         scalar_merge(a, d, merge, bits, vex);
 }
 
 static int scalar_to_int(Assembler *a, Operand d, Operand src, int bits, int chop) {

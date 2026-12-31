@@ -161,6 +161,16 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
       return as_fail(a, "unsupported ZX vector decorator");
     }
   }
+  if (n == 2 + vex && d.kind == XMM && v[n - 1].kind == XMM &&
+      (!strcmp(op, "movsd") || !strcmp(op, "movss"))) {
+    int bits = op[4] == 'd' ? 64 : 32;
+    return scalar_transfer(a, d, vex ? s : d, v[n - 1], bits, bits, vex);
+  }
+  if (n == 2 + vex && (!strcmp(op, "cvtsd2ss") || !strcmp(op, "cvtss2sd"))) {
+    int from = op[4] == 'd' ? 64 : 32;
+    return scalar_transfer(a, d, vex ? s : d, v[n - 1], from, from == 64 ? 32 : 64,
+                           vex);
+  }
   if (n == 2 + vex && (!strcmp(op, "cvtsi2sd") || !strcmp(op, "cvtsi2ss"))) {
     return scalar_from_int(a, d, vex ? s : d, v[n - 1], op[7] == 'd' ? 64 : 32, vex);
   }
