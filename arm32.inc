@@ -1004,13 +1004,16 @@ static int a32_generate(a32_state *s) {
   const char *helpers[] = {
       vector_helpers,    vector_fp_helpers, "static unsigned a64_fpcr,a64_fpsr;\n",
       a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
-      a32_vfp_code};
+      a32_vfp_code,      a64_fp_half_code,  a32_half_code};
   size_t helper_count = 2;
   for (int i = 0; i < s->count; i++) {
     const char *op = s->lines[i].op;
     if (op && *op == 'v' && strstr(op, ".f")) {
       helper_count = sizeof helpers / sizeof *helpers;
-      break;
+      if (strstr(op, ".f16")) {
+        break;
+      }
+      helper_count -= 2;
     }
   }
   for (size_t i = 0; i < helper_count; i++) {

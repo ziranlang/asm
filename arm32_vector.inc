@@ -244,6 +244,7 @@ static int a32_pack_single(a32_state *s, int scalar) {
 }
 
 #include "arm32_vfp.inc"
+#include "arm32_half.inc"
 
 static int a32_convert(a32_state *s, a32_vec d, a32_vec src, char *type, int rounded,
                        unsigned scale, int immediate) {
@@ -428,6 +429,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     return r >= 0 && r < 15 && a32_emit(s, "r%d=fpscr;", r);
   }
   a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
+  if (a32_in("vcvtb vcvtt", op) || (!strcmp(op, "vcvt") && strstr(type, "f16"))) {
+    return count == 2 && a32_half(s, op, type, d, b);
+  }
   if (a32_in("vcvt vcvtr", op)) {
     unsigned scale = 0;
     if (count == 3 &&
