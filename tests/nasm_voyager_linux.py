@@ -8,6 +8,7 @@ Use --symbols PATH for active declarations, ELF definitions, references and
 compatibility failures as JSON, written before the native link.
 Run in an SDK checkout with cc, NASM, GNU binutils and the built SDK compiler
 and independent ZX reader. No source is rewritten and no main is supplied.
+Run the saved image in the same isolated Linux checks as the native executable.
 """
 import argparse
 from collections import Counter
@@ -16,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,7 +73,7 @@ def check_declaration(api, root, kind, name, binding):
     directive = f'{kind} {name}' + (':weak' if binding == 'WEAK' else '')
     error = lower(api, root, {'declaration': (directive + '\n').encode()})
     expected = (f'source 1 (declaration): undefined global: {name}' if kind == 'global'
-                else 'NASM link requires global main')
+                else 'NASM link requires global main or _start')
     if error != expected:
         return f'{directive}: {error or "unexpected success"}'
 
@@ -191,7 +193,7 @@ def probe(api, root, path, text, providers):
     if error.startswith('unresolved extern: '):
         name = error.split(': ', 1)[1]
         return 'import', f'{name} (ELF provider: {providers.get(name, "missing")})'
-    if error == 'NASM link requires global main':
+    if error == 'NASM link requires global main or _start':
         return 'entry', error
     return ('link', error) if error else ('lowered', 'C99 emitted')
 
@@ -258,6 +260,15 @@ def main():
         run(SDK / 'build/ziran-compile', 'build', program, '--target', 'zx', '-o', image)
         run(SDK / 'spec/zx-spec/build/zx01-check', image)
         print('PASS: complete Voyager Linux input produced a verified ZX image')
+        program.unlink()
+        candidate = work / 'run-voyager'
+        # The reference drops the environment and changes directory for every
+        # probe. Bind the SDK after that boundary and preserve every argument.
+        command = shlex.join(['env', f'ZIRAN_ROOT={SDK}', str(SDK / 'build/ziran-run'), str(image)])
+        candidate.write_text('#!/bin/sh\nexec ' + command + ' "$@"\n')
+        candidate.chmod(0o700)
+        subprocess.run(['bash', root / 'tests/linux-reference.sh', candidate], cwd=root,
+                       check=True, timeout=180)
         return 0
 
 

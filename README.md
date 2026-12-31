@@ -58,14 +58,20 @@ lowerer. Run `tests/arm_sdk.py` for file routing and `tests/arm32.py` and
 rotated byte pairs, signed halfword multiplication, and scalar and halfword
 saturation. The test checks all 32 result bits and NZCVQ against QEMU, host
 C99 and saved ZX. `MSR APSR_nzcvq` writes these five flags. `MRS APSR` reads
-them, including Q set by overflow or saturation. Other APSR fields are omitted.
+them, including Q set by overflow or saturation. `tests/arm32_parallel.py`
+checks packed arithmetic, GE bits and `sel`, dual halfword products and unsigned
+byte differences in both instruction modes.
 
 `tests/arm32_neon.py` covers ARM and Thumb table lookups (`vtbl`, `vtbx`),
 extraction, narrowing and rounding shifts, including overlapping registers
 and the sticky FPSCR saturation flag. `tests/arm64-neon-integer.py` covers
 integer extrema, absolute differences and halving operations. The AArch64
 floating-point tests in `tests/arm64-fp-extra.py` include literal loads,
-indexed multiplication and reductions. The SDK's `tests/asm-roundtrip/`
+indexed multiplication and reductions. `tests/arm64-widen.py` covers widening
+and indexed saturating products. `tests/arm64-fpsr.py` checks that integer
+saturation sets FPSR.QC, that it remains set and that software can clear it.
+Floating-point arithmetic does not yet raise FPSR exception flags.
+The SDK's `tests/asm-roundtrip/`
 also checks reassembled exports on each of the four output architectures.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
@@ -85,6 +91,12 @@ stack and must exit explicitly. A top-level return traps. `tests/nasm_entry.py`
 checks both single-source and linked programs. `tests/nasm_sections.py` checks
 private sections and relocations across 65 files, including late link errors.
 Unsupported external functions cause a link error.
+
+`python3 -B tests/nasm_voyager_linux.py /path/to/voyager` checks the full
+Linux browser input, links a NASM reference and verifies the saved ZX image.
+After removing the generated C99, it compares version, help, the About page
+and a local HTML file in isolated network namespaces. These checks require
+unprivileged user namespaces. They do not exercise the graphical window.
 
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
