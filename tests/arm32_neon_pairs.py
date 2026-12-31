@@ -59,7 +59,7 @@ def fixtures(mode):
         yield batch, assembly(mode, functions, batch) + b"\n"
 
 
-def check(tmp):
+def check(tmp, batches=fixtures, invalid_forms=BAD):
     module = HERE.parent
     lower, start, obj, ref, host, src, image = (tmp / name for name in
         ('lower', 'start.o', 'pairs.o', 'reference', 'host', 'pairs.arm.s', 'pairs.zx'))
@@ -68,14 +68,14 @@ def check(tmp):
         input=b'#include "ziran_asm.c"\n#include "tests/arm32.c"\n')
     run([*CLANG, '-x', 'assembler', '-c', '-', '-o', start], input=START, check=True)
     for mode in ('arm', 'thumb'):
-        for op in BAD:
+        for op in invalid_forms:
             invalid = f'.syntax unified\n.fpu neon\n.{mode}\nmain: {op}\nbx lr\n'.encode()
             bad = run([lower], input=invalid, capture_output=True)
             clang = run([*CLANG, '-x', 'assembler', '-c', '-', '-o', obj], input=invalid, capture_output=True)
             if bad.returncode != 1 or b'ARM line' not in bad.stderr or bad.stdout or not clang.returncode:
                 raise RuntimeError((mode, op, bad.returncode, clang.returncode))
         total = 0
-        for batch, text in fixtures(mode):
+        for batch, text in batches(mode):
             src.write_bytes(text)
             run([*CLANG, '-c', src, '-o', obj], check=True)
             run(['ld.lld-19', start, obj, '-o', ref], check=True)
@@ -93,7 +93,7 @@ def check(tmp):
                     raise RuntimeError((mode, cmd, batch, expected, actual))
             image.unlink()
             total += len(batch)
-        print(mode, total, 'results and QC matched QEMU, C99 and saved ZX;', len(BAD), 'invalid forms rejected')
+        print(mode, total, 'results and QC matched QEMU, C99 and saved ZX;', len(invalid_forms), 'invalid forms rejected')
 
 
 if __name__ == '__main__':

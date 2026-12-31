@@ -198,3 +198,71 @@ static int a32_pairwise(a32_state *s, const char *op, char **a, int count, char 
   }
   return a32_vwrite(s, d, w);
 }
+
+/* Count within a lane, excluding the sign bit itself for VCLS. Saturating
+ * negation and absolute value share the same single exceptional input. */
+static int a32_neon_unary(a32_state *s, const char *op, const char *type, a32_vec d,
+                          a32_vec b, int w) {
+  int population = !strcmp(op, "vcnt"), zeros = !strcmp(op, "vclz");
+  if (d.size < 64 || b.size != d.size || w > 32 ||
+      !(population ? !strcmp(type, "8")
+        : zeros    ? a32_in("i8 i16 i32", type)
+                   : *type == 's') ||
+      !a32_vread(s, b, "A", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){va=A[vi];", d.size / w);
+  if (population) {
+    A32_OUT("vb=0;while(va){va&=va-1;vb++;}R[vi]=vb;");
+  } else if (zeros || !strcmp(op, "vcls")) {
+    if (!zeros) {
+      A32_OUT("if(va>>%d)va=~va;", w - 1);
+    }
+    A32_OUT("vb=0;for(k=%d;k>0;k--){if((va>>(k-1))&1)break;vb++;}R[vi]=vb;",
+            w - !zeros);
+  } else {
+    A32_OUT("vb=1ULL<<%d;if(va==vb){fpscr|=134217728;R[vi]=vb-1;}else R[vi]=%s;", w - 1,
+            !strcmp(op, "vqabs") ? "va<vb?va:0ULL-va" : "0ULL-va");
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}
+
+/* ARM permits a full-width right shift. Split out the rounding bit so
+ * neither a carry out of bit 63 nor a shift by 64 is lost to host rules. */
+static int a32_neon_immediate(a32_state *s, const char *op, char **a, int count,
+                              char kind, int w) {
+  a32_vec d = a32_vreg(a[0]), b = a32_vreg(a[1]);
+  int left = !strcmp(op, "vsli"), insert = left || !strcmp(op, "vsri");
+  unsigned n;
+  if (count != 3 || d.size < 64 || b.size != d.size || *a[2] != '#' ||
+      !a32_number(a[2], &n) || (left ? n >= (unsigned)w : !n || n > (unsigned)w) ||
+      (insert ? !isdigit((unsigned char)kind) : kind != 's' && kind != 'u') ||
+      !a32_vread(s, b, "A", w) || !a32_vread(s, d, "D", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;vi++){va=A[vi];", d.size / w);
+  if (left) {
+    A32_OUT("R[vi]=(va<<%u)|(D[vi]&((1ULL<<%u)-1));", n, n);
+  } else if (insert) {
+    if (n == (unsigned)w) {
+      A32_OUT("R[vi]=D[vi];");
+    } else {
+      A32_OUT("R[vi]=(va>>%u)|(D[vi]&(~0ULL<<%u));", n, w - n);
+    }
+  } else {
+    if (kind == 's') {
+      A32_OUT("vb=(long long)(va<<%d)>>%u;", 64 - w, 64 - w + n - (n == (unsigned)w));
+    } else if (n == (unsigned)w) {
+      A32_OUT("vb=0;");
+    } else {
+      A32_OUT("vb=va>>%u;", n);
+    }
+    if (op[1] == 'r') {
+      A32_OUT("vb+=(va>>%u)&1;", n - 1);
+    }
+    A32_OUT("R[vi]=vb%s;", a32_in("vsra vrsra", op) ? "+D[vi]" : "");
+  }
+  A32_OUT("}");
+  return a32_vwrite(s, d, w);
+}

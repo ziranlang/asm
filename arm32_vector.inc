@@ -472,6 +472,12 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
       return 0;
     }
   }
+  if (a32_in("vcnt vclz vcls vqabs vqneg", op)) {
+    return count == 2 && a32_neon_unary(s, op, type, d, b, w);
+  }
+  if (a32_in("vsli vsri vshr vrshr vsra vrsra", op)) {
+    return a32_neon_immediate(s, op, a, count, kind, w);
+  }
   if (!strcmp(op, "vshll")) {
     return a32_shift_long(s, a, count, kind, w);
   }
@@ -537,7 +543,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (compare && (d.size < 64 || w > 32 || (absolute && !fp))) {
     return 0;
   }
-  int unary = a32_in("vneg vabs vsqrt", op), shift = a32_in("vshl vshr", op);
+  int unary = a32_in("vneg vabs vsqrt", op), shift = !strcmp(op, "vshl");
   if (count != 3 - unary + indexed || d.size != b.size || !a32_vread(s, b, "A", w) ||
       !a32_vread(s, d, "D", w)) {
     return 0;
@@ -580,7 +586,6 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
              {"vbit", "(va&vb)|(D[vi]&~vb)", NULL},
              {"vbif", "(va&~vb)|(D[vi]&vb)", NULL},
              {"vshl", "va<<vb", NULL},
-             {"vshr", "vs>>vb", NULL},
              {"vmax", "vs>vu?va:vb", "vp>vq?vp:vq"},
              {"vmin", "vs<vu?va:vb", "vp<vq?vp:vq"},
              {"vceq", "-(va==vb)", NULL},
@@ -650,9 +655,6 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
               64 - w, 64 - w);
     } else {
       A32_OUT("vs=va;vu=vb;");
-    }
-    if (shift && kind != 's' && !strcmp(op, "vshr")) {
-      expr = "va>>vb";
     }
     if (a32_in("vhadd vhsub vrhadd vqadd vqsub", op) &&
         (w > 32 || (kind != 's' && kind != 'u'))) {
