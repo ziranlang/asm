@@ -1,11 +1,11 @@
 # Changelog
 
 ## [Unreleased]
-- Start Linux NASM programs at `_start` with arguments, environment, console I/O, file reads, writes, append and truncation, anonymous and private file mappings, shared memory files, clocks, system randomness, Unix streams and IPv4 TCP and UDP clients.
+- Start Linux NASM programs at `_start` with arguments, environment, console I/O, file reads, writes, append and truncation, anonymous and private file mappings, shared memory files, clocks, system randomness, paired Unix sockets with guest memory-file transfers, Unix streams and IPv4 TCP and UDP clients.
 - Link multiple NASM files from the SDK command line with private sections, indexed symbols and checked indirect branches and returns.
 - Read live x86 CPU features and XCR0 on Linux x86-64 and lower PAUSE to the ZX spin hint.
 - Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.
-- Build ARMv7 and Thumb DSP, NEON structured loads and stores, widening, narrowing, AArch64 vector arithmetic, scalar half precision and rounding modes with exception flags for ZX.
+- Build ARMv7 and Thumb DSP, NEON structured loads and stores, widening, narrowing and VFP fixed-point conversions. AArch64 supports scalar and vector half precision, widening fused arithmetic and rounding modes with exception flags.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
 - Link NASM files with read-only text literals, relative dispatch tables, grouped indexes, immediate masks and qword pushes.
 - Run checked x86 memory, string operations, division and UD2 traps in ZX.

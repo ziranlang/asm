@@ -77,7 +77,13 @@ saturation sets FPSR.QC, that it remains set and that software can clear it.
 flags, flush-to-zero, default NaN and the four rounding directions for supported
 scalar FP32 and FP64 operations. `tests/arm64-half.py` checks scalar FP16
 transfers, arithmetic and conversions, including all 65,536 bit patterns through
-both FP32 and FP64. Exception traps are unsupported. The SDK's
+both FP32 and FP64. `tests/arm64-simd-half.py` checks half-precision vector
+arithmetic, indexed operands and reductions. `tests/arm64-scaled.py` covers
+fixed-point conversions and widening fused multiply-add and subtract.
+`tests/arm32_vfp.py` and `tests/arm32_fixed.py` compare ARMv7 and Thumb scalar
+VFP arithmetic and fixed-point conversions against QEMU, including FPSCR
+flags and 16- and 32-bit fixed-point values. Exception traps are unsupported.
+The SDK's
 `tests/asm-roundtrip/` checks reassembled exports on all four architectures.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
@@ -169,6 +175,12 @@ Linux error number. RCX and R11 are clobbered. Unknown calls return `-ENOSYS`.
   `write`, `poll` (7) and `close`. IPv4 UDP datagrams use `sendto` (44) and
   `recvfrom` (45). Selected `setsockopt` (54) and `fcntl` (72) calls support
   TCP_NODELAY and nonblocking connections.
+- `socketpair` (53) creates private Unix stream or sequenced-packet sockets.
+  On these pairs, `sendmsg` (46) and `recvmsg` (47) support up to two buffers
+  totaling 128 KiB and one guest memory file per message via `SCM_RIGHTS`.
+  The guest can retain up to 64 pending file transfers. Host descriptors
+  never cross this interface. `tests/portable_ipc.py` checks Voyager's IPC
+  wrappers against Linux, including descriptor lifetime and truncated control data.
 - `clock_gettime` (228) accepts `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
   `getrandom` (318) fills a checked writable guest buffer from the OS.
 
