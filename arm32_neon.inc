@@ -84,8 +84,12 @@ static int a32_saturating_addsub(a32_state *s, int sub, char **a, int count, cha
  * survives until saturation. QC remains set until explicitly cleared. */
 static int a32_narrow(a32_state *s, const char *op, char **a, int count, char kind,
                       int w) {
-  int move = a32_in("vqmovn vqmovun", op);
+  int move = a32_in("vmovn vqmovn vqmovun", op);
   int saturate = op[1] == 'q';
+  /* Non-saturating narrowing discards the upper bits for both signednesses. */
+  if (!saturate && (kind == 's' || kind == 'u')) {
+    kind = 'i';
+  }
   int to_unsigned = a32_in("vqmovun vqshrun vqrshrun", op);
   int round = a32_in("vrshrn vqrshrn vqrshrun", op);
   unsigned shift = 0;

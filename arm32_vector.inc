@@ -179,14 +179,20 @@ static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char ki
   int dup = !strcmp(op, "vdup"), inv = !strcmp(op, "vmvn");
   a32_vec d = a32_vreg(a[0]), src = a32_vreg(a[1]);
   int rd = a32_reg(a[0]), rs = a32_reg(a[1]);
+  a32_line *line = &s->lines[s->index];
+  if (line->write || (line->close && count != 3) ||
+      (dup && (!kind || w > 32 || d.size < 64 || (count == 3 && line->close != 3)))) {
+    return 0;
+  }
   if (count == 3 && !dup && !inv) {
     int rt = a32_reg(a[2]);
     a32_vec last = a32_vreg(a[2]);
-    if (d.size == 64 && rs >= 0 && rs < 15 && rt >= 0 && rt < 15) {
+    if (!line->close && d.size == 64 && rs >= 0 && rs < 15 && rt >= 0 && rt < 15) {
       A32_OUT("R[0]=r%d;R[1]=r%d;", rs, rt);
       return a32_vwrite(s, d, 32);
     }
-    if (last.size == 64 && rd >= 0 && rd < 15 && rs >= 0 && rs < 15) {
+    if (!line->close && last.size == 64 && rd >= 0 && rd < 15 && rs >= 0 && rs < 15 &&
+        rd != rs) {
       A32_OUT("read_lanes(A,%d,32,64);r%d=A[0];r%d=A[1];", last.base, rd, rs);
       return 1;
     }
@@ -194,14 +200,14 @@ static int a32_vmove(a32_state *s, char *op, char **a, int count, int w, char ki
     if (w > 32) {
       return 0;
     }
-    if (rd >= 0 && rd < 15 && src.size == 64 && a32_number(a[2], &lane) &&
-        lane < 64u / w) {
+    if (line->close == 3 && (w == 32 || kind == 's' || kind == 'u') && rd >= 0 &&
+        rd < 15 && src.size == 64 && a32_number(a[2], &lane) && lane < 64u / w) {
       A32_OUT("read_lanes(A,%d,%d,64);r%d=(unsigned)((%s)(A[%u]<<%d)>>%d);", src.base,
               w, rd, kind == 's' ? "long long" : "Word", lane, 64 - w, 64 - w);
       return 1;
     }
-    if (d.size == 64 && rt >= 0 && rt < 15 && a32_number(a[1], &lane) &&
-        lane < 64u / w) {
+    if (line->close == 2 && d.size == 64 && rt >= 0 && rt < 15 &&
+        a32_number(a[1], &lane) && lane < 64u / w) {
       A32_OUT("read_lanes(R,%d,%d,64);R[%u]=r%d;", d.base, w, lane, rt);
       return a32_vwrite(s, d, w);
     }
@@ -485,6 +491,17 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vtbl vtbx", op)) {
     return !strcmp(type, "8") && a32_table(s, op, a, count);
   }
+  /* Permutations and lane copies operate on bits regardless of element type. */
+  if (a32_in("vzip vuzp vtrn vswp vdup", op) ||
+      (!strcmp(op, "vmov") && count == 3 && s->lines[s->index].close == 2)) {
+    if (a32_in("s8 u8 i8 p8 s16 u16 i16 p16 s32 u32 i32 f32 s64 u64 i64 f64", type)) {
+      type++;
+    }
+    if (a32_in("vzip vuzp vtrn", op) &&
+        (s->lines[s->index].close || s->lines[s->index].write)) {
+      return 0;
+    }
+  }
   if (!strcmp(op, "vswp") || (!strcmp(op, "vmov") && count == 4)) {
     if (s->lines[s->index].close || s->lines[s->index].write) {
       return 0;
@@ -624,12 +641,9 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
             w / 2);
     return a32_vwrite(s, d, w / 2);
   }
-  if (a32_in("vqmovn vqmovun vshrn vrshrn vqshrn vqrshrn vqshrun vqrshrun", op)) {
-    return a32_narrow(s, op, a, count, kind, w);
-  }
-  if (!strcmp(op, "vmovn")) {
-    return count == 2 && kind == 'i' && w >= 16 && d.size == 64 && b.size == 128 &&
-           a32_vread(s, b, "R", w) && a32_vwrite(s, d, w / 2);
+  if (a32_in("vmovn vqmovn vqmovun vshrn vrshrn vqshrn vqrshrn vqshrun vqrshrun", op)) {
+    return !s->lines[s->index].close && !s->lines[s->index].write &&
+           a32_narrow(s, op, a, count, kind, w);
   }
   if (a32_in("vzip vuzp vtrn", op)) {
     return count == 2 && a32_in("8 16 32", type) && a32_permute(s, op, d, b, w);
