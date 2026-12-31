@@ -105,6 +105,18 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"frintm", "floor(P)", 2},
       {"frintz", "trunc(P)", 2},
       {"sub", "a-b", 3},
+      /* Bias signed lanes into unsigned order before taking distances.
+       * Halving uses unsigned 64-bit arithmetic, then retains the low w bits. */
+      {"sabd", "(a^top)>(b^top)?(a^top)-(b^top):(b^top)-(a^top)", 3},
+      {"uabd", "a>b?a-b:b-a", 3},
+      {"saba", "D[i]+((a^top)>(b^top)?(a^top)-(b^top):(b^top)-(a^top))", 3},
+      {"uaba", "D[i]+(a>b?a-b:b-a)", 3},
+      {"shadd", "((Word)s+(Word)h)>>1", 3},
+      {"uhadd", "(a+b)>>1", 3},
+      {"srhadd", "((Word)s+(Word)h+1)>>1", 3},
+      {"urhadd", "(a+b+1)>>1", 3},
+      {"shsub", "((Word)s-(Word)h)>>1", 3},
+      {"uhsub", "(a-b)>>1", 3},
       {"mul", "a*b", 3},
       {"sqdmulh", "a==top&&b==top?top-1:(s*h)>>(w-1)", 3},
       {"sqrdmulh", "a==top&&b==top?top-1:(s*h+(1LL<<(w-2)))>>(w-1)", 3},
@@ -179,7 +191,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
   if (d.bits != 8 && a64_is(op, "and orr orn bic eor not mvn bsl bit bif")) {
     return 0;
   }
-  if (d.bits == 64 && a64_is(op, "mul mla mls smin smax umin umax")) {
+  if (d.bits == 64 && a64_is(op, "mul mla mls smin smax umin umax sabd uabd saba uaba "
+                                 "shadd uhadd srhadd urhadd shsub uhsub")) {
     return 0;
   }
   for (size_t j = 0; j < sizeof ops / sizeof *ops; j++) {
@@ -575,6 +588,25 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     }
     a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=real_bits(real_value(A[i+%d],%d),%d);",
              wide.count, narrow ? offset : 0, narrow ? 0 : offset, x.bits, d.bits);
+  } else if (a64_is(name, "sabdl uabdl sabal uabal")) {
+    if (n != 3 || narrow || scalar) {
+      return 0;
+    }
+    a64_vec y = a64_shape(v[2]);
+    if (!a64_same(x, y)) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_read_vec(u, y, "B");
+    int accumulate = name[3] == 'a';
+    if (accumulate) {
+      a64_read_vec(u, d, "D");
+    }
+    unsigned bias = *name == 's' ? 1u << (x.bits - 1) : 0;
+    a64_emit(u,
+             "for(i=0;i<%d;i++){a=A[i+%d]^%uULL;b=B[i+%d]^%uULL;"
+             "R[i]=%s(a>b?a-b:b-a);}",
+             d.count, offset, bias, offset, bias, accumulate ? "D[i]+" : "");
   } else if (!narrow) {
     int extend = a64_is(name, "sxtl uxtl"), sh = a64_is(name, "sshll ushll");
     int acc = a64_is(name, "smlal umlal smlsl umlsl"),
@@ -742,6 +774,36 @@ static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
   return a64_write_vec(u, d);
 }
 
+/* MINV/MAXV reduce one vector to a scalar. MINP/MAXP concatenate the
+ * adjacent-pair results from both inputs, even when the destination aliases. */
+static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
+                       a64_vec x) {
+  int across = op[4] == 'v';
+  if (x.bits > 32 || x.bits != d.bits || x.count < 2 ||
+      (across ? n != 2 || d.count != 1 || x.count < 4 : n != 3 || !a64_same(d, x))) {
+    return 0;
+  }
+  unsigned bias = *op == 's' ? 1u << (x.bits - 1) : 0;
+  const char *cmp = op[2] == 'i' ? "<" : ">";
+  a64_read_vec(u, x, "A");
+  if (across) {
+    a64_emit(u, "a=A[0];for(i=1;i<%d;i++){b=A[i];if((b^%uULL)%s(a^%uULL))a=b;}R[0]=a;",
+             x.count, bias, cmp, bias);
+  } else {
+    a64_vec y = a64_shape(v[2]);
+    if (!a64_same(x, y)) {
+      return 0;
+    }
+    a64_read_vec(u, y, "B");
+    a64_emit(u,
+             "for(i=0;i<%d;i++){if(i<%d){a=A[2*i];b=A[2*i+1];}"
+             "else{a=B[2*i-%d];b=B[2*i+1-%d];}"
+             "R[i]=(a^%uULL)%s(b^%uULL)?a:b;}",
+             d.count, d.count / 2, d.count, d.count, bias, cmp, bias);
+  }
+  return a64_write_vec(u, d);
+}
+
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
@@ -821,6 +883,9 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   }
   if (x.base < 0 || x.lane >= 0) {
     return 0;
+  }
+  if (a64_is(op, "sminv smaxv uminv umaxv sminp smaxp uminp umaxp")) {
+    return a64_extrema(u, op, v, n, d, x);
   }
   if (n == 2 && a64_is(op, "saddlv uaddlv saddlp uaddlp sadalp uadalp")) {
     int across = op[5] == 'v', accumulate = op[3] == 'a';

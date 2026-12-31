@@ -85,13 +85,17 @@ def workload():
             probes.append(load + f'{op} v0.{shape},v0.{shape},v1.{shape}')
         for op in ('fminp', 'fmaxp', 'fminnmp', 'fmaxnmp'):
             probes.append(load + f'{op} {shape[1]}0,v0.2{shape[1]}')
+    return observations(probes, DATA, asm)
+
+
+def observations(probes, data, asm):
     lines = [fixture['START'], 'mov x4,#0xb0000000', 'msr nzcv,x4']
     for probe in probes:
         # Observe the entire destination including cleared upper lanes, plus NZCV.
         lines.extend(probe.split('; '))
         lines.extend(['str q0,[sp,#-16]!', 'ldr x0,[sp]', 'bl observe',
                       'ldr x0,[sp,#8]', 'bl observe', 'add sp,sp,#16'])
-    return ('\n'.join(lines) + fixture['END'] + DATA + asm).encode(), probes
+    return ('\n'.join(lines) + fixture['END'] + data + asm).encode(), probes
 
 
 def rejections(lower):
@@ -99,8 +103,12 @@ def rejections(lower):
            'faddp d0,v1.2s', 'fmaxp s0,v1.4s', 'fminnmp v0.2s,v1.4s,v2.4s',
            'fmaxnm v0.4s,v1.4s,v2.2s', 'fmin s0,d1,d2', 'fmul v0.4s,v1.4s,v2.s[4]',
            'fmul s0,s1,v2.d[1]', 'fmul v0.2d,v1.2d,v2.d[2]']
+    reject_forms(lower, bad, DATA)
+
+
+def reject_forms(lower, bad, data):
     for op in bad:
-        source = ('.text\nmain:\n' + op + '\nret\n' + DATA).encode()
+        source = ('.text\nmain:\n' + op + '\nret\n' + data).encode()
         native = run(*CLANG, '-c', '-x', 'assembler', '-', '-o', '/dev/null', input=source)
         if native.returncode != 1 or b':3:' not in native.stderr:
             raise RuntimeError(f'Clang did not reject {op}: {native.stderr!r}')
@@ -113,7 +121,10 @@ def rejections(lower):
 def main(tmp, direct):
     lower = lower_driver(tmp)
     rejections(lower)
-    source, probes = workload()
+    verify(tmp, direct, lower, *workload())
+
+
+def verify(tmp, direct, lower, source, probes):
     native, host = tmp / 'native', tmp / 'host'
     checked(*CLANG, '-nostdlib', '-static', '-fuse-ld=lld-19', '-x', 'assembler', '-',
             '-o', native, data=source + b'\n.text\n' + fixture['LINUX'].encode())
