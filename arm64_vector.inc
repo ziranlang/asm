@@ -85,7 +85,6 @@ static int a64_write_vec(a64_unit *u, a64_vec d) {
 }
 
 #include "arm64_fp_status.inc"
-#include "arm64_permute.inc"
 
 static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
                         a64_vec third, int n) {
@@ -486,9 +485,11 @@ static int a64_reg_list(a64_unit *u, char **v, int n, a64_vec *regs, int allow_l
   return count;
 }
 
-static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d) {
-  a64_vec regs[4], idx = a64_shape(v[n - 1]);
-  int used, count = a64_reg_list(u, v + 1, n - 2, regs, 0, "", &used);
+static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d,
+                     const char *shape) {
+  a64_vec regs[4], idx = a64_list_register(v[n - 1], shape, "");
+  /* Even an eight-byte lookup indexes complete 16-byte table registers. */
+  int used, count = a64_reg_list(u, v + 1, n - 2, regs, 0, *shape ? ".16b" : "", &used);
   if (!count || used != n - 2 || d.bits != 8 || !a64_same(d, idx) || d.count < 2 ||
       regs[0].count != 16) {
     return 0;
@@ -504,6 +505,8 @@ static int a64_table(a64_unit *u, char *op, char **v, int n, a64_vec d) {
            !strcmp(op, "tbx") ? "D[i]" : "0");
   return a64_write_vec(u, d);
 }
+
+#include "arm64_permute.inc"
 
 static int a64_vec_mem(a64_unit *u, const char *op, char **v, int n, a64_vec d,
                        const char *arrangement) {
@@ -985,6 +988,10 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
   }
+  int permute = a64_permutation(u, op, v, n);
+  if (permute >= 0) {
+    return permute;
+  }
   int product = a64_product_form(u, op, v, n);
   if (product >= 0) {
     return product;
@@ -1033,9 +1040,6 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
       (x.base < 0 || !a64_is(op, "mov umov smov fmov fcvtzs fcvtzu fcvtns fcvtnu "
                                  "fcvtas fcvtau fcvtms fcvtmu fcvtps fcvtpu"))) {
     return -1;
-  }
-  if (a64_is(op, "tbl tbx")) {
-    return a64_table(u, op, v, n, d);
   }
   if (a64_is(op, "ldr str ldur stur ldp stp ldnp stnp")) {
     return a64_vec_mem(u, op, v, n, d, NULL);
@@ -1155,34 +1159,6 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   }
   if (d.bits != x.bits && strcmp(op, "fcvt")) {
     return a64_resize(u, op, v, n, d, x);
-  }
-  if (n == 4 && !strcmp(op, "ext") && d.bits == 8 && d.count > 1 && a64_same(d, x) &&
-      a64_immediate(u, v[3], &k) && k < (unsigned)d.count) {
-    a64_vec y = a64_shape(v[2]);
-    if (!a64_same(d, y)) {
-      return 0;
-    }
-    a64_read_vec(u, x, "A");
-    a64_read_vec(u, y, "B");
-    a64_emit(u, "for(i=0;i<%d;i++){a=i+%u;R[i]=a<%d?A[a]:B[a-%d];}", d.count,
-             (unsigned)k, d.count, d.count);
-    return a64_write_vec(u, d);
-  }
-  if (n == 2 && a64_same(d, x) && d.count > 1 && a64_is(op, "rev16 rev32 rev64 cnt")) {
-    a64_read_vec(u, x, "A");
-    if (!strcmp(op, "cnt")) {
-      if (d.bits != 8) {
-        return 0;
-      }
-      a64_emit(u, "for(i=0;i<%d;i++){a=A[i];R[i]=0;while(a){a&=a-1;R[i]++;}}", d.count);
-    } else {
-      int block = op[3] == '1' ? 16 : op[3] == '3' ? 32 : 64;
-      if (block <= d.bits) {
-        return 0;
-      }
-      a64_emit(u, "for(i=0;i<%d;i++)R[i]=A[i^%d];", d.count, block / d.bits - 1);
-    }
-    return a64_write_vec(u, d);
   }
   if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
       ((x.bits == 16 && d.bits >= 32) || (d.bits == 16 && x.bits >= 32))) {
