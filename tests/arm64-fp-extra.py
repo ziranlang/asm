@@ -1,4 +1,5 @@
-"""Clang 19 FP/NEON vs in-memory AArch64 lowering, C99 and saved ZX."""
+"""Clang 19 FP/NEON vs production AArch64 lowering, C99 and saved ZX."""
+import argparse
 from pathlib import Path
 import runpy
 import tempfile
@@ -50,24 +51,10 @@ def checked(*args, data=b''):
 
 
 def lower_driver(tmp):
-    # Only the translation unit fed to cc has the proposed integration hooks.
-    # Use the register and IEEE helpers verbatim from the owning module.
-    prelude = '#include <math.h>\n#define ZIRAN_ASM_ARM64_VECTOR 1\n'
-    for path in ('portable_lanes.inc', 'portable_float.inc'):
-        prelude += (MODULE / path).read_text().split('\n\n', 1)[0] + '\n'
-    core = (MODULE / 'arm64.inc').read_text()
-    if '#include "arm64_fp_extra.inc"' not in core:
-        include = '#include "arm64_vector.inc"'
-        call = 'int vector_result = a64_vector(u, op, v, n);'
-        if core.count(include) != 1 or core.count(call) != 1:
-            raise RuntimeError('Review AArch64 dispatch before injecting the test hook')
-        core = core.replace(include, include + '\n#include "arm64_fp_extra.inc"')
-        core = core.replace(call, '''int vector_result = a64_fp_extra(u, op, v, n);
-  if (vector_result < 0) vector_result = a64_vector(u, op, v, n);''')
-    driver = (HERE / 'arm64.c').read_text().replace('#include "../arm64.inc"', core)
     lower = tmp / 'lower'
-    checked('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-I', MODULE, '-x', 'c', '-',
-            '-lm', '-o', lower, data=(prelude + driver).encode())
+    checked('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-DA64_TEST_MODULE',
+            '-ffunction-sections', '-Wl,--gc-sections', HERE / 'arm64.c', MODULE / 'ziran_asm.c',
+            '-lm', '-o', lower)
     return lower
 
 
@@ -123,7 +110,7 @@ def rejections(lower):
     print(f'{len(bad)} invalid forms rejected by Clang and the lowerer')
 
 
-def main(tmp):
+def main(tmp, direct):
     lower = lower_driver(tmp)
     rejections(lower)
     source, probes = workload()
@@ -135,12 +122,18 @@ def main(tmp):
         raise RuntimeError(f'QEMU emitted {len(expected)} bytes for {len(probes)} probes')
     c = checked(lower, data=source)
     checked('cc', '-std=c99', '-O2', '-x', 'c', '-', '-lm', '-o', host, data=c)
-    src, image = tmp / 'fp.c', tmp / 'fp.zx'
-    src.write_bytes(c)
-    checked(COMPILER, 'build', src, '--target', 'zx', '-o', image)
-    src.unlink()
-    checked(READER, image)
-    for name, output in [('C99', checked(host)), ('saved ZX', checked(RUNNER, image))]:
+    def saved(suffix, data):
+        src, image = tmp / ('fp.' + suffix), tmp / (suffix + '.zx')
+        src.write_bytes(data)
+        checked(COMPILER, 'build', src, '--target', 'zx', '-o', image)
+        src.unlink()
+        checked(READER, image)
+        return checked(RUNNER, image)
+
+    outputs = [('C99', checked(host)), ('C99 / saved ZX', saved('c', c))]
+    if direct:
+        outputs.append(('AArch64 / saved ZX', saved('aarch64.s', source)))
+    for name, output in outputs:
         if len(output) != len(expected):
             raise RuntimeError(f'{name}: got {len(output)} bytes, expected {len(expected)}')
         for i, probe in enumerate(probes):
@@ -151,5 +144,9 @@ def main(tmp):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--module-only', action='store_true',
+                        help='test the module and its C99 output before rebuilding the SDK frontend')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='arm64-fp-extra-') as folder:
-        main(Path(folder))
+        main(Path(folder), not args.module_only)

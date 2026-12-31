@@ -466,6 +466,7 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
 }
 #ifdef ZIRAN_ASM_ARM64_VECTOR
 #include "arm64_vector.inc"
+#include "arm64_fp_extra.inc"
 #endif
 /* Normalize both BFM encodings and assembler aliases to a source slice,
  * destination shift and width. Avoid every shift by 64, including full masks. */
@@ -516,7 +517,10 @@ static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsign
 static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   int conditional = 0;
 #ifdef ZIRAN_ASM_ARM64_VECTOR
-  int vector_result = a64_vector(u, op, v, n);
+  int vector_result = a64_fp_extra(u, op, v, n);
+  if (vector_result < 0) {
+    vector_result = a64_vector(u, op, v, n);
+  }
   if (vector_result >= 0) {
     return vector_result;
   }
