@@ -467,7 +467,8 @@ static int a32_constant(a32_state *s, const char *p, unsigned *v) {
   int i = a32_lookup(s, p);
   if (i < 0) {
     *v = a32_external(s, p);
-    if (!*v && !a32_data_address(s, p, v, 0)) {
+    if (!*v && a32_binding_kind(s, p, s->lines[s->index].file) != A32_WEAK &&
+        !a32_data_address(s, p, v, 0)) {
       return 0;
     }
   } else {
@@ -1041,13 +1042,19 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
     int target = a32_lookup(s, a[test]);
     if (target < 0) {
       unsigned external = test ? 0 : a32_external(s, a[test]);
-      if (!external) {
+      /* LLD relocates a missing weak B/BL to the next instruction. BL
+       * still writes its interworking return address. */
+      if (!external &&
+          (!a32_in("b bl", op) ||
+           a32_binding_kind(s, a[test], s->lines[s->index].file) != A32_WEAK)) {
         return 0;
       }
       if (op[1] == 'l') {
         A32_OUT("r14=%u;", a32_link(s, s->index));
       }
-      A32_OUT("r15=%u;goto dispatch;", external);
+      if (external) {
+        A32_OUT("r15=%u;goto dispatch;", external);
+      }
       return 1;
     }
     if (op[1] == 'l') {

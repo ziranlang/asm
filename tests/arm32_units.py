@@ -122,7 +122,64 @@ inner: add r0,#17
     return count + verify(tmp, [caller, chain], range(4))
 
 
-BAD = ('.file "a"; .set a,b; .file "b"; b: bx lr',
+def weak_units(tmp):
+    caller = compile_unit('thumb', '''
+extern int getchar(void), query(int), again(int);
+int main(void){int x=getchar();return query(x)+again(x+1)*3;}
+''')
+    source = '''
+extern int maybe(int) __attribute__((weak));
+extern int optional __attribute__((weak));
+int (*slot)(int)=maybe;
+int *address=&optional;
+int query(int x){
+    if(maybe)x=maybe(x);
+    if(&optional)x+=optional;
+    if(slot)x+=slot(3);
+    if(address)x^=*address;
+    return x;
+}
+'''
+    query = compile_unit('arm', source)
+    again = compile_unit('thumb', source.replace('query', 'again').replace('slot', 'slot2')
+                         .replace('address', 'address2'))
+    assert b'maybe(GOT_PREL)' in query and b'.weak\toptional' in again
+    weak = [compile_unit(mode, f'''
+__attribute__((weak)) int maybe(int x){{return x*{k};}}
+__attribute__((weak)) int optional={k+4};
+''') for mode, k in (('arm', 5), ('thumb', 17))]
+    func = compile_unit('thumb', 'int maybe(int x){return x*13;}')
+    data = compile_unit('arm', 'int optional=37;')
+    count = 0
+    for definitions in ([], [func], [data], [func, data], weak, weak[::-1],
+                        [*weak, func, data], [data, func, *weak]):
+        count += verify(tmp, [caller, query, again, *definitions], (0, 1, 7, 73, 255))
+    for mode in ('arm', 'thumb'):
+        branch = f'''.file "branch.s"
+.syntax unified
+.weak missing
+.global main
+.{mode}
+{'.thumb_func' if mode == 'thumb' else ''}
+main:
+    push {{r4,lr}}
+    mov r4,lr
+    bl missing
+    mov r0,#17
+    cmp lr,r4
+    beq done
+    b missing
+    mov r0,#73
+done: pop {{r4,pc}}
+'''
+        count += verify(tmp, [branch.encode()], [0])
+    return count
+
+
+BAD = ('.weak missing; .file "b"; bl missing',
+       '.weak missing; .file "b"; .word missing; bx lr',
+       '.global missing; bl missing', '.extern missing; .word missing; bx lr',
+       '.file "a"; .set a,b; .file "b"; b: bx lr',
        '.set a,b; .set b,a; bx lr', '.thumb_set a,42; bx lr',
        '.file "a"; .globl a; .set a,b; .file "b"; .globl b; .set b,a; bx lr',
        '.file "a"; foo: bx lr; .file "b"; bl foo',
@@ -144,5 +201,5 @@ if __name__ == '__main__':
         for text in BAD:
             result = run([tmp / 'lower'], input=text.encode(), capture_output=True)
             assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, text
-        count = private_units(tmp) + aliases(tmp)
+        count = private_units(tmp) + aliases(tmp) + weak_units(tmp)
         print(f'{count} linked QEMU cases matched C99 and both saved ZX paths; {len(BAD)} rejections')
