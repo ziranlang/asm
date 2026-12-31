@@ -60,7 +60,7 @@ BAD = ('.weakref', '.weakref a', '.weakref a,b,c', '.weakref a,a',
        '.weakref a,b; .word a+4294967296', '.weakref a,b; .word a-2147483649')
 VTABLE = '.rodata; tab: .word 0,0; .word (main(prel31)-tab)-8'
 BAD += tuple(VTABLE.replace(old, new) for old, new in (
-    ('main', 'missing'), ('main', 'tab'), ('-tab', '-missing'), ('-8', '-12'),
+    ('main', 'missing'), ('main', 'main+4'), ('-tab', '-missing'), ('-8', '-12'),
     ('-8', '-5'), ('-8', '-4294967296'), ('-8', '-8+1'), ('prel31', 'prel32'),
     ('.word (', '.short ('), ('.word (', '.data; .word (')))
 

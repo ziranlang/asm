@@ -14,7 +14,7 @@
 typedef struct {
   const char *name;
   int code, tls, limit;
-  unsigned align, root, number, next;
+  unsigned align, root, number, next, base;
 } a32_section;
 
 typedef struct {
@@ -1478,6 +1478,8 @@ static int a32_weak_word(a32_state *s, const char *expr, unsigned *value) {
          a32_lookup(s, symbol) < 0 && !a32_external(s, symbol);
 }
 
+#include "arm32_elf.inc"
+
 /* Clang's relative vtables encode each method (or adjustment thunk)
  * relative to the address point of its subtable. The pointer can be shared
  * by several slots. Preserve the function's Thumb bit for the following BLX.
@@ -1744,6 +1746,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     if (prior != l->section) {
       prior = l->section;
       pos = (pos + sec->align - 1) & ~(sec->align - 1);
+      sec->base = pos;
       if (pos > 32768) {
         return 0;
       }
@@ -1837,7 +1840,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
                    ".thumb_func .arm "
                    ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
                    ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
-                   ".fnstart .fnend .cantunwind .save .vsave .pad .hidden .weak .setfp "
+                   ".hidden .weak "
                    ".addrsig .addrsig_sym .local .extern .unreq .object_arch .weakref",
                    op) &&
                strncmp(op, ".cfi_", 5)) {
@@ -1849,7 +1852,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
 }
 
 static int a32_generate(a32_state *s) {
-  if (!a32_sections(s)) {
+  if (!a32_sections(s) || !a32_unwind_frames(s)) {
     return 0;
   }
 #ifdef ZIRAN_ASM_ARM32_VECTOR
@@ -1919,10 +1922,7 @@ static int a32_generate(a32_state *s) {
     if (k + 1 < s->count && l->section != s->lines[s->order[k + 1]].section) {
       code = 0;
     }
-    /* Unwind annotations between a function label and its first instruction
-     * consume no space. In particular Clang places .fnstart after the label. */
-    if (l->op && !a32_in(".fnstart .save .pad .setfp .vsave .cantunwind", l->op) &&
-        strncmp(l->op, ".cfi_", 5)) {
+    if (l->op && strncmp(l->op, ".cfi_", 5)) {
       code = *l->op != '.';
     }
     if (code && l->label) {
@@ -1951,6 +1951,7 @@ static int a32_generate(a32_state *s) {
     for (int j = 0; j < l->count; j++) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
+          !a32_data_relative(s, l->arg[j], width, pos, &value) &&
           !a32_relative_entry(s, l->arg[j], width, &value) &&
           !a32_arm_table_entry(s, l->arg[j], width, &value) &&
           (width != 4 || (!a32_weak_word(s, l->arg[j], &value) &&

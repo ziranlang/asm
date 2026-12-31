@@ -33,6 +33,11 @@ static int a32_select_section(a32_state *s, unsigned first, unsigned *count,
     name[len - 1] = 0;
     name++;
   }
+  /* Native EHABI records require machine code addresses and linker sorting. */
+  if (!strncmp(name, ".ARM.exidx", 10) || !strncmp(name, ".ARM.extab", 10) ||
+      (type && !strcmp(type, "%arm_exidx"))) {
+    return 0;
+  }
   int code = !strncmp(name, ".text", 5) && (!name[5] || name[5] == '.');
   int tls = A32_DATA;
   if (!strncmp(name, ".tdata", 6) && (!name[6] || name[6] == '.')) {
