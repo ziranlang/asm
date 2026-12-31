@@ -80,6 +80,13 @@ BAD = ('missing(GOT)', 'missing(GOTOFF)', 'data(GOT)+4', 'data(GOT', 'data(GOTX)
        '_GLOBAL_OFFSET_TABLE_-(missing+8)', '_GLOBAL_OFFSET_TABLE_-(main+8)+4')
 
 
+INVALID = ('.text; .set x,. + 0', '.data; .set x,. + 65536', '.data; .set x,. + -1',
+           '.data; .set x,. + missing', '.data; .set x,. + 1 + 2',
+           '.data; .file "new.s"; .set x,. + 4', '.data; .tdata; .set x,. + 0',
+           '.data; x: .word 1; .word x(GOT); .space 32504',
+           '.tdata; x: .word 1; .text; .word x(GOT)', '.data; x: .word 1; ldr r0,x+65536')
+
+
 def setup(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',
@@ -92,6 +99,10 @@ def suite(tmp):
         text = f'.arm; main: bx lr; data: .word 1; .word {expr}'.encode()
         result = run([tmp / 'lower'], input=text, capture_output=True)
         assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, expr
+    for statement in INVALID:
+        text = f'main: bx lr; {statement}'.encode()
+        result = run([tmp / 'lower'], input=text, capture_output=True)
+        assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, statement
     count = 0
     for mode, other in [('arm', 'thumb'), ('thumb', 'arm')]:
         main = compile_unit(other, MAIN)
@@ -100,7 +111,7 @@ def suite(tmp):
             provider = compile_unit(target, PROVIDER)
             for units in ([main, visitor(mode), provider], [provider, visitor(mode), main]):
                 count += verify(tmp, units, [0, 1, 31, 128, 255])
-    print(f'{count} mixed GOT cases matched QEMU, C99 and both saved ZX paths; {len(BAD)} rejections')
+    print(f'{count} mixed GOT cases matched QEMU, C99 and both saved ZX paths; {len(BAD)+len(INVALID)} rejections')
 
 
 if __name__ == '__main__':

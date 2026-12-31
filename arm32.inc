@@ -1538,11 +1538,14 @@ static int a32_memory_calls(a32_state *s) {
 
 static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
   unsigned pos = *cursor;
-  int instructions = 0;
+  int instructions = 0, data = 0;
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
     if (l->tls != section) {
       continue;
+    }
+    if (!s->index || l->file != l[-1].file || l[-1].tls != section) {
+      data = 0;
     }
     l->address = pos;
     char *op = l->op;
@@ -1553,6 +1556,11 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
       instructions++;
       continue;
     }
+    if (!strcmp(op, ".section")) {
+      data = l->count >= 2 && strchr(l->arg[1], 'a') && !strchr(l->arg[1], 'x');
+    } else if (a32_in(".data .bss .rodata .text", op)) {
+      data = strcmp(op, ".text") != 0;
+    }
     if (a32_in(".ascii .asciz .string", op)) {
       if (!a32_string(s, l->arg[0], &pos, strcmp(op, ".ascii") != 0)) {
         return 0;
@@ -1561,6 +1569,18 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
       /* Allocate tentative definitions together after initialized data. */
       continue;
     } else if (a32_in(".equ .set .equiv .thumb_set", op)) {
+      /* GCC groups private objects around .set .LANCHORn, . + N. The
+       * location counter belongs to this unit's current data section. */
+      if (data && !strcmp(op, ".set") && l->count == 4 && !strcmp(l->arg[1], ".") &&
+          !strcmp(l->arg[2], "+")) {
+        unsigned offset;
+        if (!isdigit((unsigned char)*l->arg[3]) || !a32_number(l->arg[3], &offset) ||
+            offset > 32768 - pos) {
+          return 0;
+        }
+        l->address = pos + offset;
+        continue;
+      }
       if (l->count != 2) {
         return 0;
       }
