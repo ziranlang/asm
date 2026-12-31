@@ -75,7 +75,7 @@ if __name__ == '__main__':
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
         for body in ('.set alt,missing', '.set a,b\n.set b,a', '.set a,a',
-                     '.data\n.quad unknown', '.data\n.word main+bad', '.data\n.xword main-65535'):
+                     '.data\n.quad unknown', '.data\n.word main+bad', '.data\n.word main-65535'):
             reject(lower, body)
         fx['reject_forms'](lower, ['movk w0,:abs_g2_nc:main', 'movk x1,:abs_g3_nc:main',
                                    'movz x1,:abs_g1:main,lsl #16', 'movz sp,:abs_g0:main'], '')

@@ -270,7 +270,7 @@ static a64_label *a64_lookup(a64_unit *u, const char *s) {
 /* LLVM global merging emits an interior pointer as (record+field)+index.
  * Separate one symbolic base from signed numeric offsets, retaining the
  * base's defining unit for alias chains. The input is pass-local storage. */
-static int a64_offset(char **name, uint64_t *delta) {
+static int a64_offset(char **name, uint64_t *delta, int wide) {
   char *p = *name;
   unsigned depth = 0;
   while (*p == '(') {
@@ -296,7 +296,7 @@ static int a64_offset(char **name, uint64_t *delta) {
     char *next;
     errno = 0;
     long long part = strtoll(p, &next, 0);
-    if (errno || part < -65535 || part > 65535) {
+    if (errno || (!wide && (part < -65535 || part > 65535))) {
       return 0;
     }
     *delta += (uint64_t)part;
@@ -464,16 +464,16 @@ static a64_label *a64_import_symbol(a64_unit *u, const char *name) {
 
 /* Apply the addend to S before selecting the page or low twelve bits.
  * The local GOT follows the data section and contains 8-byte addresses. */
-enum { a64_direct, a64_got, a64_tprel, a64_gottprel };
-static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
+enum { a64_direct, a64_got, a64_tprel, a64_gottprel, a64_abs64 };
+static int a64_reloc_value(a64_unit *u, char *name, int kind, uint64_t *address) {
   int got = kind == a64_got || kind == a64_gottprel;
   int tls = kind == a64_tprel || kind == a64_gottprel;
   int suffix = strpbrk(name, "()+-") != NULL;
   uint64_t delta = 0;
-  if (suffix && (got || !a64_offset(&name, &delta))) {
+  if (suffix && (got || !a64_offset(&name, &delta, kind == a64_abs64))) {
     return 0;
   }
-  if (kind == a64_direct && !strcmp(name, "_GLOBAL_OFFSET_TABLE_")) {
+  if ((kind == a64_direct || kind == a64_abs64) && !strcmp(name, "_GLOBAL_OFFSET_TABLE_")) {
     if (delta) {
       return 0;
     }
@@ -489,13 +489,13 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
     return 0;
   }
   uint64_t value = (l ? l->pc : 0) + delta - (tls ? u->tp : 0);
-  if (value > UINT32_MAX) {
+  /* An ABS64 initializer can encode an integer derived from a pointer,
+   * including high tag bits or a negative addend on a null weak symbol.
+   * Only actual guest text addresses can index the dispatch bitmap. */
+  if (kind != a64_abs64 && (value > UINT32_MAX || (l && !l->data && value < a64_text_base))) {
     return 0;
   }
-  if (l && !l->data && value < a64_text_base) {
-    return 0;
-  }
-  if (l && !l->data && value < u->text_end) {
+  if (l && !l->data && value >= a64_text_base && value < u->text_end) {
     u->targets[(value - a64_text_base) / 4] = 1;
   }
   if (got) {
@@ -508,6 +508,15 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
       u->got_end += 8;
     }
     value = *slot;
+  }
+  *address = value;
+  return 1;
+}
+
+static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
+  uint64_t value;
+  if (!a64_reloc_value(u, name, kind, &value)) {
+    return 0;
   }
   *address = (unsigned)value;
   return 1;
@@ -1626,6 +1635,9 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
     *value = (uint64_t)delta;
     return 1;
   }
+  if (size == 8) {
+    return a64_reloc_value(u, s, a64_abs64, value);
+  }
   unsigned address;
   if (size < 2 || !a64_reloc(u, s, 0, &address) ||
       (size == 2 && address > 65535)) {
@@ -1696,7 +1708,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         return 0;
       }
       char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
-      if (alias && !a64_offset(&alias, &k)) {
+      if (alias && !a64_offset(&alias, &k, 0)) {
         return 0;
       }
       /* GCC's .LANCHOR symbols capture the data location at this directive,
