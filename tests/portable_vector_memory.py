@@ -4,6 +4,13 @@ from pathlib import Path
 from portable_memory import compare
 
 GAS = {
+    'fp_scalar': ('movss value(%rip),%xmm1; movss value(%rip),%xmm0; '
+                  'mulss half(%rip),%xmm0; addss value(%rip),%xmm0; addss %xmm1,%xmm0; '
+                  'cvttss2si %xmm0,%eax; ret; .section .rodata; value: .long 0x41400000; '
+                  'half: .long 0x3f000000'),
+    'fp_double': ('movsd value(%rip),%xmm0; push $0; movsd %xmm0,(%rsp); '
+                  'addsd (%rsp),%xmm0; pop %rdx; cvttsd2si %xmm0,%eax; ret; '
+                  '.data; value: .quad 0x4035000000000000'),
     'stack_cross': ('push $6; push $9; push $2; movups 1(%rsp),%xmm0; '
                     'movups %xmm0,3(%rsp); pop %rax; pop %rdx; pop %rcx; '
                     'shr $16,%rdx; shr $16,%rcx; add %edx,%eax; add %ecx,%eax; ret'),

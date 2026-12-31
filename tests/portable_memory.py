@@ -77,7 +77,7 @@ def compare(gas, nasm, faults):
                 assert expected.returncode >= 0 and not expected.stderr, name
             src, image = tmp / (name + '.c'), tmp / (name + '.zx')
             src.write_bytes(check(lower, 'intel' if intel else 'gas', input=source))
-            check('cc', '-std=c99', '-pedantic-errors', src, '-o', host)
+            check('cc', '-std=c99', '-pedantic-errors', src, '-lm', '-o', host)
             check(COMPILER, 'build', src, '--target', 'zx', '-o', image)
             check(READER, image)
             native, zx = run(host), run(RUNNER, image)

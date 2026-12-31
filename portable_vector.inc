@@ -185,6 +185,22 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
     const char *end = op + strlen(op) - 2;
     if (!strcmp(end, "ss") || !strcmp(end, "sd") || !strcmp(end, "ps") ||
         !strcmp(end, "pd")) {
+      if (*end == 's' && (n == 2 || n == 3) && v[n - 1].kind == MEM && d.kind == XMM &&
+          d.width == 128) {
+        /* Only the low scalar is consumed. Borrow a word outside the live
+         * inputs and restore it after the common FP and merge logic. */
+        Operand args[3] = {d, s, v[2]};
+        Operand temp = {.kind = XMM, .width = 128};
+        while (temp.reg == d.reg || (n == 3 && temp.reg == s.reg)) {
+          ++temp.reg;
+        }
+        args[n - 1] = temp;
+        int base = vector_base(temp);
+        return lower_emit(a, "{Word saved=z[%d];", base) &&
+               vector_memory(a, v[n - 1], end[1] == 's' ? 32 : 64, 0, "z", base, 0) &&
+               vector_float(a, op, args, n, vex) &&
+               lower_emit(a, "z[%d]=saved;}\n", base);
+      }
       return vector_float(a, op, v, n, vex);
     }
   }
