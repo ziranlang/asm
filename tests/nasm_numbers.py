@@ -1,7 +1,7 @@
 """Differential NASM integer tests. Run python3 -B tests/nasm_numbers.py.
 
-Supply --voyager PATH to exercise the exact
-file-mode instruction from its Linux entry source as well.
+Supply --voyager PATH to exercise the file-mode instructions used by Voyager
+before Linux sys_openat calls.
 """
 import argparse
 from pathlib import Path
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from nasm_link import compare, run
-from nasm_voyager_linux import build_api, lower
+from nasm_voyager_linux import build_api, linux_sources, lower
 
 
 class Numbers(unittest.TestCase):
@@ -26,13 +26,16 @@ class Numbers(unittest.TestCase):
         cls.api = build_api(cls.work)
 
     def test_file_mode(self):
-        instruction = 'mov ecx, 0644o'
+        modes = {'suffix': 'mov ecx, 0644o', 'prefix': 'mov ecx, 0o644'}
         if self.voyager:
-            text = (self.voyager / 'src/main.asm').read_text()
-            match = re.search(r'(?m)^[ \t]*(mov\s+ecx,\s*0644o)\s+call\s+sys_openat\b', text)
-            self.assertIsNotNone(match, 'review Voyager sys_openat mode operand')
-            instruction = match[1]
-        compare(self.api, self.work, 'Voyager open mode', [f'''global main
+            pattern = re.compile(r'(?m)^[ \t]*(mov[ \t]+ecx,[ \t]*(0644o|0o644))\s+call\s+sys_openat\b')
+            modes = {path: match[1] for path in linux_sources(self.voyager)
+                     for match in pattern.finditer((self.voyager / path).read_text())}
+            self.assertIn('src/main.asm', modes)
+            self.assertEqual({line.split()[-1] for line in modes.values()}, {'0644o', '0o644'})
+        for source, instruction in modes.items():
+            with self.subTest(source=source):
+                compare(self.api, self.work, source, [f'''global main
 main:
     {instruction}
     cmp ecx, 420
