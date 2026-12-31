@@ -58,8 +58,15 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
               '-x', 'assembler', '-', '-o', ref, input=(wrapper + source).encode())
         expected = run('qemu-aarch64', ref)
         assert expected.returncode >= 0 and not expected.stderr, expected
+        asm = tmp / (name + '.aarch64.s')
+        asm.write_text(source)
         src.write_bytes(check(lower, input=source.encode()))
-        check(ROOT / 'build/ziran-compile', 'build', src, '--target', 'zx', '-o', image)
-        actual = run(ROOT / 'build/ziran-run', image)
-        assert (actual.returncode, actual.stdout, actual.stderr) == (expected.returncode, b'', b''), (name, expected, actual)
+        for entry in (src, asm):
+            check(ROOT / 'build/ziran-compile', 'build', entry, '--target', 'zx', '-o', image)
+            entry.unlink()
+            check(ROOT / 'spec/zx-spec/build/zx01-check', image)
+            actual = run(ROOT / 'build/ziran-run', image)
+            assert (actual.returncode, actual.stdout, actual.stderr) == (
+                expected.returncode, b'', b''), (entry, expected, actual)
+            image.unlink()
         print(name, actual.returncode)
