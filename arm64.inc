@@ -23,7 +23,7 @@ typedef struct {
   a64_label *labels;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end;
   char token[64];
-  int data, pass, failed, indirect;
+  int data, pass, failed, indirect, exclusive;
   unsigned char *targets;
 } a64_unit;
 
@@ -412,6 +412,8 @@ static int a64_address(a64_unit *u, char **v, int n, int i) {
   return 1;
 }
 
+#include "arm64_atomic.inc"
+
 static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   int load = *op == 'l', pair = a64_is(op, "ldp stp ldpsw ldnp stnp"), i = 1 + pair;
   int size = op[strlen(op) - 1] == 'b'                ? 1
@@ -444,6 +446,9 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
     }
   }
   a64_emit(u, "if(a<4096||a>%d)abort();", 65536 - size * (pair + 1));
+  if (!load) {
+    a64_store_range(u, size * (pair + 1));
+  }
   for (int j = 0; j <= pair; j++) {
     int r = a64_reg(v[j]);
     if (r < 0) {
@@ -529,9 +534,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     return vector_result;
   }
 #endif
-  /* Fold the mnemonic in place. Operands may name case-sensitive symbols. */
-  for (char *p = op; *p; ++p) {
-    *p = (char)tolower((unsigned char)*p);
+  int atomic_result = a64_atomic(u, op, v, n);
+  if (atomic_result >= 0) {
+    return atomic_result;
   }
   int w = a64_word_reg(v[0]) ? 32 : 64, d = a64_reg(v[0]);
   uint64_t k = 0;
@@ -1053,7 +1058,13 @@ static int a64_line(a64_unit *u, char *s) {
   if (u->data || n > 6) {
     return 0;
   }
-  if (u->pass) {
+  /* Fold the mnemonic only. Operands may name case-sensitive symbols. */
+  for (char *c = s; *c; ++c) {
+    *c = (char)tolower((unsigned char)*c);
+  }
+  if (!u->pass) {
+    u->exclusive |= a64_exclusive(s);
+  } else {
     a64_emit(u, "\nL%u:r32=0;", u->pc);
     if (!a64_ins(u, s, v, n)) {
       return 0;
@@ -1100,6 +1111,9 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     if (u->pass) {
       u->text_end = u->pc;
       u->got_end = (u->bytes + 7) & ~7u;
+      if (u->exclusive) {
+        a64_emit(u, ARM_MONITOR_DECL);
+      }
       a64_emit(u, "goto init;");
     }
     u->line = 0;

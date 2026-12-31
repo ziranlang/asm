@@ -553,6 +553,9 @@ static int a64_vec_mem(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     return 0;
   }
   a64_emit(u, "if(a<4096||a>%d)abort();", 65536 - total);
+  if (!load) {
+    a64_store_range(u, total);
+  }
   for (int j = 0; j < count; j++) {
     int base = regs[j].base;
     if (d.lane >= 0) {
