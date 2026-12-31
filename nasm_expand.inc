@@ -2,6 +2,7 @@
  * evaluator and expansion limits. NASM strings, arguments and substitution
  * order differ from GAS and CPP. No filesystem or process dependencies. */
 #include "ziran_asm.h"
+#include "nasm_numbers.inc"
 
 typedef struct NasmInput {
   struct NasmInput *next;
@@ -56,6 +57,51 @@ static const char *nasm_quote(const char *p) {
     ++p;
   }
   return *p == quote ? p + 1 : NULL;
+}
+
+static int nasm_numeric_token(const char *p) {
+  return isdigit((unsigned char)*p) || (*p == '$' && isdigit((unsigned char)p[1]));
+}
+
+/* Feed unambiguous decimal literals to the shared expression and operand
+ * parsers. Overflow retains the low 64 bits, as in NASM's emitted bytes. */
+static int nasm_append_number(GasBuffer *out, const char *p, const char *end) {
+  uint64_t value;
+  if (nasm_number(p, (size_t)(end - p), &value) == NASM_NUMBER_INVALID) {
+    return 0;
+  }
+  char digits[32];
+  int n = snprintf(digits, sizeof digits, "%llu", (unsigned long long)value);
+  return gas_append(out, digits, (size_t)n);
+}
+
+/* Normalize only expressions being evaluated. %ifidn and expanded source
+ * retain the original spelling, including digits inside strings and names. */
+static int nasm_eval(const char *p, int64_t *value) {
+  GasBuffer expression = {0};
+  int ok = 1;
+  const char *start = p;
+  while (*p && ok) {
+    if (strchr("'\"`", *p)) {
+      p = nasm_quote(p);
+      if (!p) {
+        free(expression.data);
+        return 0;
+      }
+      continue;
+    }
+    const char *end = nasm_token(p);
+    if (nasm_numeric_token(p)) {
+      ok = gas_append(&expression, start, p - start) &&
+           nasm_append_number(&expression, p, end);
+      start = end;
+    }
+    p = end == p ? p + 1 : end;
+  }
+  ok = ok && gas_append(&expression, start, p - start) &&
+       asm_eval(expression.data, value);
+  free(expression.data);
+  return ok;
 }
 
 /* Keep body ranges in the input for the lifetime of this translation unit. */
@@ -263,7 +309,7 @@ static int nasm_condition(NasmState *s, const char *kind, const char *args,
       }
     } else if (ok && (!*kind || *kind == ' ')) {
       int64_t v;
-      ok = asm_eval(b.data, &v);
+      ok = nasm_eval(b.data, &v);
       if (ok) {
         truth = v != 0;
       }
@@ -305,7 +351,7 @@ static int nasm_definition(NasmState *s, const char *line, const char *name) {
     }
   } else if (ok) {
     int64_t v;
-    ok = asm_eval(b.data, &v);
+    ok = nasm_eval(b.data, &v);
     if (ok) {
       number = (long long)v;
     }
@@ -471,9 +517,9 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
       }
       if (active) {
         const char *q = nasm_token(args), *count = gas_space(q);
-        char *tail;
-        unsigned long arity = strtoul(count, &tail, 10);
-        if (q == args || *q != ' ' || tail == count || *tail || arity > 32) {
+        uint64_t arity;
+        if (q == args || *q != ' ' ||
+            nasm_number(count, strlen(count), &arity) != NASM_NUMBER_OK || arity > 32) {
           goto fail;
         }
         NasmDef *d = nasm_define(s, args, (size_t)(q - args), NULL);

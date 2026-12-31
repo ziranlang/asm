@@ -56,6 +56,7 @@ main:
             'hex': '0x1f 0H1F 0ffh 10X $0ff 0X 0deadbeefh 0xffffffffffffffff',
             'ambiguous digits': '0badh 0d10h 0x10b 0b101H 0e1h 0x0d',
             'separators': '1_000 1__2 1_ 0x_1 10_h 0b1111_0000 1_2Q 0xFFFF_FFFF_FFFF_FFFF',
+            'overflow': '18446744073709551616 0x1_0000_0000_0000_002a',
             'expressions': '-10q (0b11+0d5) (7o<<4) (0FFh&1010b)',
         }.items():
             with self.subTest(family=family):

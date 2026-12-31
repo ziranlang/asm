@@ -81,7 +81,22 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
       ++p;
       continue;
     }
-    if (isdigit((unsigned char)*p)) {
+    if (nasm_numeric_token(p)) {
+      /* Keep floating initializers intact, including a signed exponent.
+       * Hex digits such as the E in 0DEADh still belong to an integer. */
+      if (!scalar && (memchr(p, '.', end - p) || memchr(p, 'e', end - p) ||
+                      memchr(p, 'E', end - p))) {
+        char *tail;
+        strtod(p, &tail);
+        if (tail >= end && !(*p == '0' && (p[1] == 'x' || p[1] == 'X'))) {
+          p = tail;
+          continue;
+        }
+      }
+      if (!gas_append(out, start, p - start) || !nasm_append_number(out, p, end)) {
+        return as_fail(a, "invalid NASM integer constant");
+      }
+      start = end;
       p = end;
       continue;
     }
@@ -268,7 +283,7 @@ static int nasm_switch(Assembler *a, char *args) {
   }
   int64_t align = note ? 1 : !strcmp(args, ".text") ? 16 : 4;
   if (attr && !(note && !strcmp(attr, "noalloc noexec nowrite progbits"))) {
-    if (strncmp(attr, "align=", 6) || !asm_eval(attr + 6, &align) || align < 1 ||
+    if (strncmp(attr, "align=", 6) || !nasm_eval(attr + 6, &align) || align < 1 ||
         align > ASM_LIMIT || (align & (align - 1))) {
       return as_fail(a, "invalid NASM section attributes");
     }

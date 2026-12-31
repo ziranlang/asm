@@ -15,7 +15,9 @@ length equ $ - greeting
 words dw 'abc', 0xdead, -2
 align 16
 floats: dd 1.0, -0.25, 1.0e9
-        dq -0.0, 0.5
+        dq -0.0, 0.5, 1e-3, 1.25E+2
+        dq 0644, 0644o, 0o644, $0ff, 0xfeed, 0DEADh, 0e1h, 0xffff_ffff_ffff_ffff
+        db '0644o', 0_7q, 0b10, 08
         db `\x41a\t\n`
 section .data
     dd later - first, first - later
@@ -148,7 +150,8 @@ with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
         bindings = {row.split()[-1]: row.split()[4] for row in symbols
                     if len(row.split()) == 8 and row.split()[6] == b'UND'}
         assert bindings == {b'alpha': b'WEAK', b'beta': b'GLOBAL', b'gamma': b'WEAK'}, bindings
-    for invalid in (b'resb -1', b'resq 999999999', b'db 1,', b'dw 1,,3', b'bad equ $ - missing',
+    for invalid in (b'dd 08o', b'dq 0x10h', b'times 2y db 0',
+                    b'resb -1', b'resq 999999999', b'db 1,', b'dw 1,,3', b'bad equ $ - missing',
                     b'dd x - y', b'align 3', b'foo: db 1\nfoo: db 2', b'section .bss\ndd 1'):
         result = subprocess.run([exe], input=b'section .data\n' + invalid, capture_output=True)
         assert result.returncode == 1 and result.stderr and not result.stdout, invalid

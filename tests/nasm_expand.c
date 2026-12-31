@@ -52,6 +52,14 @@ int main(int argc, char **argv) {
   check("%ifidn __OUTPUT_FORMAT__, elf64\n%assign N 1 + 2\n%if N == 4\nbad\n%elif N == "
         "3\ndb '\\', ';'\n%else\nbad\n%endif\n%endif\n%undef N\n%ifdef N\nbad\n%endif",
         "db '\\', ';'\n");
+  check("%assign V 0644 - 0644o\n%if V == 0_E0h && 0Q644 == $1a4\n"
+        "%macro emit 0b1\ndb %1, V\n%endmacro\nemit 08\n%endif",
+        "db 08, 224\n");
+  check("%ifidn 0644, 644\n%error spelling lost\n%endif\n%assign V "
+        "0x1_0000_0000_0000_0001\ndb V, '0644o'", "db 1, '0644o'\n");
+  check("%if 0q8\n%endif", NULL);
+  check("%assign V 0b102", NULL);
+  check("%macro m 0x10000000000000001\n%endmacro", NULL);
   check("%if 0\n%if 1/0\n%error skipped\n%endif\n%endif", "");
   check("%macro loop 0\nloop\n%endmacro\nloop", NULL);
   check("%define A B\n%define B A\ndb A", NULL);
