@@ -397,11 +397,20 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     const char *s = v[1] + (*v[1] == '#');
     char *end;
     double val = strtod(s, &end);
-    if (end == s || *end || !isfinite(val) ||
-        (d.bits == 16 && d.count > 1 && val == 0)) {
+    /* A hexadecimal integer denotes the encoded FP imm8, not its value. */
+    if (d.count > 1 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') &&
+        !strpbrk(s, ".pP")) {
+      uint64_t imm;
+      if (!a64_num(s, &imm) || imm > 255) {
+        return 0;
+      }
+      unsigned exponent = ((imm >> 4) & 7) ^ 4;
+      val = (imm & 128 ? -1.0 : 1.0) * (16 + (imm & 15)) * (1u << exponent) / 128;
+    }
+    if (end == s || *end || !isfinite(val) || (d.count > 1 && val == 0)) {
       return 0;
     }
-    if (d.bits == 16 && val != 0) {
+    if ((d.bits == 16 || d.count > 1) && val != 0) {
       /* FMOV immediates have four fraction bits and exponents -3..4. */
       double mag = val < 0 ? -val : val;
       if (mag < 0.125 || mag >= 32) {
@@ -462,6 +471,11 @@ static int a64_copy_form(a64_unit *u, const char *op, char **v, int n) {
     return 0;
   }
   const char *shape = op + len;
+  if (!strcmp(name, "fmov") && *shape && !strchr(v[0], '[') && !strchr(v[1], '[')) {
+    a64_vec d = a64_list_register(v[0], shape, "");
+    return d.count >= 2 && d.bits >= 16 && a64_reg(v[1]) < 0 &&
+           a64_vec_move(u, name, v, d, a64_shape(v[1]));
+  }
   a64_vec r[2];
   for (int i = 0; i < 2; i++) {
     if (strchr(v[i], '[')) {
@@ -469,7 +483,10 @@ static int a64_copy_form(a64_unit *u, const char *op, char **v, int n) {
         return 0;
       }
       const char *element = shape;
-      if (i && !strcmp(name, "dup") && *shape) {
+      /* Darwin MOV Sn,Vm[index] takes its element width from Sn. */
+      if (i && ((!*shape && a64_is(name, "mov dup") && r[0].count == 1 &&
+                 r[0].lane < 0 && !strchr(v[i], '.')) ||
+                (*shape && !strcmp(name, "dup")))) {
         element = r[0].bits == 8 ? ".b" : r[0].bits == 16 ? ".h" :
                   r[0].bits == 32 ? ".s" : ".d";
       }
@@ -1025,7 +1042,7 @@ static int a64_dot(a64_unit *u, const char *op, char **v) {
 
 /* Clang also accepts the arrangement on the mnemonic, with a bare
  * register and optional index on the last operand. */
-static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
+static int a64_three_reg_form(a64_unit *u, const char *op, char **v, int n) {
   const char *dot = strchr(op, '.');
   size_t len = dot ? (size_t)(dot - op) : strlen(op);
   if (len != 3 && len != 4 && len != 8) {
@@ -1036,6 +1053,11 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
     name[i] = (char)tolower((unsigned char)op[i]);
   }
   name[len] = 0;
+  if (dot && a64_is(name, "fadd fsub")) {
+    a64_vec d = a64_fp_operand(v[0], dot), x = a64_fp_operand(v[1], dot);
+    return n == 3 && d.count >= 2 &&
+           a64_vec_math(u, name, d, x, a64_fp_operand(v[2], dot), d, n);
+  }
   if (!a64_is(name, "mul mla mls sqrdmlah sqrdmlsh fmul fmla fmls") ||
       (!dot && len == 3 && tolower((unsigned char)*v[0]) != 'v')) {
     return -1;
@@ -1168,7 +1190,7 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (permute >= 0) {
     return permute;
   }
-  int product = a64_product_form(u, op, v, n);
+  int product = a64_three_reg_form(u, op, v, n);
   if (product >= 0) {
     return product;
   }
