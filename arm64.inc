@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { a64_private, a64_local, a64_weak, a64_global };
+enum { a64_private, a64_local, a64_weak, a64_common, a64_global };
 
 typedef struct {
   char *name;
@@ -23,7 +23,7 @@ typedef struct {
   uint64_t constant;
   unsigned got;
   char *alias;
-  unsigned file, binding;
+  unsigned file, binding, common_size, common_align;
 } a64_label;
 
 typedef struct {
@@ -204,7 +204,13 @@ static int a64_link(a64_unit *u) {
     for (unsigned j = 0; j < u->nbindings; j++) {
       a64_binding *b = u->bindings + j;
       if (b->file == l->file && !strcmp(b->name, l->name)) {
-        l->binding = b->kind;
+        if (l->common_align && (b->kind == a64_weak ||
+                                (l->binding == a64_local && b->kind != a64_local))) {
+          return 0;
+        }
+        if (!l->common_align || b->kind == a64_local) {
+          l->binding = b->kind;
+        }
         break;
       }
     }
@@ -294,6 +300,45 @@ static void a64_section(a64_unit *u, int section) {
   u->cursor[u->data >= a64_tdata ? u->data - 3 : 0] = u->bytes;
   u->data = section;
   u->bytes = u->cursor[section >= a64_tdata ? section - 3 : 0];
+}
+
+/* Merge tentative definitions after binding, before assigning the TLS and
+ * GOT ranges. A real definition takes precedence over a common allocation. */
+static int a64_commons(a64_unit *u) {
+  a64_section(u, 0);
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i;
+    if (!l->common_align) {
+      continue;
+    }
+    unsigned size = l->common_size, align = l->common_align;
+    if (l->binding == a64_common) {
+      u->file = l->file;
+      if (a64_lookup(u, l->name) != l) {
+        continue;
+      }
+      for (unsigned j = i + 1; j < u->count; j++) {
+        a64_label *other = u->labels + j;
+        if (other->binding != a64_common || strcmp(other->name, l->name)) {
+          continue;
+        }
+        if (size < other->common_size) {
+          size = other->common_size;
+        }
+        if (align < other->common_align) {
+          align = other->common_align;
+        }
+      }
+    }
+    l->pc = (u->bytes + align - 1) & ~(align - 1);
+    if (l->pc + size > 32768) {
+      u->physical = l->line;
+      snprintf(u->token, sizeof u->token, "common %.50s", l->name);
+      return 0;
+    }
+    u->bytes = l->pc + size;
+  }
+  return 1;
 }
 
 /* One private execution context, with an AArch64 variant-I static TLS block.
@@ -1435,13 +1480,11 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         return 0;
       }
       char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
-      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0};
+      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0, 0, 0};
     }
     return 1;
   }
   if (a64_is(op, ".comm .lcomm")) {
-    int section = u->data;
-    a64_section(u, 1);
     uint64_t align = 1;
     if (n < 2 || n > 3 || !a64_num(v[1], &k) || k > 28672) {
       return 0;
@@ -1455,19 +1498,15 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         align *= 2;
       }
     }
-    u->bytes = (u->bytes + align - 1) & ~(align - 1);
-    if (u->bytes + k > 32768) {
-      return 0;
-    }
     if (!u->pass) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL, u->file,
-                      !strcmp(op, ".comm") ? a64_global : a64_local};
+      u->labels[u->count++] = (a64_label){
+          .name = v[0], .line = u->physical, .data = 1, .file = u->file,
+          .binding = !strcmp(op, ".comm") ? a64_common : a64_local,
+          .common_size = (unsigned)k, .common_align = (unsigned)align};
     }
-    u->bytes += k;
-    a64_section(u, section);
     return 1;
   }
   if (a64_is(op, ".align .balign .p2align")) {
@@ -1541,7 +1580,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file, 0};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file, 0, 0, 0};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -1692,7 +1731,8 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #endif
   for (u->pass = 0; u->pass < 2; u->pass++) {
     if (u->pass) {
-      if (!a64_link(u) || !a64_resolve_aliases(u) || !a64_tls_layout(u)) {
+      if (!a64_link(u) || !a64_commons(u) || !a64_resolve_aliases(u) ||
+          !a64_tls_layout(u)) {
         goto done;
       }
       /* An exported entry wins over local labels with the same spelling. */
