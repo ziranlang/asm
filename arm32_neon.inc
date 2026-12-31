@@ -1,0 +1,56 @@
+/* VEXT indexes a concatenation of two equal-size inputs. The assembler
+ * expresses the offset in elements, including for a byte-wise rotation. */
+static int a32_extract(a32_state *s, const char *type, char **a, int count) {
+  if (count != 4 || !a32_in("8 16 32 64", type)) {
+    return 0;
+  }
+  a32_vec d = a32_vreg(a[0]), left = a32_vreg(a[1]), right = a32_vreg(a[2]);
+  unsigned offset;
+  int w = atoi(type), lanes = d.size / w;
+  if (d.size < 64 || left.size != d.size || right.size != d.size || *a[3] != '#' ||
+      !a32_number(a[3], &offset) || offset >= (unsigned)lanes ||
+      !a32_vread(s, left, "A", w) || !a32_vread(s, right, "B", w)) {
+    return 0;
+  }
+  A32_OUT("for(vi=0;vi<%d;++vi){va=vi+%u;R[vi]=va<%d?A[va]:B[va-%d];}", lanes, offset,
+          lanes, lanes);
+  return a32_vwrite(s, d, w);
+}
+
+/* VTBL zeroes missing bytes. VTBX preserves them from the old destination.
+ * The table can overlap either the index vector or the result. */
+static int a32_table(a32_state *s, const char *op, char **a, int count) {
+  if (count < 3 || count > 6) {
+    return 0;
+  }
+  a32_vec d = a32_vreg(a[0]), index = a32_vreg(a[count - 1]);
+  char *dash = strchr(a[1], '-');
+  if (dash) {
+    *dash++ = 0;
+  }
+  a32_vec first = a32_vreg(a[1]);
+  if (d.size != 64 || first.size != 64 || index.size != 64) {
+    return 0;
+  }
+  int regs = count - 2;
+  if (dash) {
+    a32_vec end = a32_vreg(dash);
+    regs = end.base - first.base + 1;
+    if (count != 3 || end.size != 64 || regs < 1 || regs > 4) {
+      return 0;
+    }
+  } else {
+    for (int i = 1; i < regs; ++i) {
+      a32_vec next = a32_vreg(a[i + 1]);
+      if (next.size != 64 || next.base != first.base + i) {
+        return 0;
+      }
+    }
+  }
+  if (!a32_vread(s, index, "B", 8) || !a32_vread(s, d, "D", 8)) {
+    return 0;
+  }
+  A32_OUT("read_lanes(A,%d,8,%d);for(vi=0;vi<8;++vi)R[vi]=B[vi]<%d?A[B[vi]]:%s;",
+          first.base, regs * 64, regs * 8, !strcmp(op, "vtbx") ? "D[vi]" : "0");
+  return a32_vwrite(s, d, 8);
+}

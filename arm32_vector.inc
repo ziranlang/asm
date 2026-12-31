@@ -442,12 +442,20 @@ static int a32_fused(a32_state *s, const char *op, char **a, int w) {
   return a32_vwrite(s, d, w);
 }
 
+#include "arm32_neon.inc"
+
 static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (!count) {
     return 0;
   }
   if (a32_in("vldr vstr vpush vpop vld1 vst1", op)) {
     return a32_vmem(s, op, a, count);
+  }
+  if (!strcmp(op, "vext")) {
+    return a32_extract(s, type, a, count);
+  }
+  if (a32_in("vtbl vtbx", op)) {
+    return !strcmp(type, "8") && a32_table(s, op, a, count);
   }
   if (count < 2 || count > 3) {
     return 0;
