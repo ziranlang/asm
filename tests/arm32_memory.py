@@ -13,6 +13,15 @@ __attribute__((weak)) void *memcpy(byte *d, const byte *s, unsigned n) {
     for (unsigned i=0; i<n; ++i) d[i]=s[i];
     return d;
 }
+int memcmp(const byte *a, const byte *b, unsigned n) {
+    for (unsigned i=0; i<n; ++i) if(a[i]!=b[i]) return a[i]-b[i];
+    return 0;
+}
+int bcmp(const byte *a, const byte *b, unsigned n) { return memcmp(a,b,n)!=0; }
+const byte *memchr(const byte *p, int c, unsigned n) {
+    for (unsigned i=0; i<n; ++i) if(p[i]==(byte)c) return p+i;
+    return 0;
+}
 void *memmove(byte *d, const byte *s, unsigned n) {
     byte tmp[128];
     if (n>sizeof tmp) __builtin_trap();
@@ -64,7 +73,8 @@ int main(void) {
     return b.bytes[getchar()&31]+*p;
 }
 '''
-BAD = ('bx lr; .set a,b+4; .set b,a', 'bx lr; .set a,missing+3',
+BAD = ('bl __aeabi_memcmp', 'bl memchr4', 'b bcmp8', 'bl memcmp(PLT)extra',
+       'bx lr; .set a,b+4; .set b,a', 'bx lr; .set a,missing+3',
        'bx lr; a: .long (a+8)+', 'bx lr; a: .long a+9999999999999999999999',
        'bx lr; a: .long (a+4', 'bx lr; a: .long a+4)', 'bx lr; .long memcpy+4',
        'bx lr; .zero 2,256', 'bx lr; .space 4,1,2',
@@ -129,6 +139,38 @@ base:
 '''), {b'': 187})
 
 
+def searches(tmp, mode):
+    header = b'''
+extern int getchar(void);
+unsigned char a[32]={2,0,128,255,3,128,7}, b[32]={2,0,128,1,255,7};
+int main(void) {
+    unsigned n=getchar()&31;
+'''
+    for expression, symbol, unequal in (
+            ('__builtin_memcmp(a,b,n)==0', 'bcmp', 0),
+            ('__builtin_memcmp(a,b,n)>0', 'memcmp', 1),
+            ('__builtin_memcmp(b,a,n)<0', 'memcmp', 1)):
+        source = header + f'return {expression};}}'.encode()
+        text = compile_record(source, mode, False)
+        assert b'\t' + symbol.encode() + b'\n' in text
+        check(tmp, mode, text, {bytes([n]): unequal if n >= 4 else 1-unequal
+                               for n in (0, 1, 3, 4, 6, 31)})
+    source = header + b'''
+    unsigned char *match=__builtin_memchr(a+1,getchar()+256,n);
+    return match ? match-a : 99;
+}
+'''
+    text = compile_record(source, mode, True)
+    assert b'\tmemchr\n' in text
+    expected = {}
+    data = bytes([0, 128, 255, 3, 128, 7]) + bytes(25)
+    for n in (0, 1, 2, 5, 31):
+        for needle in (0, 128, 255, 7, 42):
+            pos = data[:n].find(bytes([needle]))
+            expected[bytes([n, needle])] = 99 if pos < 0 else pos+1
+    check(tmp, mode, text, expected)
+
+
 def suite(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(CLANG + ['-O1', '-ffreestanding', '-fno-builtin', '-x', 'c', '-c', '-',
@@ -139,6 +181,7 @@ def suite(tmp):
         bad = run([tmp / 'lower'], input=f'main: {statement}; bx lr'.encode(), capture_output=True)
         assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, statement
     for mode in ('arm', 'thumb'):
+        searches(tmp, mode)
         layouts(tmp, mode)
         for offset in (1, 4, 8):
             expected = {bytes([n, rev]): record_result(offset, n, rev)

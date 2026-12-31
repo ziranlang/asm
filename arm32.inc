@@ -350,7 +350,10 @@ enum {
   A32_EABI_SET8,
   A32_EABI_CLEAR,
   A32_EABI_CLEAR4,
-  A32_EABI_CLEAR8
+  A32_EABI_CLEAR8,
+  A32_MEMCMP,
+  A32_BCMP,
+  A32_MEMCHR
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
@@ -361,7 +364,8 @@ static unsigned a32_external(a32_state *s, const char *name) {
       "memmove",         "memset",           "__aeabi_memcpy",   "__aeabi_memcpy4",
       "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
       "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
-      "__aeabi_memclr4", "__aeabi_memclr8"};
+      "__aeabi_memclr4", "__aeabi_memclr8",  "memcmp",           "bcmp",
+      "memchr"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -1319,6 +1323,22 @@ static int a32_memory_calls(a32_state *s) {
       A32_OUT("{t=0;while(t<k){mem[r0+t]=mem[r1+t];t++;}}");
     }
     A32_OUT("}r15=r14;goto dispatch;}\n");
+  }
+  /* Inspect unsigned bytes up to the first match or difference. Check each
+   * access so an early match never requires a readable suffix. */
+  for (int i = A32_MEMCMP; i <= A32_MEMCHR; i++) {
+    if (!(s->externals & (1u << i))) {
+      continue;
+    }
+    A32_OUT("if(r15==%d){k=0;t=0;while(k<r2){if(r0+k>=65536)abort();x=mem[r0+k];",
+            131072 + 4 * i);
+    if (i == A32_MEMCHR) {
+      A32_OUT("if(x==(r1&255)){t=r0+k;break;}");
+    } else {
+      A32_OUT("if(r1+k>=65536)abort();y=mem[r1+k];if(x!=y){t=%s;break;}",
+              i == A32_BCMP ? "1" : "(x-y)&4294967295u");
+    }
+    A32_OUT("k++;}r0=t;r15=r14;goto dispatch;}\n");
   }
   return 1;
 }
