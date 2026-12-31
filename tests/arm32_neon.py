@@ -1,5 +1,6 @@
 """Run Clang NEON functions and overlapping-register cases in ARM and Thumb state."""
 from pathlib import Path
+from struct import pack
 from subprocess import run
 from tempfile import TemporaryDirectory
 
@@ -41,6 +42,25 @@ DATA = bytes([7, 8, 31, 2, 13, 255, 16, 0] + list(range(41, 49)) +
              [15, 16, 0, 1, 7, 8, 255, 5, 0, 2, 8, 15, 16, 23, 31, 32])
 
 
+# Pairs differ at the first value that sets QC, even when the result bytes
+# are identical. Compute the rounded result in unbounded Python integers.
+EDGES = [
+    ('vqmovn.s16', 0, -128, [-128, -127, -1, 0, 1, 2, 126, 127]),
+    ('vqmovn.s16', 0, -128, [-129, -127, -1, 0, 1, 2, 126, 127]),
+    ('vqrshrn.s16', 1, -128, [-257, -256, -3, -1, 0, 1, 253, 254]),
+    ('vqrshrn.s16', 1, -128, [-257, -256, -3, -1, 0, 1, 253, 255]),
+    ('vqrshrun.s16', 4, 0, [-8, -1, 0, 7, 8, 9, 4080, 4087]),
+    ('vqrshrun.s16', 4, 0, [-9, -1, 0, 7, 8, 9, 4080, 4087]),
+    ('vqrshrun.s16', 4, 0, [-8, -1, 0, 7, 8, 9, 4080, 4088]),
+]
+
+
+def edge_result(shift, low, lanes):
+    rounded = [(v + ((1 << shift) // 2)) >> shift for v in lanes]
+    clipped = [max(low, min(low + 255, v)) for v in rounded]
+    return bytes(v & 255 for v in clipped) + pack('<4h', *lanes[4:]) + bytes([rounded != clipped])
+
+
 def assembly(mode, functions, operations):
     lines = ['.text', '.syntax unified', '.fpu neon', '.' + mode, '.global main']
     if mode == 'thumb':
@@ -53,6 +73,8 @@ def assembly(mode, functions, operations):
                   'bl putchar', 'add r4,r4,#1', 'cmp r4,#17', f'bne .Lout{i}']
     lines += ['add sp,sp,#24', 'mov r0,#0', 'pop {r4,r5,r6,pc}', '.ltorg', '.data',
               'input: .byte ' + ','.join(map(str, DATA[:16])), '.byte ' + ','.join(map(str, DATA[16:])), '']
+    for i, (_, _, _, lanes) in enumerate(EDGES):
+        lines.append(f'edge{i}: .byte ' + ','.join(map(str, pack('<8h', *lanes))))
     return functions + '\n'.join(lines).encode()
 
 
@@ -73,11 +95,17 @@ def check(work):
         for name, op in CASES.items():
             assert op.encode() in functions.split((name + ':').encode())[1].split(b'.fnend')[0], name
         operations = ['bl ' + name for name in CASES] + EXTRA
+        first_edge = len(operations)
+        for i, (op, shift, _, _) in enumerate(EDGES):
+            amount = f',#{shift}' if shift else ''
+            operations.append(f'ldr r1,=edge{i}\nvld1.8 {{d0,d1}},[r1]\n{op} d0,q0{amount}')
         text = assembly(mode, functions, operations)
         run([*CLANG, '-x', 'assembler', '-c', '-', '-o', obj], input=text, check=True)
         run(['ld.lld-19', start, obj, '-o', ref], check=True)
         expected = run(['qemu-arm', '-cpu', 'cortex-a15', ref], stdout=-1, check=True).stdout
         assert len(expected) == 17 * len(operations)
+        for i, (_, shift, low, lanes) in enumerate(EDGES, first_edge):
+            assert expected[17*i:17*i+17] == edge_result(shift, low, lanes), operations[i]
         src.write_bytes(run([lower], input=text, stdout=-1, check=True).stdout)
         run(['cc', '-std=c99', src, '-lm', '-o', host], check=True)
         run([BUILD / 'ziran-compile', 'build', src, '-o', image], check=True, stdout=-1)
