@@ -1,7 +1,7 @@
 #ifndef ZIRAN_PORTABLE_FILES_INC
 #define ZIRAN_PORTABLE_FILES_INC
 
-/* Linux x86-64 read-only files, emitted after io_span and mem_access.
+/* Linux x86-64 file operations, emitted after io_span and mem_access.
  * Stringify C99 bodies without expanding the assembler host's libc macros.
  * Only the provider functions differ between SDK and POSIX compilation. */
 #define ASM_FILE_C(...) #__VA_ARGS__ "\n"
@@ -14,7 +14,7 @@ static int lower_files_prelude(Assembler *a) {
         FileWord dev, ino, links, mode, uid, gid, rdev, size, blocksize, blocks;
         FileWord times[6];
       } FileInfo;
-      enum { GUEST_FILE = 1, GUEST_UNIX = 2, GUEST_TCP = 3 };
+      enum { GUEST_FILE = 1, GUEST_UNIX = 2, GUEST_TCP = 3, GUEST_UDP = 4 };
       static int guest_kind[64], guest_handle[64];
       static int guest_free_slot(void) {
         for (int i = 0; i < 64; ++i) if (!guest_kind[i]) return i;
@@ -25,6 +25,10 @@ static int lower_files_prelude(Assembler *a) {
         return slot < 64 && guest_kind[slot] ? (int)slot : -1;
       }
       static FileWord file_pos[64];
+      static unsigned file_flags[64];
+      enum { FILE_ACCESS = 3, FILE_CREATE = 64, FILE_EXCL = 128, FILE_TRUNC = 512,
+             FILE_APPEND = 1024, FILE_DIRECTORY = 65536, FILE_NOFOLLOW = 131072,
+             FILE_CLOEXEC = 524288 };
     ),
     /* The SDK also preprocesses standalone C without Linux predefined macros. */
     "#if defined(__ZIRAN__) || defined(ZIRAN_STDLIB_H)\n#include <ziran_value.h>\n#include <math.h>\n",
@@ -47,12 +51,12 @@ static int lower_files_prelude(Assembler *a) {
         free(copy);
         return same ? 0 : -EILSEQ;
       }
-      static int file_open_read(const char *path) {
+      static int file_open_guest(const char *path, unsigned flags, unsigned mode) {
         zx_value value, name;
         int status = file_name(path, &name);
         if (status) return status;
         int e = file_request(zxv_record("file", zxv_string("open"), "path", name,
-                                        "flags", zxv_string("r")), &value);
+                                        "flags", zxv_number(flags), "mode", zxv_number(mode)), &value);
         if (e) return e;
         return zxv_is_number(value) ? (int)zxv_as_number(value) : -EIO;
       }
@@ -70,6 +74,32 @@ static int lower_files_prelude(Assembler *a) {
         for (unsigned i = 0; i < len; ++i)
           buf[i] = (unsigned char)zxv_as_number(zxv_get(data, zxv_number(i)));
         return (int)len;
+      }
+    ),
+    ASM_FILE_C(
+      static int file_store(int fd, const unsigned char *buf, unsigned count, long long pos) {
+        zx_value value, data = zxv_new_bytes(zxv_number(count));
+        for (unsigned i = 0; i < count; ++i) zxv_set(data, zxv_number(i), zxv_number(buf[i]));
+        int e = file_request(zxv_record("file", zxv_string("fd:write"), "fd", zxv_number(fd),
+                                       "length", zxv_number(count), "position", zxv_number((double)pos),
+                                       "data", data), &value);
+        if (e) return e;
+        return zxv_is_number(value) ? (int)zxv_as_number(value) : -EIO;
+      }
+      static int file_sync(int fd) {
+        zx_value value;
+        return file_request(zxv_record("file", zxv_string("fd:fsync"), "fd", zxv_number(fd)), &value);
+      }
+      static int file_change(unsigned nr, const char *path, const char *dest, unsigned mode) {
+        zx_value value, name, to;
+        int e = file_name(path, &name);
+        if (e) return e;
+        if (nr == 258) return file_request(zxv_record("file", zxv_string("mkdir"), "path", name,
+                                                      "mode", zxv_number(mode)), &value);
+        if (nr == 263) return file_request(zxv_record("file", zxv_string("unlink"), "path", name), &value);
+        e = file_name(dest, &to);
+        if (e) return e;
+        return file_request(zxv_record("file", zxv_string("rename"), "path", name, "to", to), &value);
       }
     ),
     ASM_FILE_C(
@@ -111,9 +141,22 @@ static int lower_files_prelude(Assembler *a) {
     ),
     "#else\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <unistd.h>\n",
     ASM_FILE_C(
-      static int file_open_read(const char *path) {
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
+      static int file_open_guest(const char *path, unsigned flags, unsigned mode) {
+        int fd = open(path, flags | O_CLOEXEC, mode);
         return fd < 0 ? -errno : fd;
+      }
+      static int file_store(int fd, const unsigned char *buf, unsigned count, long long pos) {
+        ssize_t n;
+        do {
+          n = pos < 0 ? write(fd, buf, count) : pwrite(fd, buf, count, (off_t)pos);
+        } while (n < 0 && errno == EINTR);
+        return n < 0 ? -errno : (int)n;
+      }
+      static int file_sync(int fd) { return fsync(fd) ? -errno : 0; }
+      static int file_change(unsigned nr, const char *path, const char *dest, unsigned mode) {
+        if (nr == 258) return mkdir(path, mode) ? -errno : 0;
+        if (nr == 263) return unlink(path) ? -errno : 0;
+        return rename(path, dest) ? -errno : 0;
       }
       static int file_release(int fd) { return close(fd) ? -errno : 0; }
       static int file_fetch(int fd, unsigned char *buf, unsigned count, FileWord pos) {
@@ -183,16 +226,39 @@ static int lower_files_prelude(Assembler *a) {
         file_pos[slot] = base + off;
         return file_pos[slot];
       }
-      static int file_read_guest(FileWord *st, unsigned slot, FileWord p, FileWord n) {
+    ),
+    /* Preflight even the portion beyond this bounded short transfer. Append
+     * uses the host's atomic O_APPEND write, never a seek followed by write. */
+    ASM_FILE_C(
+      static int file_transfer(FileWord *st, unsigned slot, FileWord p, FileWord n,
+                               unsigned nr, FileWord offset) {
+        unsigned flags = file_flags[slot], access = flags & FILE_ACCESS;
+        int writing = nr == 1 || nr == 18, positioned = nr >= 17;
+        int append = writing && (flags & FILE_APPEND);
+        int fd = guest_handle[slot];
+        FileWord pos = positioned ? offset : file_pos[slot];
+        if (writing ? !access : access == 1) return -EBADF;
+        if (pos >> 63) return -EINVAL;
+        if (pos > 9007199254740991ULL) return -EOVERFLOW;
         if (!n) return 0;
-        if (n > 4294967295ULL || !io_span(p, (unsigned)n, 1)) return -EFAULT;
-        if (file_pos[slot] > 9007199254740991ULL) return -EOVERFLOW;
+        if (n > 4294967295ULL || !io_span(p, (unsigned)n, !writing)) return -EFAULT;
         unsigned char buf[16384];
         unsigned count = n > sizeof buf ? sizeof buf : (unsigned)n;
-        int len = file_fetch(guest_handle[slot], buf, count, file_pos[slot]);
-        if (len < 0) return len;
-        for (int i = 0; i < len; ++i) mem_access(st, p + i, 1, 1, buf[i]);
-        file_pos[slot] += len;
+        int len;
+        if (writing) {
+          for (unsigned i = 0; i < count; ++i) buf[i] = (unsigned char)mem_access(st, p+i, 1, 0, 0);
+          len = file_store(fd, buf, count, append ? -1LL : (long long)pos);
+        } else {
+          len = file_fetch(fd, buf, count, pos);
+          for (int i = 0; i < len; ++i) mem_access(st, p+i, 1, 1, buf[i]);
+        }
+        if (len > 0 && !positioned) {
+          if (append) {
+            FileInfo s;
+            int e = file_info(fd, NULL, &s);
+            file_pos[slot] = e ? 9007199254740992ULL : s.size;
+          } else file_pos[slot] += len;
+        }
         return len;
       }
     ),
@@ -202,17 +268,29 @@ static int lower_files_prelude(Assembler *a) {
         char path[4096];
         int slot;
         int e;
-        (void)mode;
-        if (nr == 257) {
+        if (nr == 257 || nr == 258 || nr == 263 || nr == 264) {
+          char dest[4096];
+          unsigned flags = (unsigned)n;
           if ((unsigned)arg != (unsigned)-100) return 0ULL - EBADF;
-          if ((unsigned)n & ~524288U) return 0ULL - EACCES;
           e = file_path(st, p, path);
           if (e) return e;
+          if (nr == 264) {
+            if ((unsigned)n != (unsigned)-100) return 0ULL - EBADF;
+            e = file_path(st, mode, dest);
+            if (e) return e;
+          }
+          if (nr == 263 && flags) return 0ULL - EINVAL;
+          if (nr != 257) return file_change(nr, path, dest, flags & 511);
+          if (flags & ~(FILE_ACCESS | FILE_CREATE | FILE_EXCL | FILE_TRUNC | FILE_APPEND |
+                        FILE_DIRECTORY | FILE_NOFOLLOW | FILE_CLOEXEC)) return 0ULL - EINVAL;
+          if ((flags & FILE_ACCESS) == 3) return 0ULL - EINVAL;
+          if ((flags & FILE_TRUNC) && !(flags & FILE_ACCESS)) return 0ULL - EACCES;
           slot = guest_free_slot();
           if (slot < 0) return 0ULL - EMFILE;
-          int fd = file_open_read(path);
+          int fd = file_open_guest(path, flags, (unsigned)mode & 511);
           if (fd < 0) return fd;
           guest_handle[slot] = fd;
+          file_flags[slot] = flags;
           file_pos[slot] = 0;
           guest_kind[slot] = GUEST_FILE;
           return slot + 3;
@@ -224,7 +302,8 @@ static int lower_files_prelude(Assembler *a) {
         }
         slot = guest_slot(arg);
         if (slot < 0 || guest_kind[slot] != GUEST_FILE) return 0ULL - EBADF;
-        if (nr == 0) return file_read_guest(st, slot, p, n);
+        if (nr <= 1 || nr == 17 || nr == 18) return file_transfer(st, slot, p, n, nr, mode);
+        if (nr == 74) return file_sync(guest_handle[slot]);
         if (nr == 8) return file_seek(slot, p, (unsigned)n);
         if (nr == 5) return file_stat_out(st, p, guest_handle[slot], NULL);
         if (nr == 3) {

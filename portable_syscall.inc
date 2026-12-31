@@ -1,4 +1,5 @@
 #include "portable_clock.inc"
+#include "portable_random.inc"
 #include "portable_files.inc"
 #include "portable_stream.inc"
 #include "portable_tcp.inc"
@@ -23,7 +24,7 @@ static int lower_syscall_prelude(Assembler *a) {
       return 0;
     }
   }
-  return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) &&
+  return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) && lower_random_prelude(a) &&
          lower_files_prelude(a) && lower_stream_prelude(a) && lower_tcp_prelude(a) &&
          lower_emit(
              a,
@@ -45,18 +46,20 @@ static int lower_syscall_prelude(Assembler *a) {
          lower_emit(a, "static FileWord guest_syscall(FileWord *st,unsigned "
                        "nr,FileWord a,FileWord b,"
                        "FileWord c,FileWord d,FileWord e,FileWord f){"
+                       "if(nr==318)return guest_getrandom(st,a,b,(unsigned)c);"
                        "if(nr==9)return guest_mmap(a,b,c,d,e,f);"
                        "if(nr==11)return guest_munmap(a,b);"
                        "if(nr==228)return guest_clock_gettime(st,(unsigned)a,b);"
                        "int slot=guest_slot(a);"
                        "if(nr==7)return guest_poll(st,a,b,(int)c);\n") &&
-         lower_emit(a, "if((nr==41&&a==2)||nr==54||nr==72||"
+         lower_emit(a, "if((nr==41&&a==2)||nr==44||nr==45||nr==54||nr==72||"
                        "(nr==42&&slot>=0&&guest_kind[slot]==GUEST_TCP))"
                        "return guest_tcp(st,nr,a,b,c,d,e,f);"
                        "if(nr==41)return guest_unix_socket(a,b,c);"
                        "if(nr==42||((nr<=1||nr==3)&&slot>=0&&guest_kind[slot]!=GUEST_FILE))"
                        "return guest_stream(st,nr,slot,b,c);\n") &&
-         lower_emit(a, "if(nr==257||nr==3||nr==4||nr==5||nr==8||(!nr&&(unsigned)a>=3))"
+         lower_emit(a, "if(nr==257||nr==258||nr==263||nr==264||nr==3||nr==4||nr==5||nr==8||"
+                       "nr==17||nr==18||nr==74||(nr<=1&&(unsigned)a>=3))"
                        "return guest_files(st,nr,a,b,c,d);"
                        "return console_io(st,nr,(unsigned)a,b,c);}\n");
 }

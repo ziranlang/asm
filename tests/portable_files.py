@@ -44,9 +44,9 @@ push r13
     text += call(257, -100, '@path', 0, 3) + 'mov r12,rax\n'
     text += call(257, -100, '@path', 524288, 4) + 'mov r13,rax\n'
     if restricted:
-        for flags in (1, 2, 64, 512, 1024):
-            text += call(257, -100, '@path', flags, -13)
-        text += call(257, -100, '@missing', 65, -13)
+        text += call(257, -100, '@path', 512, -13)
+        text += call(257, -100, '@missing', 4096 | 65, -22)
+        text += call(1, 'r12', '@readonly', 1, -9)
         text += call(257, 3, '@path', 0, -9) + call(257, -100, -1, 0, -14)
         text += call(257, -100, '@readonly+143', 0, -14)
         text += call(0, 'r12', '@readonly', 1, -14) + call(0, 'r12', '@shortbuf', 144, -14)
