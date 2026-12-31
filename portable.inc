@@ -330,6 +330,7 @@ static int lower_div(Assembler *a, Operand divisor) {
 }
 
 #include "portable_integer.inc"
+#include "portable_string.inc"
 #include "portable_vector.inc"
 
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
@@ -341,6 +342,10 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG) {
     return lower_vector(a, op, v, n);
+  }
+  int string = lower_string(a, op, v, n);
+  if (string >= 0) {
+    return string;
   }
   int extra = lower_integer_extra(a, op, v, n);
   if (extra >= 0) {
@@ -516,7 +521,7 @@ static int lower_finish(Assembler *a, char **program) {
                  "%s%sint main(void){\n"
                  "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
-                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%s%sgoto L%u;\n",
+                 "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
                  p->stack || p->division ? "#include <stdlib.h>\n" : "",
                  p->stack ? "static unsigned long long stack[4096];" : "",

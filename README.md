@@ -54,7 +54,10 @@ conditionals and fixed-arity `%macro` definitions. Active `%include` directives
 search beside the including file, then the project root and its `include/`
 directory. For a source below `src/`, the root is its parent directory.
 `ziran_asm_lower_file` accepts a reader callback for these includes. The
-in-memory API does no file I/O. Arbitrary external functions remain unsupported.
+in-memory API does no file I/O. Pass a `ZiranNasmSource` array to
+`ziran_asm_lower_nasm` to link multiple inputs. Macros and private symbols are
+local to a source. Declare shared functions and data using `global` and `extern`,
+with one exported `main`. Unsupported external functions cause a link error.
 
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
@@ -71,7 +74,8 @@ scale, displacement and RIP-relative symbols. `.data`, `.rodata` and `.bss`
 share a checked address space with the stack. An invalid access or a write to
 read-only data traps. The NASM input supports initialized and reserved storage,
 `times`, `align`, `equ` and label differences. System calls and arbitrary
-external functions are unsupported.
+external functions are unsupported. String loads, stores, copies, scans and
+comparisons honor direction, repeat counts and overlapping memory.
 Unsupported forms produce a compile error. Native object support is described below.
 
 Signed `idiv` and unsigned `div` accept 8-, 16-, 32- and 64-bit register divisors. They use
@@ -85,9 +89,8 @@ comparison flags, including the unordered result for NaNs.
 Selected MMX, SSE, VEX and EVEX operations use a fixed register file with
 shared XMM, YMM and ZMM storage. The module lowers register arithmetic,
 shuffles, shifts, conversions and mask operations to unsigned C99 lanes and
-uses the SDK math functions for floating-point arithmetic. Vector transfers
-accept 8-byte aligned slots at constant offsets from RSP. Aligned instructions
-also check the vector alignment. The model covers register results with default
+uses the SDK math functions for floating-point arithmetic. Vector transfers use the same checked stack and static memory as scalar
+instructions. Aligned moves require the appropriate vector alignment. The model covers register results with default
 rounding. It does not emulate MXCSR exceptions, x87 state or cache hints.
 Masking is limited to explicitly supported operations such as compression,
 expansion and blending.

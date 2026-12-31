@@ -3,7 +3,7 @@
 ## [Unreleased]
 - Build ARMv7, Thumb and AArch64 sources with scalar and NEON instructions into portable ZX programs.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
-- Use checked x86 memory, NASM data sections and signed or unsigned division in portable ZX.
+- Link NASM files and run checked x86 memory, string operations and signed or unsigned division in ZX.
 - Run scalar floating-point comparisons and signed integer conversions in portable ZX.
 - Run SIMD register arithmetic, conversions, shuffles, mask operations and stack transfers through portable ZX.
 - Execute register rotates, bit tests and updates, scans, counts and byte swaps in portable ZX.

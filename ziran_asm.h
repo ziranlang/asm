@@ -33,6 +33,17 @@ typedef struct {
                       const char **resolved, size_t *length);
 } ZiranAsmIncludes;
 
+/* Each NASM input has independent macros and private labels. Link explicit
+ * globals and externs into one portable program with a global main. */
+typedef struct {
+  const char *source;
+  size_t length;
+  const ZiranAsmIncludes *includes;
+} ZiranNasmSource;
+
+ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
+                                       char **program, char *error, size_t capacity);
+
 /* GNU ARM and AArch64 input uses the same ownership convention as x86-64.
  * ISA selection is independent of the host and the later ZX output target. */
 ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **program,

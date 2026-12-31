@@ -115,7 +115,8 @@ static int as_ident(const char *s) {
     return 0;
   }
   for (; *s; ++s) {
-    if (!isalnum((unsigned char)*s) && *s != '_' && *s != '.' && *s != '$') {
+    if (!isalnum((unsigned char)*s) && *s != '_' && *s != '.' && *s != '$' &&
+        *s != '@') {
       return 0;
     }
   }
@@ -132,7 +133,7 @@ static char *as_name(const char *s) {
 }
 
 static unsigned as_symbol(Assembler *a, const char *name) {
-  if (!as_ident(name)) {
+  if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
     return 0;
   }
   for (size_t i = 0; i < a->nsym; ++i) {
@@ -317,7 +318,8 @@ static int as_value(Assembler *a, char *s, Operand *v, int branch) {
     return 1;
   }
   char *p = s;
-  while (isalnum((unsigned char)*p) || *p == '_' || *p == '.' || *p == '$') {
+  while (isalnum((unsigned char)*p) || *p == '_' || *p == '.' || *p == '$' ||
+         (a->nasm && *p == '@')) {
     ++p;
   }
   if (p == s) {
@@ -985,6 +987,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     v[0].evex = load ? 0 : mvex ? 2 : 1;
   }
   char stringop[32];
+  if (!strcmp(op, "repz") || !strcmp(op, "repnz")) {
+    op[strlen(op) - 1] = 'e';
+  }
   if (!strcmp(op, "rep") || !strcmp(op, "repe") || !strcmp(op, "repne")) {
     if (strlen(args) > 16) {
       return 0;
@@ -1842,3 +1847,5 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, program, intel,
                      includes);
 }
+
+#include "nasm_link.inc"
