@@ -861,9 +861,62 @@ static int a64_extrema(a64_unit *u, const char *op, char **v, int n, a64_vec d,
   return a64_write_vec(u, d);
 }
 
+/* A dot-product lane selects four bytes, even for a 64-bit result.
+ * Snapshot all three registers before writing an overlapping accumulator. */
+static int a64_dot(a64_unit *u, const char *op, char **v) {
+  a64_vec d = a64_list_register(v[0], "", ""), x = a64_list_register(v[1], "", "");
+  if (d.bits != 32 || d.count < 2 || x.bits != 8 || x.count != 4 * d.count) {
+    return 0;
+  }
+  char *index = strchr(v[2], '[');
+  uint64_t lane = 0;
+  a64_vec y;
+  if (index) {
+    char *end = strchr(index + 1, ']');
+    if (!end || end[1] || index[1] == '#' || index - v[2] < 5 ||
+        (memcmp(index - 3, ".4b", 3) && memcmp(index - 3, ".4B", 3))) {
+      return 0;
+    }
+    *end = 0;
+    index[-3] = 0;
+    y = a64_list_register(v[2], ".16b", "");
+    if (y.base < 0 || !a64_immediate(u, index + 1, &lane) || lane > 3) {
+      return 0;
+    }
+  } else {
+    y = a64_list_register(v[2], "", "");
+    if (!strcmp(op, "sudot") || !a64_same(x, y)) {
+      return 0;
+    }
+  }
+  a64_read_vec(u, d, "D");
+  a64_read_vec(u, x, "A");
+  a64_read_vec(u, y, "B");
+  a64_emit(u,
+           "for(i=0;i<%d;i++){unsigned j;R[i]=D[i];for(j=0;j<4;j++){"
+           "a=A[4*i+j];b=B[%s%u+j];",
+           d.count, index ? "" : "4*i+", (unsigned)lane * 4);
+  if (*op == 's') {
+    a64_emit(u, "a=(a^128)-128;");
+  }
+  if (!strcmp(op, "sdot") || !strcmp(op, "usdot")) {
+    a64_emit(u, "b=(b^128)-128;");
+  }
+  a64_emit(u, "R[i]+=a*b;}}");
+  return a64_write_vec(u, d);
+}
+
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  if (strlen(op) == 4 || strlen(op) == 5) {
+    char name[6];
+    for (int i = 0; (name[i] = (char)tolower((unsigned char)op[i])); i++) {
+    }
+    if (a64_is(name, "sdot udot usdot sudot")) {
+      return n == 3 && a64_dot(u, name, v);
+    }
   }
   if (n == 2 && a64_is(op, "mrs MRS") && a64_is(v[1], "fpsr FPSR")) {
     if (!a64_gpr(v[0], 64)) {
