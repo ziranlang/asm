@@ -79,6 +79,36 @@ BAD = ('', '{}', 'd8', '{s8}', '{d-1}', '{d32}', '{d11-d8}', '{d8,d10}',
        '{d8,d8}', '{d8,}', '{d8-d9-d10}', '{d8}!', '{d8} extra')
 
 
+def attributes(tmp):
+    def unit(value, name, tag):
+        attr = '' if value is None else f'.eabi_attribute {tag},{value}\n'
+        body = 'b step' if name == 'main' else 'mov r0,#73; bx lr'
+        return f'{attr}.file "{name}"\n.global {name}\n{name}: {body}\n'.encode()
+
+    accepted = rejected = 0
+    for a in (None, 0, 1, 2, 3):
+        for b in (0, 1, 2, 3):
+            pair = [unit(a, 'main', 'Tag_ABI_VFP_args'), unit(b, 'step', '0x1c')]
+            if a in (None, 3, b) or b == 3:
+                accepted += verify(tmp, pair, [0])
+                continue
+            for i, text in enumerate(pair):
+                run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / f'attr{i}.o'],
+                    input=text, check=True)
+            link = run(['ld.lld-19', '-e', 'main', tmp / 'attr0.o', tmp / 'attr1.o',
+                        '-o', tmp / 'bad'], capture_output=True)
+            assert link.returncode and b'incompatible Tag_ABI_VFP_args' in link.stderr
+            bad = run([tmp / 'lower'], input=b''.join(pair), capture_output=True)
+            assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout
+            rejected += 1
+    for args in ('28', '28,4', '28,-1', '28,1,0', 'Tag_ABI_VFP_args,unknown'):
+        text = f'.eabi_attribute {args}; main: bx lr'.encode()
+        bad = run([tmp / 'lower'], input=text, capture_output=True)
+        assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout
+        rejected += 1
+    return accepted, rejected
+
+
 def suite(tmp):
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     module = HERE.parent
@@ -89,14 +119,14 @@ def suite(tmp):
         text = f'main: .fnstart; .vsave {regs}; bx lr; .fnend'.encode()
         result = run([tmp / 'lower'], input=text, capture_output=True)
         assert result.returncode == 1 and b'ARM line' in result.stderr and not result.stdout, regs
-    count = 0
+    count, rejected = attributes(tmp)
     for name, pair in units():
         try:
             count += verify(tmp, pair, [0, 1, 128, 255])
         except Exception:
             print(name)
             raise
-    print(f'{count} AAPCS cases matched QEMU, C99 and both saved ZX paths; {len(BAD)} rejections')
+    print(f'{count} AAPCS cases matched QEMU, C99 and both saved ZX paths; {len(BAD)+rejected} rejections')
 
 
 if __name__ == '__main__':

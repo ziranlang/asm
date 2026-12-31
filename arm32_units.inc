@@ -77,6 +77,7 @@ static int a32_declare(a32_state *s, const char *name, int file, int kind) {
 
 static int a32_bind_units(a32_state *s) {
   int file = 0;
+  unsigned pcs = 3;
   for (s->index = 0; s->index < s->count; s->index++) {
     a32_line *l = s->lines + s->index;
     const char *op = l->op ? l->op : "";
@@ -84,6 +85,25 @@ static int a32_bind_units(a32_state *s) {
       file++;
     }
     l->file = file;
+    /* Match LLD's Tag_ABI_VFP_args merging. Missing attributes and value
+     * 3 impose no constraint. Softfp can use VFP instructions while still
+     * passing floats in core registers, so never infer PCS from the FPU. */
+    if (!strcmp(op, ".eabi_attribute") && l->count) {
+      unsigned tag, value;
+      if (!strcmp(l->arg[0], "Tag_ABI_VFP_args") ||
+          (a32_number(l->arg[0], &tag) && tag == 28)) {
+        if (l->count != 2 || !isdigit((unsigned char)*l->arg[1]) ||
+            !a32_number(l->arg[1], &value) || value > 3) {
+          return 0;
+        }
+        if (value != 3) {
+          if (pcs != 3 && pcs != value) {
+            return 0;
+          }
+          pcs = value;
+        }
+      }
+    }
     if (a32_in(".comm .lcomm .set .equ .equiv .thumb_set", op)) {
       if (l->label || !l->count || isdigit((unsigned char)*l->arg[0])) {
         return 0;
