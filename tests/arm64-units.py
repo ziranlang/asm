@@ -77,7 +77,7 @@ if __name__ == '__main__':
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
         for body in ('.file "a"\n.Lx: ret\n.file "b"\nb .Lx', '.file "a"\n.Lx: ret\n.Lx: ret',
-                     '.file "a"\nf: ret\n.file "b"\nf: ret', '.file "a"\nb 1f\n.file "b"\n1: ret',
+                     '.file "a"\n.globl f\nf: ret\n.file "b"\nf: ret\n.global f', '.file "a"\nb 1f\n.file "b"\n1: ret',
                      '.extern missing\nbl missing', '.data\n.quad missing'):
             reloc['reject'](lower, body)
         units, probes = workload()

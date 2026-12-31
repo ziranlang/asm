@@ -9,6 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { a64_private, a64_local, a64_weak, a64_global };
+
+typedef struct {
+  char *name;
+  unsigned file, kind;
+} a64_binding;
+
 typedef struct {
   char *name;
   unsigned pc, line;
@@ -16,13 +23,15 @@ typedef struct {
   uint64_t constant;
   unsigned got;
   char *alias;
-  unsigned file;
+  unsigned file, binding;
 } a64_label;
 
 typedef struct {
   char *out;
   size_t used, cap;
   a64_label *labels;
+  a64_binding *bindings;
+  unsigned nbindings, binding_cap;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
   unsigned cursor[3], tls_align[3], tp, data_end;
   a64_label *descriptor;
@@ -143,28 +152,83 @@ static const char *a64_cc(const char *s) {
   return NULL;
 }
 
+/* Binding directives may follow a definition. Collect them independently
+ * and apply them after all compiler units have been read. */
+static int a64_bind(a64_unit *u, char *name, unsigned kind) {
+  for (unsigned i = 0; i < u->nbindings; i++) {
+    a64_binding *b = u->bindings + i;
+    if (b->file == u->file && !strcmp(b->name, name)) {
+      if ((kind == a64_local) != (b->kind == a64_local)) {
+        return 0;
+      }
+      if (kind == a64_weak) {
+        b->kind = kind;
+      }
+      return 1;
+    }
+  }
+  if (u->nbindings == u->binding_cap) {
+    unsigned cap = u->binding_cap ? 2 * u->binding_cap : 16;
+    a64_binding *bindings = realloc(u->bindings, cap * sizeof(*bindings));
+    if (!bindings) {
+      return 0;
+    }
+    u->bindings = bindings;
+    u->binding_cap = cap;
+  }
+  u->bindings[u->nbindings++] = (a64_binding){name, u->file, kind};
+  return 1;
+}
+
+static int a64_link(a64_unit *u) {
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i;
+    for (unsigned j = 0; j < u->nbindings; j++) {
+      a64_binding *b = u->bindings + j;
+      if (b->file == l->file && !strcmp(b->name, l->name)) {
+        l->binding = b->kind;
+        break;
+      }
+    }
+    if (l->binding != a64_global) {
+      continue;
+    }
+    for (unsigned j = 0; j < i; j++) {
+      if (u->labels[j].binding == a64_global && !strcmp(u->labels[j].name, l->name)) {
+        u->physical = l->line;
+        snprintf(u->token, sizeof u->token, "duplicate global %.45s", l->name);
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
 static a64_label *a64_lookup(a64_unit *u, const char *s) {
   size_t n = strspn(s, "0123456789");
   int dir = n && s[n] && !s[n + 1] ? s[n] : 0;
-  /* Concatenated compiler units reuse .LBB, .LJTI and directional labels.
-   * Public definitions remain visible across unnumbered .file boundaries. */
-  int local = dir || !strncmp(s, ".L", 2);
   a64_label *hit = NULL;
   for (unsigned i = 0; i < u->count; i++) {
     a64_label *l = u->labels + i;
-    if (local && l->file != u->file) {
-      continue;
-    }
-    if (!strcmp(l->name, s)) {
-      return l;
-    }
-    if (dir && strlen(l->name) == n && !memcmp(s, l->name, n)) {
+    if (dir && l->file == u->file && strlen(l->name) == n && !memcmp(s, l->name, n)) {
       if (dir == 'f' && l->line > u->line) {
         return l;
       }
       if (dir == 'b' && l->line <= u->line) {
         hit = l;
       }
+    }
+    if (strcmp(l->name, s)) {
+      continue;
+    }
+    /* Pass zero checks duplicate definitions within just this unit. Local
+     * definitions shadow all exports. Equal weak definitions use link order. */
+    if (!u->pass || l->binding <= a64_local) {
+      if (l->file == u->file) {
+        return l;
+      }
+    } else if (!hit || l->binding > hit->binding) {
+      hit = l;
     }
   }
   return hit;
@@ -360,7 +424,7 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
     for (; i < u->count; i++) {
       const a64_label *label = u->labels + i;
       if (label->data == 2 && !label->alias &&
-          (label->file == u->file || strncmp(label->name, ".L", 2)) &&
+          (label->file == u->file || (u->pass && label->binding >= a64_weak)) &&
           strlen(label->name) == len &&
           !memcmp(p, label->name, len)) {
         result = label->constant;
@@ -1317,9 +1381,20 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     }
     return 1;
   }
+  if (a64_is(op, ".global .globl .weak .local")) {
+    unsigned kind = !strcmp(op, ".weak") ? a64_weak
+                    : !strcmp(op, ".local") ? a64_local
+                                             : a64_global;
+    for (int i = 0; !u->pass && i < n; i++) {
+      if (!a64_bind(u, v[i], kind)) {
+        return 0;
+      }
+    }
+    return n != 0;
+  }
   if (!strncmp(op, ".cfi_", 5) ||
       a64_is(op,
-             ".global .globl .type .size .loc .arch .cpu .ident .hidden .weak "
+             ".type .size .loc .arch .cpu .ident .hidden "
              ".extern .arch_extension .end .variant_pcs .addrsig .addrsig_sym")) {
     return 1;
   }
@@ -1333,7 +1408,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
         return 0;
       }
       char *alias = a64_immediate(u, v[1], &k) ? NULL : v[1];
-      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file};
+      u->labels[u->count++] = (a64_label){v[0], 0, u->physical, 2, k, 0, alias, u->file, 0};
     }
     return 1;
   }
@@ -1361,7 +1436,8 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       if (a64_lookup(u, v[0])) {
         return 0;
       }
-      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL, u->file};
+      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL, u->file,
+                      !strcmp(op, ".comm") ? a64_global : a64_local};
     }
     u->bytes += k;
     a64_section(u, section);
@@ -1438,7 +1514,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0, 0, NULL, u->file, 0};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -1589,7 +1665,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #endif
   for (u->pass = 0; u->pass < 2; u->pass++) {
     if (u->pass) {
-      if (!a64_resolve_aliases(u) || !a64_tls_layout(u)) {
+      if (!a64_link(u) || !a64_resolve_aliases(u) || !a64_tls_layout(u)) {
         goto done;
       }
       u->text_end = u->pc;
@@ -1686,6 +1762,7 @@ done:
     }
   }
   free(text);
+  free(u->bindings);
   free(u->labels);
   free(u->targets);
   free(u->initializers);
