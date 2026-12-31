@@ -1,6 +1,7 @@
 #include "portable_clock.inc"
 #include "portable_random.inc"
 #include "portable_files.inc"
+#include "portable_file_mapping.inc"
 #include "portable_stream.inc"
 #include "portable_tcp.inc"
 
@@ -25,7 +26,8 @@ static int lower_syscall_prelude(Assembler *a) {
     }
   }
   return lower_emit(a, "return map_span(p,n,store);}\n") && lower_clock_prelude(a) && lower_random_prelude(a) &&
-         lower_files_prelude(a) && lower_stream_prelude(a) && lower_tcp_prelude(a) &&
+         lower_files_prelude(a) && lower_file_mapping_prelude(a) &&
+         lower_stream_prelude(a) && lower_tcp_prelude(a) &&
          lower_emit(
              a,
              "static unsigned long long console_io(unsigned long long *st,"
@@ -47,6 +49,7 @@ static int lower_syscall_prelude(Assembler *a) {
                        "nr,FileWord a,FileWord b,"
                        "FileWord c,FileWord d,FileWord e,FileWord f){"
                        "if(nr==318)return guest_getrandom(st,a,b,(unsigned)c);"
+                       "if(nr==9&&d==2)return guest_file_map(a,b,c,e,f);"
                        "if(nr==9)return guest_mmap(a,b,c,d,e,f);"
                        "if(nr==11)return guest_munmap(a,b);"
                        "if(nr==228)return guest_clock_gettime(st,(unsigned)a,b);"

@@ -279,6 +279,7 @@ static int lower_files_prelude(Assembler *a) {
       }
     ),
     ASM_FILE_C(
+      static int map_file_close(unsigned slot);
       static FileWord guest_files(FileWord *st, unsigned nr, FileWord arg, FileWord p,
                                   FileWord n, FileWord mode) {
         char path[4096];
@@ -329,7 +330,7 @@ static int lower_files_prelude(Assembler *a) {
         if (nr == 5) return file_stat_out(st, p, guest_handle[slot], NULL);
         if (nr == 3) {
           guest_kind[slot] = 0;
-          return file_release(guest_handle[slot]);
+          return map_file_close(slot);
         }
         return 0ULL - ENOSYS;
       }

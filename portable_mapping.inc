@@ -1,27 +1,35 @@
 #ifndef ZIRAN_PORTABLE_MAPPING_INC
 #define ZIRAN_PORTABLE_MAPPING_INC
 
-/* Anonymous private guest pages occupy [4 GiB, 8 GiB), above the text and
+/* Guest pages occupy [4 GiB, 8 GiB), above the text and
  * data ranges. The directory and its leaves each index ten page bits. A
  * nonzero tag reserves a page, even for PROT_NONE. Untouched pages read as
  * zero without committing a host buffer. No guest value becomes a pointer. */
 static int lower_mapping_prelude(Assembler *a) {
+  const int files = a->portable->syscalls;
   return lower_emit(a, "#include <stdlib.h>\n#include <errno.h>\n"
                        "typedef unsigned long long MapAddr;\n"
-                       "typedef struct {unsigned char tag[1024];unsigned char "
+                       "typedef struct {int fd;unsigned refs;} MapFile;\n"
+                       "typedef struct {MapFile *file[1024];MapAddr offset[1024];"
+                       "unsigned char tag[1024];unsigned char "
                        "*page[1024];unsigned used;} MapLeaf;\n"
                        "static MapLeaf *map_dir[1024];static unsigned map_first;\n"
+                       "%s"
                        "static unsigned map_tag(unsigned i){MapLeaf *b=map_dir[i>>10];"
-                       "return b?b->tag[i&1023]:0;}\n") &&
+                       "return b?b->tag[i&1023]:0;}\n",
+                    files ? "static int map_file_drop(MapFile *);\n"
+                            "static unsigned char *map_file_load(MapLeaf *,unsigned);\n"
+                          : "") &&
          lower_emit(
              a, "static void map_release(unsigned i,unsigned end){for(;i<end;++i){"
                 "MapLeaf *b=map_dir[i>>10];unsigned j=i&1023;"
-                "if(b&&b->tag[j]){free(b->page[j]);b->page[j]=0;b->tag[j]=0;"
+                "if(b&&b->tag[j]){%sfree(b->page[j]);b->page[j]=0;b->tag[j]=0;"
                 "if(!--b->used){free(b);map_dir[i>>10]=0;}"
                 "if(i<map_first)map_first=i;}}}\n"
                 "static MapAddr guest_munmap(MapAddr p,MapAddr n){unsigned i;"
                 "if(!n||(p&4095)||p<4294967296ULL||p>=8589934592ULL||n>8589934592ULL-p)"
-                "return 0ULL-EINVAL;\n") &&
+                "return 0ULL-EINVAL;\n",
+             files ? "if(b->file[j]){map_file_drop(b->file[j]);b->file[j]=0;}" : "") &&
          lower_emit(
              a,
              "i=(unsigned)p>>12;map_release(i,i+(unsigned)((n+4095)>>12));return 0;}\n"
@@ -53,10 +61,11 @@ static int lower_mapping_prelude(Assembler *a) {
              "MapAddr out=0;unsigned i;if(!map_span(p,span,store))abort();\n") &&
          lower_emit(
              a, "for(i=0;i<span&&i<8;++i){unsigned k=(unsigned)(p+i),j=(k>>12)&1023;"
-                "MapLeaf *b=map_dir[k>>22];unsigned char *data=b->page[j];"
+                "MapLeaf *b=map_dir[k>>22];unsigned char *data=b->page[j];%s"
                 "if(store){if(!data){data=calloc(4096,1);if(!data)abort();b->page[j]="
                 "data;}"
                 "data[k&4095]=(unsigned char)(val>>(8*i));}"
-                "else if(data)out|=(MapAddr)data[k&4095]<<(8*i);}return out;}\n");
+                "else if(data)out|=(MapAddr)data[k&4095]<<(8*i);}return out;}\n",
+             files ? "if(!data&&b->file[j])data=map_file_load(b,j);" : "");
 }
 #endif
