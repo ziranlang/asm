@@ -354,9 +354,24 @@ static int nasm_include(NasmState *s, char *arg, unsigned depth) {
   return ok || nasm_fail(s, "invalid NASM include", path);
 }
 
+static int nasm_keyword(const char *p, const char *word) {
+  while (*word && tolower((unsigned char)*p) == *word) {
+    ++p;
+    ++word;
+  }
+  return !*word && (!*p || *p == ' ');
+}
+
 static int nasm_statement(NasmState *s, char *line, unsigned depth) {
   char *name = (char *)gas_space(line);
   const char *q = nasm_token(name);
+  if (*q == ':' && nasm_keyword(gas_space(q + 1), "equ")) {
+    /* An EQU binds a constant, not a label at the current address. */
+    return gas_append(&s->output, name, (size_t)(q - name)) &&
+           gas_append(&s->output, " ", 1) &&
+           gas_append(&s->output, q + 1, strlen(q + 1)) &&
+           gas_append(&s->output, "\n", 1);
+  }
   if (*q == ':') {
     if (!gas_append(&s->output, name, (size_t)(q - name) + 1) ||
         !gas_append(&s->output, "\n", 1)) {

@@ -32,7 +32,7 @@ alignb 16
 resd 2
 resq 4
 end_space:
-space equ end_space - arena
+space: EQU end_space - arena
 section .rodata
     dd space, length, $ - $$
 section .data

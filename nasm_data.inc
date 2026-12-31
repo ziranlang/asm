@@ -1,15 +1,5 @@
 /* NASM storage directives use the same section buffers, symbols and fixups as
  * the ELF writer. Include after as_statement so code keeps its usual parser. */
-#define ZIRAN_NASM_DATA_INCLUDED 1
-
-static int nasm_keyword(const char *p, const char *word) {
-  while (*word && tolower((unsigned char)*p) == *word) {
-    ++p;
-    ++word;
-  }
-  return !*word && (!*p || *p == ' ');
-}
-
 static int nasm_width(const char *p, int *reserve) {
   *reserve = tolower((unsigned char)*p) == 'r';
   static const char *const ops[] = {"db",   "dw",   "dd",   "dq",   "resb", "resw",
@@ -323,7 +313,8 @@ static int nasm_data_statement(Assembler *a, char *line) {
   if (ok) {
     char *op = expanded.data;
     if (nasm_width(op, &reserve) || nasm_keyword(op, "times")) {
-      ok = nasm_storage(a, op);
+      ok = code && a->portable ? as_fail(a, "raw data in ZX text section")
+                               : nasm_storage(a, op);
     } else if (nasm_keyword(op, "align") || nasm_keyword(op, "alignb")) {
       int64_t align;
       const char *amount = gas_space(nasm_token(op));
