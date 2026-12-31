@@ -1,0 +1,495 @@
+/* Include after expand.inc. Share the assembler's bounded buffers, expression
+ * evaluator and expansion limits. NASM strings, arguments and substitution
+ * order differ from GAS and CPP. No filesystem or process dependencies. */
+typedef struct NasmDef {
+  struct NasmDef *next;
+  const char *body, *end;
+  unsigned arity;
+  char *value;
+  char name[];
+} NasmDef;
+
+typedef struct {
+  NasmDef *table[1024];
+  GasBuffer output;
+  unsigned serial, steps;
+  size_t allocated;
+  char *error;
+  size_t capacity;
+} NasmState;
+
+typedef struct {
+  unsigned serial, count;
+  char *args[32];
+} NasmCall;
+
+static int nasm_fail(NasmState *s, const char *why, const char *line) {
+  if (s->error && s->capacity && !*s->error) {
+    snprintf(s->error, s->capacity, "%s: %.120s", why, line);
+  }
+  return 0;
+}
+
+static const char *nasm_token(const char *p) {
+  while (gas_ident(*p) || (*p && strchr("$#@?", *p))) {
+    ++p;
+  }
+  return p;
+}
+
+static const char *nasm_quote(const char *p) {
+  char quote = *p++;
+  while (*p && *p != quote && *p != '\n') {
+    if (quote == '`' && *p == '\\' && p[1] && p[1] != '\n') {
+      ++p;
+    }
+    ++p;
+  }
+  return *p == quote ? p + 1 : NULL;
+}
+
+/* Keep body ranges in the input for the lifetime of this translation unit. */
+static char *nasm_lines(char *src) {
+  char *dst = src;
+  while (*src) {
+    char *line = dst;
+    while (*src && *src != '\n') {
+      if (*src == ';') {
+        while (*src && *src != '\n') {
+          ++src;
+        }
+        break;
+      }
+      if (isspace((unsigned char)*src)) {
+        ++src;
+        if (dst != line && dst[-1] != ' ') {
+          *dst++ = ' ';
+        }
+      } else if (strchr("'\"`", *src)) {
+        const char *end = nasm_quote(src);
+        if (!end) {
+          return NULL;
+        }
+        while (src < end) {
+          *dst++ = *src++;
+        }
+      } else {
+        *dst++ = *src++;
+      }
+    }
+    if (*src) {
+      ++src;
+    }
+    if (dst > line && dst[-1] == ' ') {
+      --dst;
+    }
+    if (dst > line) {
+      *dst++ = 0;
+    }
+  }
+  return dst;
+}
+
+static NasmDef **nasm_lookup(NasmState *s, const char *name, size_t n, int macro) {
+  unsigned hash = 0;
+  for (size_t i = 0; i < n; i++) {
+    hash = hash * 33 + (unsigned char)name[i];
+  }
+  NasmDef **link = &s->table[hash % 1024];
+  while (*link && (!!(*link)->body != macro || !gas_equal(name, n, (*link)->name))) {
+    link = &(*link)->next;
+  }
+  return link;
+}
+
+static void nasm_remove(NasmDef **link) {
+  NasmDef *d = *link;
+  if (d) {
+    *link = d->next;
+    free(d->value);
+    free(d);
+  }
+}
+
+static NasmDef *nasm_define(NasmState *s, const char *name, size_t n,
+                            const char *value) {
+  NasmDef **link = nasm_lookup(s, name, n, !value);
+  nasm_remove(link);
+  size_t bytes = sizeof(NasmDef) + n + 1 + (value ? strlen(value) + 1 : 0);
+  if (bytes > GAS_BYTES - s->allocated) {
+    return NULL;
+  }
+  s->allocated += bytes;
+  NasmDef *d = calloc(1, sizeof *d + n + 1);
+  if (!d) {
+    return NULL;
+  }
+  memcpy(d->name, name, n);
+  if (value) {
+    d->value = malloc(strlen(value) + 1);
+    if (!d->value) {
+      free(d);
+      return NULL;
+    }
+    strcpy(d->value, value);
+  }
+  *link = d;
+  return d;
+}
+
+/* Positional parameters are pasted first (e.g. .op_i32_%1), then rescan
+ * complete tokens for lazy object-like definitions. Never rescan strings. */
+static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall *call,
+                      unsigned depth) {
+  if (depth > GAS_DEPTH) {
+    return nasm_fail(s, "recursive NASM definition", p);
+  }
+  while (*p) {
+    const char *q = p + 1, *value = p;
+    char number[40];
+    size_t n = 1;
+    if (strchr("'\"`", *p)) {
+      q = nasm_quote(p);
+      if (!q) {
+        return 0;
+      }
+      n = (size_t)(q - p);
+    } else if (call && *p == '%' && *q == '%') {
+      ++q;
+      snprintf(number, sizeof number, "..@%u.", call->serial);
+      value = number;
+      n = strlen(value);
+    } else if (call && *p == '%' && (isdigit((unsigned char)*q) || *q == '{')) {
+      int brace = *q == '{';
+      q += brace;
+      if (!isdigit((unsigned char)*q)) {
+        return 0;
+      }
+      unsigned index = 0;
+      while (isdigit((unsigned char)*q)) {
+        index = index * 10 + (*q++ - '0');
+        if (index > call->count) {
+          return nasm_fail(s, "invalid macro argument", p);
+        }
+      }
+      if (brace && *q++ != '}') {
+        return 0;
+      }
+      snprintf(number, sizeof number, "%u", call->count);
+      value = index ? call->args[index - 1] : number;
+      n = strlen(value);
+    } else if (!call && nasm_token(p) != p) {
+      q = nasm_token(p);
+      n = (size_t)(q - p);
+      NasmDef *d = *nasm_lookup(s, p, n, 0);
+      if (d) {
+        if (++s->steps > GAS_STEPS || !nasm_subst(s, b, d->value, NULL, depth + 1)) {
+          return 0;
+        }
+        p = q;
+        continue;
+      }
+    }
+    if (!gas_append(b, value, n)) {
+      return 0;
+    }
+    p = q;
+  }
+  return gas_append(b, "", 0);
+}
+
+static char *nasm_argument(char **rest) {
+  char *start = *rest, *p = start;
+  int level = 0;
+  while (*p && (level || *p != ',')) {
+    if (strchr("'\"`", *p)) {
+      p = (char *)nasm_quote(p);
+      if (!p) {
+        return NULL;
+      }
+      continue;
+    }
+    if (strchr("([{", *p)) {
+      ++level;
+    }
+    if (strchr(")]}", *p)) {
+      --level;
+    }
+    ++p;
+  }
+  if (level) {
+    return NULL;
+  }
+  *rest = *p ? (char *)gas_space(p + 1) : p;
+  while (p > start && p[-1] == ' ') {
+    --p;
+  }
+  *p = 0;
+  if (*start == '{' && p[-1] == '}') {
+    ++start;
+    p[-1] = 0;
+  }
+  return start;
+}
+
+static int nasm_condition(NasmState *s, const char *kind, const char *args,
+                          int *result) {
+  int negate = *kind == 'n';
+  kind += negate;
+  int truth = 0;
+  if (gas_word(kind, "def")) {
+    if (!*args || *nasm_token(args)) {
+      return 0;
+    }
+    truth = !!*nasm_lookup(s, args, strlen(args), 0);
+  } else {
+    GasBuffer b = {0};
+    int ok = nasm_subst(s, &b, args, NULL, 0);
+    if (ok && gas_word(kind, "idn")) {
+      char *rest = b.data, *first = nasm_argument(&rest);
+      ok = first && *rest;
+      if (ok) {
+        truth = !strcmp(first, rest);
+      }
+    } else if (ok && (!*kind || *kind == ' ')) {
+      int64_t v;
+      ok = asm_eval(b.data, &v);
+      if (ok) {
+        truth = v != 0;
+      }
+    } else {
+      ok = 0;
+    }
+    free(b.data);
+    if (!ok) {
+      return 0;
+    }
+  }
+  *result = truth != negate;
+  return 1;
+}
+
+static int nasm_definition(NasmState *s, const char *line, const char *name) {
+  const char *end = nasm_token(name), *value = gas_space(end);
+  size_t n = (size_t)(end - name);
+  if (!n || (*end && *end != ' ')) {
+    return 0;
+  }
+  if (gas_word(line, "%undef")) {
+    if (*value) {
+      return 0;
+    }
+    nasm_remove(nasm_lookup(s, name, n, 0));
+    return 1;
+  }
+  if (gas_word(line, "%define")) {
+    return !!nasm_define(s, name, n, value);
+  }
+  GasBuffer b = {0};
+  int ok = nasm_subst(s, &b, value, NULL, 0);
+  long long number = 0;
+  if (ok && gas_word(line, "%strlen")) {
+    ok = b.len >= 2 && strchr("'\"`", *b.data) && nasm_quote(b.data) == b.data + b.len;
+    if (ok) {
+      number = (long long)b.len - 2;
+    }
+  } else if (ok) {
+    int64_t v;
+    ok = asm_eval(b.data, &v);
+    if (ok) {
+      number = (long long)v;
+    }
+  }
+  free(b.data);
+  char digits[32];
+  snprintf(digits, sizeof digits, "%lld", number);
+  return ok && nasm_define(s, name, n, digits);
+}
+
+static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall *call,
+                    unsigned depth);
+
+static int nasm_statement(NasmState *s, char *line, unsigned depth) {
+  char *name = (char *)gas_space(line);
+  const char *q = nasm_token(name);
+  if (*q == ':') {
+    if (!gas_append(&s->output, name, (size_t)(q - name) + 1) ||
+        !gas_append(&s->output, "\n", 1)) {
+      return 0;
+    }
+    name = (char *)gas_space(q + 1);
+    q = nasm_token(name);
+  }
+  if (!*name) {
+    return 1;
+  }
+  NasmDef *d = *nasm_lookup(s, name, (size_t)(q - name), 1);
+  if (!d || (*q && *q != ' ')) {
+    return gas_append(&s->output, name, strlen(name)) &&
+           gas_append(&s->output, "\n", 1);
+  }
+  NasmCall call = {0};
+  call.serial = ++s->serial;
+  char *rest = (char *)gas_space(q);
+  while (*rest) {
+    if (call.count == sizeof call.args / sizeof *call.args) {
+      return 0;
+    }
+    char *arg = nasm_argument(&rest);
+    if (!arg) {
+      return 0;
+    }
+    call.args[call.count++] = arg;
+  }
+  if (call.count != d->arity) {
+    return nasm_fail(s, "wrong NASM macro argument count", name);
+  }
+  return nasm_run(s, d->body, d->end, &call, depth + 1);
+}
+
+static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall *call,
+                    unsigned depth) {
+  if (depth > GAS_DEPTH) {
+    return nasm_fail(s, "NASM macro nesting limit", "");
+  }
+  GasBranch stack[GAS_DEPTH];
+  unsigned level = 0;
+  int active = 1;
+  GasBuffer params = {0}, expanded = {0};
+  const char *line = "";
+  while (p < end) {
+    line = p;
+    p = gas_next(p);
+    if (++s->steps > GAS_STEPS) {
+      goto fail;
+    }
+    params.len = expanded.len = 0;
+    if (call) {
+      if (!nasm_subst(s, &params, line, call, 0)) {
+        goto fail;
+      }
+      line = params.data;
+    }
+    const char *args = strchr(line, ' ');
+    args = args ? gas_space(args) : line + strlen(line);
+    if (gas_word(line, "%endif")) {
+      if (!level || *args) {
+        goto fail;
+      }
+      active = stack[--level].parent;
+    } else if (gas_word(line, "%else") || !strncmp(line, "%elif", 5)) {
+      if (!level || stack[level - 1].otherwise) {
+        goto fail;
+      }
+      GasBranch *branch = &stack[level - 1];
+      active = branch->parent && !branch->taken;
+      if (gas_word(line, "%else")) {
+        if (*args) {
+          goto fail;
+        }
+        branch->otherwise = 1;
+      } else if (active && !nasm_condition(s, line + 5, args, &active)) {
+        goto fail;
+      }
+      branch->taken |= active;
+    } else if (!strncmp(line, "%if", 3)) {
+      if (level == GAS_DEPTH) {
+        goto fail;
+      }
+      int parent = active;
+      if (active && !nasm_condition(s, line + 3, args, &active)) {
+        goto fail;
+      }
+      stack[level++] = (GasBranch){parent, active, 0};
+    } else if (gas_word(line, "%macro")) {
+      const char *body = p;
+      while (p < end && !gas_word(p, "%endmacro")) {
+        p = gas_next(p);
+      }
+      if (p == end) {
+        goto fail;
+      }
+      if (active) {
+        const char *q = nasm_token(args), *count = gas_space(q);
+        char *tail;
+        unsigned long arity = strtoul(count, &tail, 10);
+        if (q == args || *q != ' ' || tail == count || *tail || arity > 32) {
+          goto fail;
+        }
+        NasmDef *d = nasm_define(s, args, (size_t)(q - args), NULL);
+        if (!d) {
+          goto fail;
+        }
+        d->body = body;
+        d->end = p;
+        d->arity = (unsigned)arity;
+      }
+      p = gas_next(p);
+    } else if (active) {
+      if (gas_word(line, "%define") || gas_word(line, "%undef") ||
+          gas_word(line, "%strlen") || gas_word(line, "%assign")) {
+        if (!nasm_definition(s, line, args)) {
+          goto fail;
+        }
+      } else if (*line == '%') {
+        nasm_fail(s,
+                  gas_word(line, "%include") ? "caller must inline NASM includes"
+                                             : "unsupported NASM directive",
+                  line);
+        goto fail;
+      } else if (!nasm_subst(s, &expanded, line, NULL, 0) ||
+                 !nasm_statement(s, expanded.data, depth)) {
+        goto fail;
+      }
+    }
+  }
+  free(params.data);
+  free(expanded.data);
+  return !level || nasm_fail(s, "missing %endif", "");
+fail:
+  nasm_fail(s, "invalid NASM expansion or limit exceeded", line);
+  free(params.data);
+  free(expanded.data);
+  return 0;
+}
+
+/* Caller supplies inlined text. Returns 1 with owned NUL-terminated source,
+ * 0 with a cleared output. The caller can redefine __OUTPUT_FORMAT__. */
+int ziran_nasm_expand(const char *text, size_t len, char **out, char *error,
+                      size_t capacity) {
+  NasmState s = {0};
+  s.error = error;
+  s.capacity = capacity;
+  if (error && capacity) {
+    *error = 0;
+  }
+  if (out) {
+    *out = NULL;
+  }
+  if (!out || !text || len >= GAS_BYTES || memchr(text, 0, len)) {
+    return nasm_fail(&s, "invalid NASM source", "");
+  }
+  char *input = malloc(len + 1);
+  if (!input) {
+    return nasm_fail(&s, "out of memory", "");
+  }
+  memcpy(input, text, len);
+  input[len] = 0;
+  char *end = nasm_lines(input);
+  int ok = end && gas_append(&s.output, "", 0) &&
+           nasm_define(&s, "__OUTPUT_FORMAT__", strlen("__OUTPUT_FORMAT__"), "elf64") &&
+           nasm_run(&s, input, end, NULL, 0);
+  for (size_t i = 0; i < sizeof s.table / sizeof *s.table; i++) {
+    while (s.table[i]) {
+      nasm_remove(&s.table[i]);
+    }
+  }
+  free(input);
+  if (ok) {
+    *out = s.output.data;
+  } else {
+    free(s.output.data);
+    nasm_fail(&s, end ? "NASM expansion failed" : "unterminated NASM string", "");
+  }
+  return ok;
+}

@@ -1,0 +1,67 @@
+/* Standalone C99 tests. With an argument, expand standard input for the
+ * Voyager differential test in nasm_voyager.py. */
+#include "../expand.inc"
+#include "../nasm_expand.inc"
+#include <assert.h>
+
+static void check(const char *text, const char *expected) {
+  char error[96], *out = NULL;
+  int ok = ziran_nasm_expand(text, strlen(text), &out, error, sizeof error);
+  if (expected && (!ok || strcmp(out, expected))) {
+    fprintf(stderr, "%s\nexpected %s\ngot %s\n", text, expected, ok ? out : error);
+    abort();
+  }
+  assert(expected ? (ok && !error[0]) : (!ok && !out && error[0]));
+  free(out);
+}
+
+int main(int argc, char **argv) {
+  (void)argv;
+  (void)asm_expand;
+  if (argc > 1) {
+    GasBuffer b = {0};
+    char chunk[8192], error[256], *out = NULL;
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof chunk, stdin))) {
+      if (!gas_append(&b, chunk, n)) {
+        free(b.data);
+        return 1;
+      }
+    }
+    int ok = ziran_nasm_expand(b.data ? b.data : "", b.len, &out, error, sizeof error);
+    if (ok) {
+      fputs(out, stdout);
+    } else {
+      fprintf(stderr, "%s\n", error);
+    }
+    free(b.data);
+    free(out);
+    return !ok;
+  }
+  check("", "");
+  check("%define MASK 0x08\nand al, ~MASK", "and al, ~0x08\n");
+  check("%ifndef ABI\r\n%define ABI\n%define H (A + B)\n%define A 30\n%define B "
+        "44\n%endif\n%ifndef ABI\n%error duplicate\n%endif\nmov eax, H ; H\n",
+        "mov eax, (30 + 44)\n");
+  check("%macro entry 2\n%1:\n%strlen len %2\ndb len, %2\n%endmacro\nentry st_1, "
+        "':a,b;c'\nentry st_2, \"\"",
+        "st_1:\ndb 6, ':a,b;c'\nst_2:\ndb 0, \"\"\n");
+  check("%macro inner 0\njnz %%n\n%%n:\n%endmacro\n%macro cmp32 "
+        "2\n.op_i32_%1:\ninner\n%2 al\n%endmacro\nroot: cmp32 eq, sete\ninner",
+        "root:\n.op_i32_eq:\njnz ..@2.n\n..@2.n:\nsete al\njnz ..@3.n\n..@3.n:\n");
+  check("%ifidn __OUTPUT_FORMAT__, elf64\n%assign N 1 + 2\n%if N == 4\nbad\n%elif N == "
+        "3\ndb '\\', ';'\n%else\nbad\n%endif\n%endif\n%undef N\n%ifdef N\nbad\n%endif",
+        "db '\\', ';'\n");
+  check("%if 0\n%if 1/0\n%error skipped\n%endif\n%endif", "");
+  check("%macro loop 0\nloop\n%endmacro\nloop", NULL);
+  check("%define A B\n%define B A\ndb A", NULL);
+  check("%macro m 2\n%endmacro\nm 1", NULL);
+  check("%include 'abi.inc'", NULL);
+  check("%if 1", NULL);
+  check("%endif", NULL);
+  check("%macro m 0", NULL);
+  check("db 'x", NULL);
+  char *out = NULL, error[4];
+  assert(!ziran_nasm_expand("a\0b", 3, &out, error, sizeof error) && !out && !error[3]);
+  return 0;
+}
