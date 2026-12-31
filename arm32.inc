@@ -15,7 +15,7 @@ typedef struct {
   int count, line, close, write, thumb, atomic;
   int file, binding, tls;
   int table_owner, table_target, alias, redirect;
-  unsigned address, pc, common_size, common_align;
+  unsigned address, pc, common_size, common_align, got_slot;
 } a32_line;
 
 typedef struct {
@@ -29,7 +29,7 @@ typedef struct {
   a32_line *lines;
   int count, index, entry, it[4], left;
   uint64_t externals;
-  unsigned tp, tls_align;
+  unsigned tp, tls_align, got_base;
   int exclusive;
   char *out;
   size_t size, cap;
@@ -777,11 +777,12 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
       }
       A32_OUT("r%d=t;", d);
     } else {
-      int i = a32_lookup(s, a[1]);
-      if (i < 0 || s->lines[i].tls) {
+      /* GCC addresses successive literal words as .Lpool+4, .Lpool+8. */
+      unsigned address;
+      if (!a32_data_address(s, a[1], &address, 0) || address > 65536u - width) {
         return 0;
       }
-      A32_OUT("addr=%u;", s->lines[i].address);
+      A32_OUT("addr=%u;", address);
       if (!a32_transfer(s, 1, d, width, width < 4 && op[3] == 's')) {
         return 0;
       }
@@ -1363,6 +1364,51 @@ static int a32_relative_entry(a32_state *s, const char *expr, int width,
   return 1;
 }
 
+/* Both GOT_PREL and GOT_BREL reference the same pointer-sized slot for a
+ * definition. Look it up in the referencing unit so private names stay local. */
+static int a32_got_slot(a32_state *s, int i, unsigned *next, unsigned *value) {
+  if (i >= 0 && s->lines[i].got_slot) {
+    *value = s->lines[i].got_slot;
+    return 1;
+  }
+  if (*next > 32764) {
+    return 0;
+  }
+  for (int b = 0; b < 4; b++) {
+    A32_OUT("mem[%u]=%u;", *next + b, (*value >> (8 * b)) & 255);
+  }
+  *value = *next;
+  if (i >= 0) {
+    s->lines[i].got_slot = *next;
+  }
+  *next += 4;
+  return 1;
+}
+
+/* GCC loads _GLOBAL_OFFSET_TABLE_ relative to an ADD's PC, then uses
+ * symbol(GOT) to fetch a pointer or symbol(GOTOFF) for a direct address. */
+static int a32_got_offset(a32_state *s, const char *expr, unsigned *next,
+                          unsigned *value) {
+  char symbol[256], kind[16];
+  int end = 0;
+  if (sscanf(expr, "%255[^(](%15[^)])%n", symbol, kind, &end) != 2 || !end ||
+      expr[end] || !a32_in("GOT GOTOFF", kind) ||
+      (!strchr("._$", *symbol) && !isalpha((unsigned char)*symbol))) {
+    return 0;
+  }
+  int i = a32_lookup(s, symbol);
+  if ((i < 0 && !a32_external(s, symbol) &&
+       a32_binding_kind(s, symbol, s->lines[s->index].file) != A32_WEAK) ||
+      !a32_constant(s, symbol, value)) {
+    return 0;
+  }
+  if (!strcmp(kind, "GOT") && !a32_got_slot(s, i, next, value)) {
+    return 0;
+  }
+  *value -= s->got_base;
+  return 1;
+}
+
 /* Clang pools contain symbol-(anchor+bias), or a GOT_PREL relocation
  * where the assembler also subtracts the pool location. Pair the offset
  * with the synthetic PC of the anchored instruction, independent of width. */
@@ -1390,6 +1436,8 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
     *value = !strcmp(kind, "TLSLDM")
                  ? 0
                  : s->lines[target].address - s->tp - (dynamic ? s->tls_align : 0);
+  } else if (!got && !strcmp(symbol, "_GLOBAL_OFFSET_TABLE_")) {
+    *value = s->got_base;
   } else if ((got && strcmp(kind, "GOT_PREL")) || !a32_constant(s, symbol, value)) {
     return 0;
   }
@@ -1406,7 +1454,7 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   if (got) {
     int j = a32_lookup(s, place);
     if (j < 0 || s->lines[j].address != s->lines[s->index].address ||
-        *next > (dynamic ? 32760u : 32764u)) {
+        (dynamic && *next > 32760u)) {
       return 0;
     }
     /* A statically linked TLS index contains module 1 and an offset
@@ -1416,11 +1464,13 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
       A32_OUT("mem[%u]=1;", slot);
       *next += 4;
     }
-    for (int b = 0; b < 4; b++) {
-      A32_OUT("mem[%u]=%u;", *next + b, (*value >> (8 * b)) & 255);
+    int definition = !strcmp(kind, "GOT_PREL") ? a32_lookup(s, symbol) : -1;
+    if (!a32_got_slot(s, definition, next, value)) {
+      return 0;
     }
-    *value = slot;
-    *next += 4;
+    if (dynamic) {
+      *value = slot;
+    }
   }
   ins->pc = 65536u + 4u * i + (ins->thumb ? 4 : 8);
   *value -= ins->pc;
@@ -1634,6 +1684,7 @@ static int a32_generate(a32_state *s) {
   }
   unsigned tls_end = pos;
   unsigned next = (pos + 3) & ~3u;
+  s->got_base = next;
   /* Label-only lines take the address of the following statement. */
   int code = 0;
   for (int i = s->count - 1; i >= 0; i--) {
@@ -1672,6 +1723,7 @@ static int a32_generate(a32_state *s) {
       if (!a32_constant(s, l->arg[j], &value) &&
           !a32_relative_entry(s, l->arg[j], width, &value) &&
           (width != 4 || (!a32_tls_offset(s, l->arg[j], &value) &&
+                          !a32_got_offset(s, l->arg[j], &next, &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {
         return 0;
       }
