@@ -24,6 +24,7 @@ static int lower_files_prelude(Assembler *a) {
         unsigned slot = (unsigned)fd - 3;
         return slot < 64 && guest_kind[slot] ? (int)slot : -1;
       }
+      static MapFile *shared_fd[64];
       static FileWord file_pos[64];
       static unsigned file_flags[64];
       enum { FILE_ACCESS = 3, FILE_CREATE = 64, FILE_EXCL = 128, FILE_TRUNC = 512,
@@ -272,6 +273,10 @@ static int lower_files_prelude(Assembler *a) {
           len = file_fetch(fd, buf, count, pos);
           for (int i = 0; i < len; ++i) mem_access(st, p+i, 1, 1, buf[i]);
         }
+        if (writing && len > 0 && shared_fd[slot] && pos + len > shared_fd[slot]->size) {
+          shared_fd[slot]->size = pos + len;
+          memset(shared_fd[slot]->tail, 0, 4096);
+        }
         if (len > 0 && !positioned) {
           file_pos[slot] = append ? file_tell(fd) : pos + len;
         }
@@ -323,13 +328,19 @@ static int lower_files_prelude(Assembler *a) {
         if (nr == 77) {
           if (!(file_flags[slot] & FILE_ACCESS) || (p >> 63)) return 0ULL - EINVAL;
           if (p > 9007199254740991ULL) return 0ULL - EOVERFLOW;
-          return file_resize(guest_handle[slot], p);
+          e = file_resize(guest_handle[slot], p);
+          if (!e && shared_fd[slot] && shared_fd[slot]->size != p) {
+            shared_fd[slot]->size = p;
+            memset(shared_fd[slot]->tail, 0, 4096);
+          }
+          return e;
         }
         if (nr == 74) return file_sync(guest_handle[slot]);
         if (nr == 8) return file_seek(slot, p, (unsigned)n);
         if (nr == 5) return file_stat_out(st, p, guest_handle[slot], NULL);
         if (nr == 3) {
           guest_kind[slot] = 0;
+          shared_fd[slot] = NULL;
           return map_file_close(slot);
         }
         return 0ULL - ENOSYS;
