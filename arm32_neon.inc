@@ -345,6 +345,20 @@ static int a32_neon_fp_lane(a32_state *s, const char *op) {
             "else{vp=real_value(va,32);vq=real_value(vb,32);"
             "R[vi]=vp==vq?(va%s vb):vp%s vq?va:vb;}",
             minimum ? "|" : "&", minimum ? "<" : ">");
+  } else if (a32_in("vrecps vrsqrts", op)) {
+    /* ARMv7 rounds the product separately. Zero times infinity yields the
+     * refinement constant, including when an input flushed to zero. */
+    int root = !strcmp(op, "vrsqrts");
+    A32_OUT("va=a64_input(va,32);vb=a64_input(vb,32);"
+            "if((!(va&0x7fffffffU)&&(vb&0x7fffffffU)==0x7f800000U)||"
+            "(!(vb&0x7fffffffU)&&(va&0x7fffffffU)==0x7f800000U))R[vi]=%s;"
+            "else{R[vi]=a32_calc(va,vb,0,32,2);"
+            "R[vi]=a32_calc(%s,R[vi]^0x80000000U,0,32,1);",
+            root ? "0x3fc00000U" : "0x40000000U", root ? "0x40400000U" : "0x40000000U");
+    if (root) {
+      A32_OUT("R[vi]=a32_calc(R[vi],0x3f000000U,0,32,2);");
+    }
+    A32_OUT("}");
   } else if (a32_in("vadd vsub vabd", op)) {
     A32_OUT("R[vi]=a32_calc(va,vb%s,0,32,1)%s;",
             !strcmp(op, "vadd") ? "" : "^0x80000000U",

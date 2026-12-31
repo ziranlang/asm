@@ -470,7 +470,7 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   char *alias[3];
   if (fp && count == 2 && (!a32_in("vclt vcle", op) || *a[1] == '#') &&
       a32_in("vadd vsub vmul vdiv vabd vmax vmin vceq vcgt vcge vclt vcle vacgt vacge "
-             "vaclt vacle",
+             "vaclt vacle vrecps vrsqrts",
              op)) {
     alias[0] = alias[1] = a[0];
     alias[2] = a[1];
