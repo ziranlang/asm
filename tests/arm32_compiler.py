@@ -21,6 +21,37 @@ __attribute__((weak)) unsigned long long __aeabi_idivmod(int x, int y) {
 __attribute__((weak)) unsigned long long __aeabi_uidivmod(unsigned x, unsigned y) {
     return (x / y) | ((unsigned long long)(x % y) << 32);
 }
+// Independent restoring division, with no dependency on a target runtime.
+void reference_pairs(u64 *pair, unsigned sign) {
+    u64 x = pair[0], y = pair[1], q = 0, r = 0;
+    unsigned xn = sign && (x >> 63), yn = sign && (y >> 63);
+    if (xn) x = -x;
+    if (yn) y = -y;
+    for (unsigned i = 0; i < 64; i++) {
+        r = (r << 1) | (x >> 63);
+        x <<= 1;
+        q <<= 1;
+        if (r >= y) { r -= y; q++; }
+    }
+    pair[0] = xn != yn ? -q : q;
+    pair[1] = xn ? -r : r;
+}
+'''
+PAIR_ABI = b'''
+.global __aeabi_ldivmod, __aeabi_uldivmod
+.type __aeabi_ldivmod,%function
+.type __aeabi_uldivmod,%function
+__aeabi_ldivmod:
+    push {r0-r4,lr}
+    mov r1,#1
+    b .Ldivide
+__aeabi_uldivmod:
+    push {r0-r4,lr}
+    mov r1,#0
+.Ldivide:
+    mov r0,sp
+    bl reference_pairs
+    pop {r0-r4,pc}
 '''
 PREFETCH = b'''
 extern int getchar(void);
@@ -58,7 +89,7 @@ BAD = tuple(TABLE.replace(old, new) for old, new in (
     ('.byte', '.short'), ('tbb', 'tbh'), ('.byte', 'nop; .byte'),
     ('(dest-(anchor+4))/2', '3'), ('[pc,r0]', '[pc,r0]!'),
 )) + ('bl __aeabi_llasr', 'bl __aeabi_llsl,r2', 'b __aeabi_llsr+4',
-       'bl __aeabi_div', 'b __aeabi_uidivmods', 'bl __aeabi_idiv,r0',
+       'b __aeabi_ldiv', 'bl __aeabi_uldivmod,r3', 'bl __aeabi_div', 'b __aeabi_uidivmods', 'bl __aeabi_idiv,r0',
        'cbz r0,__aeabi_uidiv', 'bl __aeabi_idiv(PLT)+4',
        'bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
        'bx lr; tab: .long main-tab-4', 'bx lr; tab: .long main-tab+1',
@@ -89,6 +120,30 @@ def check(tmp, mode, text, expected):
 def compile_c(mode, opt, source, pic='-fPIC'):
     return run(CLANG + ['-m' + mode, opt, pic, '-S', '-x', 'c', '-', '-o', '-'],
                input=source, check=True, stdout=-1).stdout
+
+
+def long_divisions(tmp, mode):
+    mask = (1 << 64) - 1
+    for sign in (True, False):
+        kind = 'long long' if sign else 'unsigned long long'
+        for op in ('/', '%'):
+            source = ('extern int getchar(void);int main(void){'
+                      f'{kind} x=getchar()*0x123456789abcdefULL;'
+                      f'{kind} y=(getchar()-127LL)*0x100000001LL+3;'
+                      f'unsigned long long z=x{op}y;return z^(z>>32);}}').encode()
+            text = compile_c(mode, '-O2', source)
+            assert (b'__aeabi_ldivmod' if sign else b'__aeabi_uldivmod') in text
+            expected = {}
+            for a, b in ((0, 1), (1, 127), (128, 127), (128, 128), (255, 125), (8, 99), (18, 255)):
+                x, y = (a * 0x123456789abcdef) & mask, (b - 127) * 0x100000001 + 3
+                if sign and x >> 63:
+                    x -= 1 << 64
+                if not sign:
+                    y &= mask
+                q = abs(x) // abs(y) * (-1 if (x < 0) != (y < 0) else 1)
+                z = q if op == '/' else x - q * y
+                expected[bytes([a, b])] = (z ^ (z >> 32)) & 255
+            check(tmp, mode, text, expected)
 
 
 def shifts(tmp, mode):
@@ -142,7 +197,7 @@ __aeabi_idiv:
 def suite(tmp):
     run(CLANG + ['-mcpu=cortex-a15', '-O2', '-x', 'c', '-c', '-', '-o', tmp / 'div.o'],
         input=EABI_REF, check=True)
-    run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
+    run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START + PAIR_ABI, check=True)
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',
          '-o', tmp / 'lower'], check=True)
     for statement in BAD:
@@ -166,6 +221,7 @@ def suite(tmp):
     expected[b'\xff\x00'] = 37
     check(tmp, 'thumb', text, expected)
     for mode in ('arm', 'thumb'):
+        long_divisions(tmp, mode)
         shifts(tmp, mode)
         divisions(tmp, mode)
         for opt in ('-O2', '-Oz'):

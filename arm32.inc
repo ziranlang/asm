@@ -333,14 +333,16 @@ enum {
   A32_UIDIVMOD,
   A32_LLSL,
   A32_LLSR,
-  A32_LASR
+  A32_LASR,
+  A32_LDIVMOD,
+  A32_ULDIVMOD
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
   static const char *const names[] = {
-      "putchar",       "getchar",         "__aeabi_idiv",
-      "__aeabi_uidiv", "__aeabi_idivmod", "__aeabi_uidivmod",
-      "__aeabi_llsl",  "__aeabi_llsr",    "__aeabi_lasr"};
+      "putchar",         "getchar",          "__aeabi_idiv",    "__aeabi_uidiv",
+      "__aeabi_idivmod", "__aeabi_uidivmod", "__aeabi_llsl",    "__aeabi_llsr",
+      "__aeabi_lasr",    "__aeabi_ldivmod",  "__aeabi_uldivmod"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -1419,6 +1421,23 @@ static int a32_generate(a32_state *s) {
       A32_OUT("t=x%sr2;", i == A32_LLSL ? "<<" : ">>");
     }
     A32_OUT("r0=t&4294967295u;r1=t>>32;r15=r14;goto dispatch;}\n");
+  }
+  /* Long divmod consumes two register pairs and returns both pairs. Use
+   * unsigned magnitudes so negating the most negative operand is defined. */
+  for (int i = A32_LDIVMOD; i <= A32_ULDIVMOD; i++) {
+    if (!(s->externals & (1u << i))) {
+      continue;
+    }
+    A32_OUT("if(r15==%d){x=r0|(r1<<32);y=r2|(r3<<32);if(!y)abort();", 131072 + 4 * i);
+    if (i == A32_LDIVMOD) {
+      A32_OUT("h=(x^y)>>63;k=x>>63;if(k)x=0ull-x;if(y>>63)y=0ull-y;");
+    }
+    A32_OUT("t=x/y;x-=t*y;");
+    if (i == A32_LDIVMOD) {
+      A32_OUT("if(h)t=0ull-t;if(k)x=0ull-x;");
+    }
+    A32_OUT("r0=t&4294967295u;r1=t>>32;r2=x&4294967295u;r3=x>>32;"
+            "r15=r14;goto dispatch;}\n");
   }
   A32_OUT("abort();return 1;}\n");
   return 1;
