@@ -5,6 +5,14 @@ import tempfile
 from portable import COMPILER, READER, RUNNER, run
 
 CASES = {
+    'clang_pack': 'mov x9,x30; movi v0.8h,#129; movi v1.8h,#7; bl pack; mov x30,x9; umov w0,v0.b[6]',
+    'lane_pair': 'mov w1,#0x3129; str w1,[sp,#-16]!; ld2 {v31.b,v0.b}[15],[sp]; add sp,sp,#16; umov w0,v0.b[15]',
+    'table': 'movi v31.16b,#13; movi v0.16b,#29; movi v1.16b,#31; tbl v0.16b,{v31.16b,v0.16b},v1.16b; umov w0,v0.b[15]',
+    'table_bound': 'movi v1.16b,#16; movi v0.16b,#37; tbx v0.8b,{v1.16b},v1.8b; tbl v2.8b,{v0.16b},v1.8b; add v0.8b,v0.8b,v2.8b; umov w0,v0.b[7]',
+    'interleave': 'sub sp,sp,#32; movi v0.8h,#17; movi v1.8h,#41; st2 {v0.8h,v1.8h},[sp]; ldr q2,[sp,#16]; add sp,sp,#32; umov w0,v2.h[5]',
+    'deinterleave': 'movi v0.16b,#17; movi v1.16b,#33; stp q0,q1,[sp,#-32]!; ld4 {v2.8b,v3.8b,v4.8b,v5.8b},[sp],#32; addv b0,v5.8b; umov w0,v0.b[0]',
+    'replicate': 'mov w1,#0x2137; str w1,[sp,#-16]!; ld2r {v0.16b,v1.16b},[sp]; add sp,sp,#16; umov w0,v1.b[15]',
+    'lane_memory': 'sub sp,sp,#16; movi v0.8h,#11; movi v1.8h,#39; st1 {v0.h}[5],[sp]; ld1 {v1.h}[7],[sp]; add sp,sp,#16; addv h0,v1.8h; umov w0,v0.h[0]',
     'long_high': 'movi v0.16b,#1; mov w1,#-7; ins v0.b[13],w1; sxtl2 v0.8h,v0.16b; smov w0,v0.h[5]; neg w0,w0',
     'long_mul': 'movi v0.8h,#9; movi v1.8b,#253; smlsl v0.8h,v1.8b,v1.8b; umov w0,v0.b[0]',
     'long_shift': 'movi v0.4s,#255; ushll2 v0.2d,v0.4s,#31; umov w0,v0.b[12]',
@@ -41,7 +49,10 @@ CASES = {
     'stack': 'movi v0.16b,#33; movi v1.16b,#78; stp q0,q1,[sp,#-32]!; ldp q1,q0,[sp],#32; umov w0,v0.b[13]',
     'list': 'sub sp,sp,#32; movi v0.16b,#33; movi v1.16b,#78; st1 {v0.16b,v1.16b},[sp]; ld1 {v2.16b,v3.16b},[sp],#32; umov w0,v3.b[13]',
 }
-REJECT = ('xtn2 v1.8b,v0.8h', 'sxtl v1.8h,v0.16b', 'saddl2 v0.8h,v1.8b,v2.8b',
+REJECT = ('tbl v0.16b,{v1.8b},v0.16b', 'tbx v1.8b,{v0.16b,v2.16b},v1.8b',
+          'ld3 {v0.4s,v1.4s},[sp]', 'ld1r {v0.4s},[sp],#16', 'st1 {v0.b}[16],[sp]',
+          'ld2 {v0.8b,v1.8b},[sp,#16]', 'st2 {v0.8b,v1.8b},[sp],#8',
+          'xtn2 v1.8b,v0.8h', 'sxtl v1.8h,v0.16b', 'saddl2 v0.8h,v1.8b,v2.8b',
           'uqshrn v0.8b,v1.8h,#0', 'shrn v0.8b,v1.8h,#9', 'sqxtn2 b0,h0',
           'fcvtn v0.4s,v1.2d', 'frinta v0.8h,v1.8h', 'fcvtau x0,v1.2d',
           'add v1.4s,v2.4s,v3.8h', 'umov w0,v1.b[16]', 'fmov d32,#1.0',
@@ -60,6 +71,15 @@ def main():
         ref = tmp / 'ref'
         for name, body in CASES.items():
             source = '.arch armv8-a\n.text\n.global main\nmain:\n' + body.replace('; ', '\n') + '\nret\n'
+            if name == 'clang_pack':
+                source += check('clang-19', '--target=aarch64-linux-gnu', '-ffreestanding',
+                                '-O2', '-S', '-x', 'c', '-o', '-', '-', input=b"""
+#include <arm_neon.h>
+uint8x8_t pack(int16x8_t a, int16x8_t b) {
+    return vqrshrun_n_s16(vqaddq_s16(a, b), 4);
+}
+""").decode()
+                source += '\n.text\n'
             wrapper = '.global _start\n_start:\nbl main\nmov x8,#93\nsvc #0\n'
             check('clang-19', '--target=aarch64-linux-gnu', '-nostdlib', '-static',
                   '-fuse-ld=lld-19', '-x', 'assembler', '-', '-o', ref,
@@ -75,6 +95,9 @@ def main():
             assert (actual.returncode, actual.stdout, actual.stderr) == (
                 expected.returncode, b'', b''), (name, expected, actual)
         for body in REJECT:
+            invalid = run('clang-19', '--target=aarch64-linux-gnu', '-c', '-x',
+                          'assembler', '-', '-o', tmp / 'invalid.o', input=(body + '\n').encode())
+            assert invalid.returncode > 0, body
             src, image = tmp / 'invalid.arm64.s', tmp / 'invalid.zx'
             src.write_text('main:\n' + body + '\nret\n')
             result = run(COMPILER, 'build', src, '--target', 'zx', '-o', image)
