@@ -66,6 +66,17 @@ template_start: .zero 4
 __aeabi_read_tp:
     mrc p15,0,r0,c13,c0,3
     bx lr
+.global __tls_get_addr
+.type __tls_get_addr,%function
+__tls_get_addr:
+    ldr r1,[r0]
+    cmp r1,#1
+    bne 9b
+    ldr r0,[r0,#4]
+    ldr r1,=template_start
+    ldr r1,[r1]
+    add r0,r0,r1
+    bx lr
 7:
 '''
 DEFS = '''
@@ -84,7 +95,10 @@ extern int readback(void),update(int),getchar(void);
 int main(void){int x=getchar();int a=readback();int b=update(x);int c=update(7);
     return a+3*b+5*c+readback();}
 '''
-BAD = ('anchor: add r0,pc,r1; here: .long main(GOTTPOFF)-((anchor+8)-here)',
+BAD = ('bl __tls_get_addr', 'anchor: add r0,pc,r0; here: .long main(TLSGD)-((anchor+8)-here)',
+       'anchor: add r0,pc,r0; here: .long missing(TLSGD)-((anchor+8)-here)',
+       'anchor: add r0,pc,r0; here: .long t(TLSGD)-((anchor+8)-here)+4; .tbss; t: .zero 4',
+       'anchor: add r0,pc,r1; here: .long main(GOTTPOFF)-((anchor+8)-here)',
        'anchor: ldr r1,[pc,r1]; here: .long t(GOTTPOFF)-((anchor+4)-here); .tbss; t: .zero 4',
        'anchor: ldr r1,[pc,r1]; here: .long t(GOT_PREL)-((anchor+8)-here); .tbss; t: .zero 4',
        'anchor: ldr r1,[pc,r1]; here: .long t(GOTTPOFF)-((anchor+8)-anchor); .tbss; t: .zero 4',
@@ -100,14 +114,17 @@ def units(mode, model, tp):
     update = compile_unit(mode, UPDATE, '-ftls-model=' + model, '-mtp=' + tp)
     definitions = compile_unit(other, DEFS, '-ftls-model=local-exec', '-mtp=' + tp)
     assert (b'__aeabi_read_tp' if tp == 'soft' else b'\tmrc\t') in definitions
-    assert (b'(TPOFF)' if model == 'local-exec' else b'(GOTTPOFF)') in update
+    token = {'local-exec': b'(TPOFF)', 'initial-exec': b'(GOTTPOFF)'}.get(model, b'(TLSGD)')
+    assert token in update
+    if token == b'(TLSGD)':
+        assert b'__tls_get_addr' in update
     return [compile_unit(mode, MAIN), update, definitions]
 
 
 def reentry(tmp, mode):
     source = compile_unit(mode, '''
-_Thread_local volatile int initialized=17, zero;
-int main(void){initialized+=9;zero++;return initialized+zero;}
+_Thread_local volatile int initialized=17, zero[8];
+int main(void){initialized+=9;zero[3]++;return initialized+zero[3];}
 ''', '-ftls-model=initial-exec')
     code = run([tmp / 'lower'], input=source, check=True, stdout=-1).stdout
     # Run twice inside a single process and a single ZX invocation. A static
@@ -136,7 +153,7 @@ def suite(tmp):
     count = 0
     for mode in ('arm', 'thumb'):
         reentry(tmp, mode)
-        for model in ('local-exec', 'initial-exec'):
+        for model in ('local-exec', 'initial-exec', 'global-dynamic', 'local-dynamic'):
             for tp in ('soft', 'cp15'):
                 group = units(mode, model, tp)
                 count += verify(tmp, group, (0, 1, 9, 127, 255))

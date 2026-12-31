@@ -343,7 +343,8 @@ enum {
   A32_MEMCMP,
   A32_BCMP,
   A32_MEMCHR,
-  A32_READ_TP
+  A32_READ_TP,
+  A32_TLS_GET_ADDR
 };
 
 static unsigned a32_external(a32_state *s, const char *name) {
@@ -358,7 +359,7 @@ static unsigned a32_external(a32_state *s, const char *name) {
       "__aeabi_memcpy8", "__aeabi_memmove",  "__aeabi_memmove4", "__aeabi_memmove8",
       "__aeabi_memset",  "__aeabi_memset4",  "__aeabi_memset8",  "__aeabi_memclr",
       "__aeabi_memclr4", "__aeabi_memclr8",  "memcmp",           "bcmp",
-      "memchr",          "__aeabi_read_tp"};
+      "memchr",          "__aeabi_read_tp",  "__tls_get_addr"};
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i])) {
       s->externals |= 1u << i;
@@ -1314,12 +1315,13 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   if (!end || expr[end] || i < 0 || s->lines[i].tls) {
     return 0;
   }
-  if (got && !strcmp(kind, "GOTTPOFF")) {
+  int dynamic = got && !strcmp(kind, "TLSGD");
+  if (dynamic || (got && !strcmp(kind, "GOTTPOFF"))) {
     int target = a32_lookup(s, symbol);
     if (target < 0 || !s->lines[target].tls) {
       return 0;
     }
-    *value = s->lines[target].address - s->tp;
+    *value = s->lines[target].address - s->tp - (dynamic ? s->tls_align : 0);
   } else if ((got && strcmp(kind, "GOT_PREL")) || !a32_constant(s, symbol, value)) {
     return 0;
   }
@@ -1335,13 +1337,21 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   }
   if (got) {
     int j = a32_lookup(s, place);
-    if (j < 0 || s->lines[j].address != s->lines[s->index].address || *next > 32764) {
+    if (j < 0 || s->lines[j].address != s->lines[s->index].address ||
+        *next > (dynamic ? 32760u : 32764u)) {
       return 0;
+    }
+    /* A statically linked TLS index contains module 1 and an offset
+     * relative to its template, excluding the thread control block. */
+    unsigned slot = *next;
+    if (dynamic) {
+      A32_OUT("mem[%u]=1;", slot);
+      *next += 4;
     }
     for (int b = 0; b < 4; b++) {
       A32_OUT("mem[%u]=%u;", *next + b, (*value >> (8 * b)) & 255);
     }
-    *value = *next;
+    *value = slot;
     *next += 4;
   }
   ins->pc = 65536u + 4u * i + (ins->thumb ? 4 : 8);
@@ -1544,6 +1554,7 @@ static int a32_generate(a32_state *s) {
   } else {
     s->tp = (pos + 7) & ~7u;
   }
+  unsigned tls_end = pos;
   unsigned next = (pos + 3) & ~3u;
   /* Label-only lines take the address of the following statement. */
   int code = 0;
@@ -1676,6 +1687,21 @@ static int a32_generate(a32_state *s) {
   if (s->externals & (1u << A32_READ_TP)) {
     A32_OUT("if(r15==%d){r0=%u;r15=r14;goto dispatch;}\n", 131072 + 4 * A32_READ_TP,
             s->tp);
+  }
+  if (s->externals & (1u << A32_TLS_GET_ADDR)) {
+    unsigned base = s->tp + s->tls_align;
+    if (!s->tls_align || tls_end <= base) {
+      return 0;
+    }
+    A32_OUT("if(r15==%d){if(r0>65528)abort();addr=r0;", 131072 + 4 * A32_TLS_GET_ADDR);
+    if (!a32_transfer(s, 1, 0, 4, 0)) {
+      return 0;
+    }
+    A32_OUT("if(r0!=1)abort();addr+=4;");
+    if (!a32_transfer(s, 1, 0, 4, 0)) {
+      return 0;
+    }
+    A32_OUT("if(r0>=%u)abort();r0+=%u;r15=r14;goto dispatch;}\n", tls_end - base, base);
   }
   if (!a32_memory_calls(s)) {
     return 0;
