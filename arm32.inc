@@ -176,8 +176,8 @@ static int a32_parse(a32_state *s, char *src) {
     }
     /* Structured transfers distinguish Dn, Dn[lane] and Dn[]. Keep the
      * punctuation until the NEON register list and address are parsed. */
-    if ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) &&
-        l->op[3] >= '1' && l->op[3] <= '4') {
+    if ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) && l->op[3] >= '1' &&
+        l->op[3] <= '4') {
       l->arg[l->count++] = a32_skip(p);
       continue;
     }
@@ -1001,8 +1001,19 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
 
 static int a32_generate(a32_state *s) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
-  const char *helpers[] = {vector_helpers, vector_fp_helpers};
-  for (int i = 0; i < 2; i++) {
+  const char *helpers[] = {
+      vector_helpers,    vector_fp_helpers, "static unsigned a64_fpcr,a64_fpsr;\n",
+      a64_fp_exact_code, a64_fp_round_code, a64_fp_status_code,
+      a32_vfp_code};
+  size_t helper_count = 2;
+  for (int i = 0; i < s->count; i++) {
+    const char *op = s->lines[i].op;
+    if (op && *op == 'v' && strstr(op, ".f")) {
+      helper_count = sizeof helpers / sizeof *helpers;
+      break;
+    }
+  }
+  for (size_t i = 0; i < helper_count; i++) {
     const char *p = helpers[i];
     size_t remaining = strlen(p);
     while (remaining) {
