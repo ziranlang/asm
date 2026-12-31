@@ -1281,9 +1281,11 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
   }
 }
 
-/* A32 PIC jump tables hold a signed displacement from the table to a
- * code label. ADR and ADD PC use these same guest addresses. */
-static int a32_relative_word(a32_state *s, const char *expr, unsigned *value) {
+/* PIC switch tables use a data base. GNU computed gotos also subtract
+ * two block labels and can load the displacement with LDRSB or LDRSH.
+ * Reject narrow differences that would truncate a guest dispatch key. */
+static int a32_relative_entry(a32_state *s, const char *expr, int width,
+                              unsigned *value) {
   char target[256], table[256];
   int end = 0;
   if (sscanf(expr, "%255[^-]-%255[^-]%n", target, table, &end) != 2 || expr[end]) {
@@ -1291,10 +1293,22 @@ static int a32_relative_word(a32_state *s, const char *expr, unsigned *value) {
   }
   int i = a32_lookup(s, target), j = a32_lookup(s, table);
   if (i < 0 || j < 0 || s->lines[i].address != 65536u + 4u * i + s->lines[i].thumb ||
-      s->lines[j].tls || s->lines[j].address >= 32768) {
+      s->lines[j].tls) {
     return 0;
   }
-  *value = s->lines[i].address - s->lines[j].address;
+  a32_line *base = &s->lines[j];
+  if (base->address >= 32768 || width < 4) {
+    if (base->address != 65536u + 4u * j + base->thumb ||
+        base->file != s->lines[i].file || base->thumb != s->lines[i].thumb) {
+      return 0;
+    }
+    int delta = 4 * (i - j);
+    if ((width == 1 && (delta < -128 || delta > 127)) ||
+        (width == 2 && (delta < -32768 || delta > 32767))) {
+      return 0;
+    }
+  }
+  *value = s->lines[i].address - base->address;
   return 1;
 }
 
@@ -1595,8 +1609,8 @@ static int a32_generate(a32_state *s) {
     for (int j = 0; j < l->count; j++) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
+          !a32_relative_entry(s, l->arg[j], width, &value) &&
           (width != 4 || (!a32_tls_offset(s, l->arg[j], &value) &&
-                          !a32_relative_word(s, l->arg[j], &value) &&
                           !a32_pool(s, l->arg[j], &next, &value)))) {
         return 0;
       }
