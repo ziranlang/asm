@@ -560,21 +560,30 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
     }
     a64_emit(u, "a=r%d+%lluULL;", base, (unsigned long long)offset);
   } else if (*v[i] != '[') {
-    if (!load || pair || n != 2) {
+    int literal = *v[i] == '=', word = a64_word_reg(v[0]);
+    if (n != 2 || !a64_is(op, literal ? "ldr" : "ldr ldrsw") ||
+        !a64_gpr(v[0], word && !sign ? 32 : 64)) {
       return 0;
     }
-    int literal = *v[i] == '=';
     char *s = v[i] + literal;
-    a64_label *l = a64_lookup(u, s);
-    if (l) {
-      a64_emit(u, "a=%u;", l->pc);
-    } else if (!literal || !a64_value(u, s, "a")) {
-      return 0;
+    uint64_t value;
+    unsigned address;
+    if (literal && a64_immediate(u, s, &value)) {
+      if (word && value > UINT32_MAX && value < 0xffffffff80000000ULL) {
+        return 0;
+      }
+    } else {
+      if (!a64_reloc(u, s, 0, &address) || (!literal && (address & 3))) {
+        return 0;
+      }
+      value = address;
     }
     if (literal) {
-      a64_emit(u, "r%d=%sa;", a64_reg(v[0]), a64_word_reg(v[0]) ? "(unsigned)" : "");
+      a64_emit(u, "r%d=%lluULL;", a64_reg(v[0]),
+               (unsigned long long)(word ? (uint32_t)value : value));
       return 1;
     }
+    a64_emit(u, "a=%lluULL;", (unsigned long long)value);
   } else {
     if (!a64_address(u, v, n, i)) {
       return 0;
@@ -1116,6 +1125,10 @@ static int a64_data_value(a64_unit *u, char *s, int size, uint64_t *value) {
 }
 
 static int a64_directive(a64_unit *u, char *op, char **v, int n) {
+  /* LDR =expr materializes the value directly, so no pending pool remains. */
+  if (a64_is(op, ".ltorg .pool")) {
+    return !n;
+  }
   if (a64_is(op, ".text .data .rodata .bss .section")) {
     const char *section = !strcmp(op, ".section") ? v[0] : op;
     u->data = strncmp(section, ".text", 5) != 0;
