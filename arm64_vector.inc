@@ -1,0 +1,467 @@
+/* Reuse portable_lanes and portable_float for the register file, alias-safe
+ * unpacking and IEEE bit casts. ARM writes below 128 bits clear the high bits,
+ * except for individual lane insertions. */
+typedef struct {
+  int base, bits, count, lane;
+} a64_vec;
+
+static int a64_width(char c) {
+  switch (c) {
+  case 'b':
+    return 8;
+  case 'h':
+    return 16;
+  case 's':
+    return 32;
+  case 'd':
+    return 64;
+  case 'q':
+    return 128;
+  default:
+    return 0;
+  }
+}
+
+static a64_vec a64_shape(const char *s) {
+  const a64_vec bad = {-1, 0, 0, -1};
+  if (!s || !*s || !isdigit((unsigned char)s[1])) {
+    return bad;
+  }
+  char *p;
+  long reg = strtol(s + 1, &p, 10);
+  if (reg > 31) {
+    return bad;
+  }
+  int bits = a64_width(*s);
+  if (bits && !*p) {
+    return (a64_vec){2 * reg, bits, 1, -1};
+  }
+  if (*s != 'v' || *p++ != '.') {
+    return bad;
+  }
+  if (isdigit((unsigned char)*p)) {
+    long count = strtol(p, &p, 10);
+    bits = a64_width(*p);
+    if (!bits || bits > 64 || p[1] || count > 16 ||
+        (count * bits != 64 && count * bits != 128) || count == 1) {
+      return bad;
+    }
+    return (a64_vec){2 * reg, bits, count, -1};
+  }
+  bits = a64_width(*p);
+  if (!bits || bits > 64 || p[1] != '[' || !isdigit((unsigned char)p[2])) {
+    return bad;
+  }
+  long lane = strtol(p + 2, &p, 10);
+  if (strcmp(p, "]") || lane >= 128 / bits) {
+    return bad;
+  }
+  return (a64_vec){2 * reg, bits, 1, lane};
+}
+
+static int a64_same(a64_vec x, a64_vec y) {
+  return x.base >= 0 && y.base >= 0 && x.bits == y.bits && x.count == y.count &&
+         x.lane < 0 && y.lane < 0;
+}
+
+static void a64_read_vec(a64_unit *u, a64_vec x, const char *name) {
+  a64_emit(u, "read_lanes(%s,%d,%d,128);", name, x.base, x.bits);
+}
+
+static int a64_write_vec(a64_unit *u, a64_vec d) {
+  if (d.lane >= 0) {
+    a64_emit(u, "write_lanes(%d,%d,128);", d.base, d.bits);
+  } else {
+    if (d.count * d.bits <= 64) {
+      a64_emit(u, "z[%d]=0;", d.base + 1);
+    }
+    a64_emit(u, "write_lanes(%d,%d,%d);", d.base, d.bits, d.bits * d.count);
+  }
+  return 1;
+}
+
+static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_vec y,
+                        a64_vec third, int n) {
+  static const struct {
+    const char *op, *expr;
+    int args;
+  } ops[] = {
+      {"add", "a+b", 3},
+      {"sub", "a-b", 3},
+      {"mul", "a*b", 3},
+      {"mla", "D[i]+a*b", 3},
+      {"mls", "D[i]-a*b", 3},
+      {"neg", "0-a", 2},
+      {"abs", "s<0?0-a:a", 2},
+      {"and", "a&b", 3},
+      {"orr", "a|b", 3},
+      {"orn", "a|~b", 3},
+      {"bic", "a&~b", 3},
+      {"eor", "a^b", 3},
+      {"not", "~a", 2},
+      {"mvn", "~a", 2},
+      {"bsl", "(D[i]&a)|(~D[i]&b)", 3},
+      {"bit", "(D[i]&~b)|(a&b)", 3},
+      {"bif", "(D[i]&b)|(a&~b)", 3},
+      {"cmeq", "-(a==b)", 3},
+      {"cmgt", "-(s>h)", 3},
+      {"cmge", "-(s>=h)", 3},
+      {"cmhi", "-(a>b)", 3},
+      {"cmhs", "-(a>=b)", 3},
+      {"cmtst", "-((a&b)!=0)", 3},
+      {"smin", "s<h?a:b", 3},
+      {"smax", "s>h?a:b", 3},
+      {"umin", "a<b?a:b", 3},
+      {"umax", "a>b?a:b", 3},
+      {"zip1", "i&1?B[i/2]:A[i/2]", 3},
+      {"zip2", "i&1?B[(i+l)/2]:A[(i+l)/2]", 3},
+      {"uzp1", "i<l/2?A[2*i]:B[2*i-l]", 3},
+      {"uzp2", "i<l/2?A[2*i+1]:B[2*i-l+1]", 3},
+      {"trn1", "i&1?B[i-1]:a", 3},
+      {"trn2", "i&1?b:A[i+1]", 3},
+      {"addp", "i<l/2?A[2*i]+A[2*i+1]:B[2*i-l]+B[2*i-l+1]", 3},
+      {"fadd", "P+Q", 3},
+      {"fsub", "P-Q", 3},
+      {"fmul", "P*Q", 3},
+      {"fdiv", "P/Q", 3},
+      {"fsqrt", "sqrt(P)", 2},
+      {"fnmul", "-P*Q", 3},
+      {"fmadd", "fma(P,Q,T)", 4},
+      {"fmsub", "fma(-P,Q,T)", 4},
+      {"fnmadd", "fma(-P,Q,-T)", 4},
+      {"fnmsub", "fma(P,Q,-T)", 4},
+      {"fmla", "fma(P,Q,T)", 3},
+      {"fmls", "fma(-P,Q,T)", 3},
+      {"fabs", "a&~(1ULL<<(w-1))", 2},
+      {"fneg", "a^(1ULL<<(w-1))", 2},
+      {"fcmeq", "-(P==Q)", 3},
+      {"fcmgt", "-(P>Q)", 3},
+      {"fcmge", "-(P>=Q)", 3},
+  };
+
+  int fp = *op == 'f';
+  if (!a64_same(d, x) || (n >= 3 && !a64_same(d, y)) ||
+      (n == 4 && !a64_same(d, third))) {
+    return 0;
+  }
+  if (fp && (d.bits < 32 || (n == 4 && d.count != 1))) {
+    return 0;
+  }
+  if (!fp && d.count == 1 &&
+      (d.bits != 64 || !a64_is(op, "add sub neg abs cmeq cmgt cmge cmhi cmhs cmtst"))) {
+    return 0;
+  }
+  if (d.bits != 8 && a64_is(op, "and orr orn bic eor not mvn bsl bit bif")) {
+    return 0;
+  }
+  if (d.bits == 64 && a64_is(op, "mul mla mls smin smax umin umax")) {
+    return 0;
+  }
+  for (size_t j = 0; j < sizeof ops / sizeof *ops; j++) {
+    if (n != ops[j].args || strcmp(op, ops[j].op)) {
+      continue;
+    }
+    a64_read_vec(u, x, "A");
+    a64_read_vec(u, n >= 3 ? y : x, "B");
+    a64_read_vec(u, n == 4 ? third : d, "D");
+    a64_emit(u, "{unsigned w=%d,l=%d;for(i=0;i<l;i++){a=A[i];b=B[i];", d.bits, d.count);
+    if (fp) {
+      a64_emit(u, "double P=real_value(a,w),Q=real_value(b,w),T=real_value(D[i],w);");
+    } else {
+      a64_emit(u, "long long s=(long long)(a<<(64-w))>>(64-w),h=(long "
+                  "long)(b<<(64-w))>>(64-w);");
+    }
+    int convert = fp && !a64_is(op, "fabs fneg fcmeq fcmgt fcmge");
+    a64_emit(u, "R[i]=%s%s%s;}}", convert ? "real_bits(" : "", ops[j].expr,
+             convert ? ",w)" : "");
+    return a64_write_vec(u, d);
+  }
+  return 0;
+}
+
+static void a64_vector_prelude(a64_unit *u) {
+  a64_emit(u, "%s", vector_helpers);
+  a64_emit(u, "%s", vector_fp_helpers);
+}
+
+static void a64_vector_locals(a64_unit *u) {
+  (void)u;
+}
+
+/* Saturate before the C cast, including infinities and unordered inputs. */
+static int a64_convert(a64_unit *u, const char *op, char **v, a64_vec d, a64_vec x) {
+  int toint = *op == 'f', sign = toint ? op[5] == 's' : *op == 's';
+  a64_vec f = toint ? x : d, j = toint ? d : x;
+  const char *gpr = v[toint ? 0 : 1];
+  int reg = a64_reg(gpr);
+  if (f.base < 0 || f.bits < 32 || f.lane >= 0 || reg == 31) {
+    return 0;
+  }
+  if (reg < 0 && !a64_same(f, j)) {
+    return 0;
+  }
+  if (reg >= 0 && f.count != 1) {
+    return 0;
+  }
+  int w = reg < 0 ? j.bits : *gpr == 'w' ? 32 : 64;
+  if (reg >= 0 && !toint) {
+    a64_emit(u, "A[0]=r%d;", reg);
+  } else {
+    a64_read_vec(u, x, "A");
+  }
+  a64_emit(u, "for(i=0;i<%d;i++){", f.count);
+  if (toint) {
+    const char *limit = sign ? (w == 32 ? "2147483648.0" : "9223372036854775808.0")
+                             : (w == 32 ? "4294967296.0" : "18446744073709551616.0");
+    a64_emit(u, "double P=real_value(A[i],%d),L=%s;", f.bits, limit);
+    if (sign) {
+      a64_emit(u, "R[i]=P!=P?0:P>=L?%lluULL:P<=-L?%lluULL:(Word)(long long)P;",
+               (1ULL << (w - 1)) - 1, 1ULL << (w - 1));
+    } else {
+      a64_emit(u, "R[i]=!(P>0)?0:P>=L?%lluULL:(Word)P;", ~0ULL >> (64 - w));
+    }
+  } else {
+    a64_emit(u, "R[i]=real_bits((double)(%s)A[i],%d);",
+             sign ? (w == 32 ? "int" : "long long") : (w == 32 ? "unsigned" : "Word"),
+             f.bits);
+  }
+  a64_emit(u, "}");
+  if (toint && reg >= 0) {
+    if (reg != 32) {
+      a64_emit(u, "r%d=%sR[0];", reg, w == 32 ? "(unsigned)" : "");
+    }
+    return 1;
+  }
+  return a64_write_vec(u, d);
+}
+
+static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
+  int dest = a64_reg(v[0]), src = a64_reg(v[1]), fp = !strcmp(op, "fmov");
+  if (dest == 31 || src == 31) {
+    return 0;
+  }
+  if (dest >= 0) {
+    int w = *v[0] == 'w' ? 32 : 64, sign = !strcmp(op, "smov");
+    if (x.base < 0 || x.count != 1 || x.bits > w) {
+      return 0;
+    }
+    if (fp ? (x.lane >= 0 || w != x.bits)
+           : (x.lane < 0 || (sign ? x.bits >= w : (w == 64 && x.bits != 64)))) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_emit(u, "a=A[%d];", fp ? 0 : x.lane);
+    if (sign) {
+      a64_emit(u, "a=(long long)(a<<%d)>>%d;", 64 - x.bits, 64 - x.bits);
+    }
+    if (dest != 32) {
+      a64_emit(u, "r%d=%sa;", dest, w == 32 ? "(unsigned)" : "");
+    }
+    return 1;
+  }
+  if (d.base < 0 || a64_is(op, "umov smov")) {
+    return 0;
+  }
+  if (fp && (d.bits < 32 || d.lane >= 0)) {
+    return 0;
+  }
+  if (!strcmp(op, "ins") && d.lane < 0) {
+    return 0;
+  }
+  if (!strcmp(op, "dup") && d.lane >= 0) {
+    return 0;
+  }
+  if (src >= 0) {
+    if ((d.bits == 64) != (*v[1] == 'x') ||
+        (fp ? d.count != 1 : (d.lane < 0 && strcmp(op, "dup")))) {
+      return 0;
+    }
+    a64_emit(u, "a=r%d;", src);
+  } else if (x.base >= 0) {
+    if (x.bits != d.bits) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    if (x.lane >= 0 && !fp) {
+      a64_emit(u, "a=A[%d];", x.lane);
+    } else if (a64_same(d, x) &&
+               (fp ? d.count == 1 : (!strcmp(op, "mov") && d.bits == 8))) {
+      a64_emit(u, "for(i=0;i<%d;i++)R[i]=A[i];", d.count);
+      return a64_write_vec(u, d);
+    } else {
+      return 0;
+    }
+  } else if (fp) {
+    const char *s = v[1] + (*v[1] == '#');
+    char *end;
+    double val = strtod(s, &end);
+    if (end == s || *end || !isfinite(val)) {
+      return 0;
+    }
+    a64_emit(u, "a=real_bits(%.17e,%d);", val, d.bits);
+  } else {
+    return 0;
+  }
+  if (d.lane >= 0) {
+    a64_read_vec(u, d, "R");
+    a64_emit(u, "R[%d]=a;", d.lane);
+  } else {
+    a64_emit(u, "for(i=0;i<%d;i++)R[i]=a;", d.count);
+  }
+  return a64_write_vec(u, d);
+}
+
+static int a64_vec_mem(a64_unit *u, char *op, char **v, int n, a64_vec d) {
+  int load = *op == 'l', pair = a64_is(op, "stp ldp stnp ldnp"),
+      list = a64_is(op, "ld1 st1");
+  int count = 1 + pair;
+  a64_vec regs[4] = {d};
+  if (list) {
+    if (*v[0] != '{') {
+      return 0;
+    }
+    for (count = 0; count < n && count < 4;) {
+      char *s = v[count] + (count == 0), *end = strchr(s, '}');
+      if (end) {
+        if (end[1]) {
+          return 0;
+        }
+        *end = 0;
+      }
+      regs[count] = a64_shape(s);
+      if (regs[count].count < 2 ||
+          (count && (!a64_same(regs[0], regs[count]) ||
+                     regs[count].base != (regs[0].base + 2 * count) % 64))) {
+        return 0;
+      }
+      count++;
+      if (end) {
+        break;
+      }
+      if (count == 4) {
+        return 0;
+      }
+    }
+  } else {
+    if (d.count != 1 || d.lane >= 0) {
+      return 0;
+    }
+    if (pair) {
+      regs[1] = a64_shape(v[1]);
+      if (!a64_same(d, regs[1]) || d.bits < 32) {
+        return 0;
+      }
+    }
+  }
+  if (n <= count || *v[count] != '[' || !a64_address(u, v, n, count)) {
+    return 0;
+  }
+  int size = regs[0].bits * regs[0].count / 8;
+  a64_emit(u, "if(a<4096||a>%d)abort();", 65536 - count * size);
+  for (int j = 0; j < count; j++) {
+    int base = regs[j].base;
+    if (load) {
+      a64_emit(u, "z[%d]=0;z[%d]=0;", base, base + 1);
+    }
+    if (load) {
+      a64_emit(u, "for(i=0;i<%d;i++)z[%d+i/8]|=(Word)m[a+i]<<((i&7)*8);", size, base);
+    } else {
+      a64_emit(u, "for(i=0;i<%d;i++)m[a+i]=(unsigned char)(z[%d+i/8]>>((i&7)*8));",
+               size, base);
+    }
+    if (j + 1 < count) {
+      a64_emit(u, "a+=%d;", size);
+    }
+  }
+  return 1;
+}
+
+static int a64_vector(a64_unit *u, char *op, char **v, int n) {
+  if (n < 2) {
+    return -1;
+  }
+  a64_vec d = a64_shape(v[0]), x = a64_shape(v[1]);
+  if (d.base < 0 && x.base < 0 && !a64_is(op, "ld1 st1")) {
+    return -1;
+  }
+  if (a64_is(op, "ldr str ldur stur ldp stp ldnp stnp ld1 st1")) {
+    return a64_vec_mem(u, op, v, n, d);
+  }
+  if (d.bits > 64 || x.bits > 64 || n > 4) {
+    return 0;
+  }
+  if (n == 2 && a64_is(op, "mov fmov dup ins umov smov")) {
+    return a64_vec_move(u, op, v, d, x);
+  }
+  if (n == 2 && a64_is(op, "scvtf ucvtf fcvtzs fcvtzu")) {
+    return a64_convert(u, op, v, d, x);
+  }
+  if (d.base < 0 || d.lane >= 0) {
+    return 0;
+  }
+  uint64_t k;
+  if (n == 2 && a64_is(op, "movi mvni") && a64_num(v[1], &k) && k <= 255) {
+    if (d.count == 1 && d.bits != 64) {
+      return 0;
+    }
+    a64_emit(u, "for(i=0;i<%d;i++)R[i]=%s%uULL;", d.count, op[1] == 'v' ? "~" : "",
+             (unsigned)k);
+    return a64_write_vec(u, d);
+  }
+  if (n == 2 && a64_is(op, "fcmp fcmpe") && d.bits >= 32 && d.count == 1) {
+    if (a64_same(d, x)) {
+      a64_emit(u, "b=z[%d];", x.base);
+    } else if (a64_is(v[1], "#0 #0.0")) {
+      a64_emit(u, "b=0;");
+    } else {
+      return 0;
+    }
+    a64_emit(
+        u,
+        "{double "
+        "P=real_value(z[%d],%d),Q=real_value(b,%d);N=P<Q;Z=P==Q;C=!N;V=P!=P||Q!=Q;}",
+        d.base, d.bits, d.bits);
+    return 1;
+  }
+  if (x.base < 0 || x.lane >= 0) {
+    return 0;
+  }
+  if (n == 2 && !strcmp(op, "fcvt") && d.count == 1 && x.count == 1 &&
+      x.bits + d.bits == 96) {
+    a64_emit(u, "R[0]=real_bits(real_value(z[%d],%d),%d);", x.base, x.bits, d.bits);
+    return a64_write_vec(u, d);
+  }
+  if (n == 2 && !strcmp(op, "addv") && d.count == 1 && d.bits == x.bits &&
+      x.count >= 4) {
+    a64_read_vec(u, x, "A");
+    a64_emit(u, "R[0]=0;for(i=0;i<%d;i++)R[0]+=A[i];", x.count);
+    return a64_write_vec(u, d);
+  }
+  if (n == 3 && a64_is(op, "shl sshr ushr") && a64_same(d, x) && a64_num(v[2], &k)) {
+    int left = !strcmp(op, "shl");
+    if (left ? k >= (unsigned)d.bits : (!k || k > (unsigned)d.bits)) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_emit(u, "for(i=0;i<%d;i++){a=A[i];", d.count);
+    if (left) {
+      a64_emit(u, "R[i]=a<<%u;", (unsigned)k);
+    } else if (*op == 's') {
+      a64_emit(u, "R[i]=(long long)(a<<%d)>>%u;", 64 - d.bits,
+               64 - d.bits + (unsigned)k - (k == (unsigned)d.bits));
+    } else if (k == 64) {
+      a64_emit(u, "R[i]=0;");
+    } else {
+      a64_emit(u, "R[i]=a>>%u;", (unsigned)k);
+    }
+    a64_emit(u, "}");
+    return a64_write_vec(u, d);
+  }
+  a64_vec y = n >= 3 ? a64_shape(v[2]) : x, third = n == 4 ? a64_shape(v[3]) : d;
+  if (n == 4 && !strcmp(op, "fcsel") && a64_same(d, x) && a64_same(d, y) &&
+      d.bits >= 32 && d.count == 1 && a64_cc(v[3])) {
+    a64_emit(u, "R[0]=(%s)?z[%d]:z[%d];", a64_cc(v[3]), x.base, y.base);
+    return a64_write_vec(u, d);
+  }
+  return a64_vec_math(u, op, d, x, y, third, n);
+}
