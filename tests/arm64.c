@@ -8,8 +8,15 @@
 #include "../arm64.inc"
 #endif
 int main(void) {
-  char source[65536], error[256], *program = NULL;
+  /* Read one past the frontend's 4 MiB limit so an oversized input cannot
+   * silently succeed as a valid prefix missing its trailing definitions. */
+  static char source[4194304 + 1];
+  char error[256], *program = NULL;
   size_t n = fread(source, 1, sizeof source, stdin);
+  if (ferror(stdin)) {
+    perror("reading AArch64 input");
+    return 1;
+  }
   if (!ziran_asm_lower_aarch64(source, n, &program, error, sizeof error)) {
     fprintf(stderr, "%s\n", error);
     return 1;

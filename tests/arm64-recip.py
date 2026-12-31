@@ -26,7 +26,7 @@ BAD = ['frecpe v0.8b,v1.8b', 'frsqrte v0.4s,v1.2s', 'frecpe d0,s1',
        'frsqrts v0.2d,v1.2d', 'frecps v0.16b,v1.16b,v2.16b']
 
 
-def workload(width):
+def workload():
     listing = fx['checked'](*fx['CLANG'], '-std=c99', '-O2', '-ffreestanding', '-S', '-x',
                             'c', '-', '-o', '-', data=SOURCE).decode()
     for op in ('frecpe', 'frsqrte', 'urecpe', 'ursqrte', 'frecps', 'frsqrts'):
@@ -44,8 +44,6 @@ def workload(width):
         probes.extend([code + op, 'mrs x4,fpsr; fmov d0,x4'])
 
     for w, f, kind in [(16, 10, 'h'), (32, 23, 's'), (64, 52, 'd')]:
-        if w != width:
-            continue
         sign, unit = 1 << (w-1), 1 << f
         inf = sign-unit
         one = (inf-unit)//2
@@ -76,14 +74,13 @@ def workload(width):
                 for a, b in [(1, 1), (one+1, one-1), (one, one+unit+(unit//2 if op == 'frsqrts' else 0))]:
                     case(f'{op} {kind}0,{kind}0,{kind}1', w, [a]*count+[b]*count, mode)
             case(f'{op}.{shape} v0,v0,v1', w, [snan]*count+[qnan]*count, 1 << 25)
-    if width == 32:
-        case('bl divide_step', 32, [0x3f800000, 0x40400000, 0xbf000001, 0x7fc00002])
-        case('bl sqrt_step', 64, [0x4000000000000000, 0x3ff123456789abcd])
-        case('bl reciprocal', 32, [0x3f800000, 0x40400000, 0xbf000001, 0x7fc00002])
-        case('bl inverse_root', 64, [0x4000000000000000, 0x3ff123456789abcd])
-        case('bl fixed', 32, [0x7fffffff, 0x80000000, 0x80800000, 0xffffffff])
-        case('bl fixed_root', 32, [0x3fffffff, 0x40000000, 0, 0])
-        case('ursqrte.4s v0,v0', 32, [0x7fffffff, 0x80000000, 0x81000000, 0xffffffff])
+    case('bl divide_step', 32, [0x3f800000, 0x40400000, 0xbf000001, 0x7fc00002])
+    case('bl sqrt_step', 64, [0x4000000000000000, 0x3ff123456789abcd])
+    case('bl reciprocal', 32, [0x3f800000, 0x40400000, 0xbf000001, 0x7fc00002])
+    case('bl inverse_root', 64, [0x4000000000000000, 0x3ff123456789abcd])
+    case('bl fixed', 32, [0x7fffffff, 0x80000000, 0x80800000, 0xffffffff])
+    case('bl fixed_root', 32, [0x3fffffff, 0x40000000, 0, 0])
+    case('ursqrte.4s v0,v0', 32, [0x7fffffff, 0x80000000, 0x81000000, 0xffffffff])
     source, probes = fx['observations'](probes, '\n'.join(data)+'\n', listing)
     return source.replace(b'.arch armv8-a\n', b'.arch armv8.2-a+fp16\n'), probes
 
@@ -93,5 +90,7 @@ if __name__ == '__main__':
         tmp = Path(folder)
         lower = fx['lower_driver'](tmp)
         fx['reject_forms'](lower, BAD, '')
-        for width in (16, 32, 64):
-            fx['verify'](tmp, True, lower, *workload(width))
+        source, probes = workload()
+        # The standalone driver used to truncate stdin before these literals.
+        assert source.rindex(b': .byte ') >= 65536
+        fx['verify'](tmp, True, lower, source, probes)
