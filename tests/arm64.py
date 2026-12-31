@@ -7,6 +7,9 @@ import tempfile
 MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[1]
 CASES = {
+    'string': 'adrp x1,msg; add x1,x1,:lo12:msg; ldrb w0,[x1,#5]; ret; .section .rodata; msg: .asciz "a //;Z"',
+    'common': '.equ VALUE,71; mov w2,#VALUE; adrp x1,buf; add x1,x1,:lo12:buf; str w2,[x1]; ldr w0,[x1]; ret; .comm buf,16,8',
+
     'field': 'mov x0,#-1; mov x1,#5; bfi x0,x1,#9,#4; bfc x0,#13,#4; ubfx x0,x0,#8,#8; ret',
     'signedfield': 'mov w0,#13; sbfiz w0,w0,#2,#4; sbfx w0,w0,#1,#5; ret',
     'extract': 'mov x0,#11; movz x1,#0x9000,lsl #48; extr x0,x0,x1,#60; ret',

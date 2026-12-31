@@ -13,6 +13,7 @@ typedef struct {
   char *name;
   unsigned pc, line;
   int data;
+  uint64_t constant;
 } a64_label;
 
 typedef struct {
@@ -25,12 +26,14 @@ typedef struct {
 } a64_unit;
 
 static void a64_emit(a64_unit *u, const char *fmt, ...) {
-  char buf[1024];
+  if (u->failed) {
+    return;
+  }
   va_list ap;
   va_start(ap, fmt);
-  int n = vsnprintf(buf, sizeof buf, fmt, ap);
+  int n = vsnprintf(NULL, 0, fmt, ap);
   va_end(ap);
-  if (n < 0 || (size_t)n >= sizeof buf || u->used + n >= 67108864) {
+  if (n < 0 || u->used + n >= 67108864) {
     u->failed = 1;
     return;
   }
@@ -44,7 +47,11 @@ static void a64_emit(a64_unit *u, const char *fmt, ...) {
     u->cap = cap;
     u->out = p;
   }
-  memcpy(u->out + u->used, buf, n + 1);
+  va_start(ap, fmt);
+  if (vsnprintf(u->out + u->used, u->cap - u->used, fmt, ap) != n) {
+    u->failed = 1;
+  }
+  va_end(ap);
   u->used += n;
 }
 
@@ -144,7 +151,11 @@ static int a64_value(a64_unit *u, const char *s, const char *dst) {
     }
     v = l->pc & 4095;
   } else if (!a64_num(s, &v)) {
-    return 0;
+    a64_label *l = a64_lookup(u, s + (*s == '#'));
+    if (!l || l->data != 2) {
+      return 0;
+    }
+    v = l->constant;
   }
   a64_emit(u, "%s=%lluULL;", dst, (unsigned long long)v);
   return 1;
@@ -598,6 +609,45 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   uint64_t k;
+  if (a64_is(op, ".equ .equiv .set")) {
+    if (n != 2 || !a64_num(v[1], &k)) {
+      return 0;
+    }
+    if (!u->pass) {
+      if (a64_lookup(u, v[0])) {
+        return 0;
+      }
+      u->labels[u->count++] = (a64_label){v[0], 0, u->line, 2, k};
+    }
+    return 1;
+  }
+  if (a64_is(op, ".comm .lcomm")) {
+    uint64_t align = 1;
+    if (n < 2 || n > 3 || !a64_num(v[1], &k) || k > 28672) {
+      return 0;
+    }
+    if (n == 3) {
+      if (!a64_num(v[2], &align) || !align || align > 16384 || (align & (align - 1))) {
+        return 0;
+      }
+    } else {
+      while (align < 16 && align < k) {
+        align *= 2;
+      }
+    }
+    u->bytes = (u->bytes + align - 1) & ~(align - 1);
+    if (u->bytes + k > 32768) {
+      return 0;
+    }
+    if (!u->pass) {
+      if (a64_lookup(u, v[0])) {
+        return 0;
+      }
+      u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0};
+    }
+    u->bytes += k;
+    return 1;
+  }
   if (a64_is(op, ".align .balign .p2align")) {
     if (!a64_num(v[0], &k) || k > 16384) {
       return 0;
@@ -660,7 +710,7 @@ static int a64_line(a64_unit *u, char *s) {
         return 0;
       }
       u->labels[u->count++] =
-          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data};
+          (a64_label){s, u->data ? u->bytes : u->pc, u->line, u->data, 0};
       if (!u->data && (!strcmp(s, "main") || (!u->entry && !strcmp(s, "_start")))) {
         u->entry = u->pc;
       }
@@ -673,6 +723,58 @@ static int a64_line(a64_unit *u, char *s) {
   p = s + strcspn(s, " \t\r");
   if (*p) {
     *p++ = 0;
+  }
+  if (a64_is(s, ".ascii .asciz .string")) {
+    if (!u->data) {
+      return 0;
+    }
+    do {
+      p += strspn(p, " \t\r");
+      if (*p != '"') {
+        return 0;
+      }
+      p++;
+      while (*p && *p != '"') {
+        unsigned c = (unsigned char)*p++;
+        if (c == '\\') {
+          if (!*p) {
+            return 0;
+          }
+          if (*p >= '0' && *p <= '7') {
+            c = 0;
+            for (int j = 0; j < 3 && *p >= '0' && *p <= '7'; j++) {
+              c = 8 * c + (*p++ - '0');
+            }
+          } else {
+            const char *esc = "nrtbfv\\\"";
+            const char *at = strchr(esc, *p++);
+            if (!at) {
+              return 0;
+            }
+            c = "\n\r\t\b\f\v\\\""[at - esc];
+          }
+        }
+        if (u->bytes >= 32768 || c > 255) {
+          return 0;
+        }
+        if (!u->pass) {
+          a64_emit(u, "m[%u]=%u;", u->bytes, c);
+        }
+        u->bytes++;
+      }
+      if (*p != '"') {
+        return 0;
+      }
+      p++;
+      if (strcmp(s, ".ascii") && ++u->bytes > 32768) {
+        return 0;
+      }
+      p += strspn(p, " \t\r");
+      if (!*p) {
+        return 1;
+      }
+    } while (*p++ == ',');
+    return 0;
   }
   char *v[64] = {"", "", "", "", "", ""};
   int n = 0;
@@ -757,7 +859,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     u->bytes = 4096;
     u->pc = 4;
     char *start = text + u->pass * (length + 1), *q = start;
-    int comment = 0;
+    int comment = 0, quoted = 0, escaped = 0;
     for (size_t i = 0; i <= length; i++) {
       char c = i == length ? '\n' : source[i];
       if (c == '\n') {
@@ -765,6 +867,20 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       }
       if (comment) {
         continue;
+      }
+      if (quoted) {
+        if (c == '\n') {
+          goto done;
+        }
+        if (!escaped && c == '"') {
+          quoted = 0;
+        }
+        escaped = !escaped && c == '\\';
+        *q++ = c;
+        continue;
+      }
+      if (c == '"') {
+        quoted = 1;
       }
       if (c == '/' && i + 1 < length && source[i + 1] == '/') {
         comment = 1;
