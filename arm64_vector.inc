@@ -1068,9 +1068,81 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
   return a64_vec_math(u, name, d, x, y, d, n);
 }
 
+/* MOVI/MVNI broadcast a modified immediate. ORR/BIC use the same byte
+ * shifts but merge into the old destination and cannot fill low bits. */
+static int a64_vector_mask(a64_unit *u, const char *op, char **v, int n) {
+  size_t len = strcspn(op, ".");
+  char name[5];
+  if (len >= sizeof name) {
+    return -1;
+  }
+  memcpy(name, op, len);
+  name[len] = 0;
+  int move = a64_is(name, "movi mvni");
+  int merge = a64_is(name, "orr bic");
+  int vector = *v[0] == 'v' || *v[0] == 'V';
+  if (!move && (!vector || !a64_is(name, "and orr orn bic eor not mvn bsl bit bif"))) {
+    return -1;
+  }
+  const char *shape = op + len;
+  a64_vec d = *shape ? a64_list_register(v[0], shape, "") : a64_shape(v[0]);
+  if (d.base < 0 || d.lane >= 0 || d.bits > 64 || (vector && d.count < 2) ||
+      (!vector && d.bits != 64) || n > 3) {
+    return 0;
+  }
+  if (!move && d.bits == 8) {
+    a64_vec x = a64_list_register(v[1], shape, "");
+    a64_vec y = n == 3 ? a64_list_register(v[2], shape, "") : x;
+    return a64_vec_math(u, name, d, x, y, d, n);
+  }
+  uint64_t k;
+  if ((!move && !merge) || !a64_immediate(u, v[1], &k)) {
+    return 0;
+  }
+  if (d.bits == 64) {
+    if (strcmp(name, "movi") || n != 2) {
+      return 0;
+    }
+    for (int j = 0; j < 64; j += 8) {
+      unsigned byte = (k >> j) & 255;
+      if (byte && byte != 255) {
+        return 0;
+      }
+    }
+  } else if (k > 255 || (d.bits == 8 && strcmp(name, "movi"))) {
+    return 0;
+  }
+  if (n == 3) {
+    uint64_t shift;
+    int ones = !strncmp(v[2], "msl", 3) || !strncmp(v[2], "MSL", 3);
+    if (d.bits == 8 || (!ones && strncmp(v[2], "lsl", 3) && strncmp(v[2], "LSL", 3)) ||
+        !a64_immediate(u, v[2] + 3, &shift) || shift >= (unsigned)d.bits || shift % 8 ||
+        (ones && (!move || d.bits != 32 || !shift || shift > 16))) {
+      return 0;
+    }
+    k <<= shift;
+    if (ones) {
+      k |= (1ULL << shift) - 1;
+    }
+  }
+  if (a64_is(name, "mvni bic")) {
+    k = ~k;
+  }
+  if (merge) {
+    a64_read_vec(u, d, "R");
+  }
+  a64_emit(u, "for(i=0;i<%d;i++)R[i]%s=%lluULL;", d.count,
+           move ? "" : *name == 'b' ? "&" : "|", (unsigned long long)k);
+  return a64_write_vec(u, d);
+}
+
 static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
+  }
+  int mask = a64_vector_mask(u, op, v, n);
+  if (mask >= 0) {
+    return mask;
   }
   int arithmetic = a64_arithmetic_form(u, op, v, n);
   if (arithmetic >= 0) {
@@ -1163,38 +1235,6 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     return 0;
   }
   uint64_t k;
-  if ((n == 2 || n == 3) && a64_is(op, "movi mvni") && a64_num(v[1], &k)) {
-    int invert = !strcmp(op, "mvni");
-    if (d.bits == 64) {
-      if (invert || n != 2) {
-        return 0;
-      }
-      for (int j = 0; j < 64; j += 8) {
-        unsigned byte = (k >> j) & 255;
-        if (byte && byte != 255) {
-          return 0;
-        }
-      }
-    } else if (d.count == 1 || k > 255 || (invert && d.bits == 8)) {
-      return 0;
-    }
-    if (n == 3) {
-      uint64_t shift;
-      int ones = !strncmp(v[2], "msl", 3);
-      if (d.bits == 8 || (!ones && strncmp(v[2], "lsl", 3)) ||
-          !a64_num(v[2] + 3, &shift) || shift >= (unsigned)d.bits || shift % 8 ||
-          (ones && (d.bits != 32 || !shift || shift > 16))) {
-        return 0;
-      }
-      k <<= shift;
-      if (ones) {
-        k |= (1ULL << shift) - 1;
-      }
-    }
-    a64_emit(u, "for(i=0;i<%d;i++)R[i]=%lluULL;", d.count,
-             (unsigned long long)(invert ? ~k : k));
-    return a64_write_vec(u, d);
-  }
   if (a64_is(op, "fcmp fcmpe fccmp fccmpe")) {
     int conditional = op[2] == 'c';
     if (n != (conditional ? 4 : 2) || d.bits < 16 || d.count != 1) {
