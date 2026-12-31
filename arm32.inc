@@ -174,6 +174,13 @@ static int a32_parse(a32_state *s, char *src) {
       l->arg[l->count++] = a32_skip(p);
       continue;
     }
+    /* Structured transfers distinguish Dn, Dn[lane] and Dn[]. Keep the
+     * punctuation until the NEON register list and address are parsed. */
+    if ((!strncmp(l->op, "vld", 3) || !strncmp(l->op, "vst", 3)) &&
+        l->op[3] >= '1' && l->op[3] <= '4') {
+      l->arg[l->count++] = a32_skip(p);
+      continue;
+    }
     int brackets = 0, braces = 0;
     while (*(p = a32_skip(p))) {
       if (strchr(",[]{}!", *p)) {

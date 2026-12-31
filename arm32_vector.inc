@@ -55,11 +55,12 @@ static int a32_vwrite(a32_state *s, a32_vec reg, int w) {
   return reg.size >= w && a32_emit(s, "write_lanes(%d,%d,%d);", reg.base, w, reg.size);
 }
 
+#include "arm32_structure.inc"
+
 static int a32_vmem(a32_state *s, char *op, char **a, int count) {
-  int load = a32_in("vldr vld1 vpop", op), stack = a32_in("vpush vpop", op),
-      one = a32_in("vldr vstr", op);
+  int load = a32_in("vldr vpop", op), stack = a32_in("vpush vpop", op);
   a32_line *line = &s->lines[s->index];
-  int last = stack ? count : one ? 1 : line->close - 1;
+  int last = stack ? count : 1;
   if (last < 1 || last > count || (!stack && last >= count)) {
     return 0;
   }
@@ -72,18 +73,18 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
     *dash = 0;
   }
   a32_vec d = a32_vreg(a[0]);
-  if (!d.size || ((stack || one) && d.size > 64) || (!stack && !one && d.size < 64)) {
+  if (!d.size || d.size > 64) {
     return 0;
   }
   int regs = last;
   if (dash) {
     a32_vec end = a32_vreg(dash + 1);
-    if (last != 1 || one || end.size != d.size) {
+    if (last != 1 || !stack || end.size != d.size) {
       return 0;
     }
     regs = 1 + ((end.base - d.base) * 64 + (end.half - d.half) * 32) / d.size;
   }
-  if (regs < 1 || regs > 32 || (!stack && !one && regs * d.size > 256)) {
+  if (regs < 1 || regs > 32) {
     return 0;
   }
   int bytes = regs * d.size / 8;
@@ -93,19 +94,11 @@ static int a32_vmem(a32_state *s, char *op, char **a, int count) {
       A32_OUT("addr-=%d;", bytes);
     }
   } else if (count == last + 2) {
-    if (one) {
-      unsigned off;
-      if (!a32_number(a[last + 1], &off)) {
-        return 0;
-      }
-      A32_OUT("addr=(unsigned)(addr+%uu);", off);
-    } else {
-      int post = a32_reg(a[last + 1]);
-      if (post < 0 || post >= 15 || line->write) {
-        return 0;
-      }
-      A32_OUT("r%d=(unsigned)(addr+r%d);", base, post);
+    unsigned off;
+    if (!a32_number(a[last + 1], &off)) {
+      return 0;
     }
+    A32_OUT("addr=(unsigned)(addr+%uu);", off);
   } else if (count != last + 1) {
     return 0;
   }
@@ -455,7 +448,10 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (!count) {
     return 0;
   }
-  if (a32_in("vldr vstr vpush vpop vld1 vst1", op)) {
+  if (a32_in("vld1 vld2 vld3 vld4 vst1 vst2 vst3 vst4", op)) {
+    return count == 1 && a32_structure(s, op, type, a[0]);
+  }
+  if (a32_in("vldr vstr vpush vpop", op)) {
     return a32_vmem(s, op, a, count);
   }
   if (!strcmp(op, "vext")) {
