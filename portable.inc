@@ -6,7 +6,7 @@
 typedef struct Portable {
   GasBuffer code;
   unsigned entry, calls;
-  int terminal, stack, vectors, floating, division;
+  int terminal, stack, vectors, floating, division, memory;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -29,16 +29,55 @@ static const char *lower_condition(int cc) {
   return conditions[cc];
 }
 
+/* One stream of instructions is lowered in source order. Additional data
+ * sections may occur between instructions, but a second executable section
+ * would make implicit fall-through depend on the native linker layout. */
+static int lower_statement_allowed(Assembler *a, const char *op) {
+  static const char *const common[] = {
+      ".text",        ".globl",      ".global", ".type",   ".size",   ".intel_syntax",
+      ".att_syntax",  ".code64",     ".data",   ".rodata", ".bss",    ".section",
+      ".pushsection", ".popsection", ".align",  ".balign", ".p2align"};
+  static const char *const data[] = {".ascii", ".asciz", ".string", ".byte",
+                                     ".short", ".word",  ".long",   ".quad",
+                                     ".zero",  ".space", ".skip"};
+  int code = (a->sections[a->section - 1].flags & 4) != 0;
+  if (code && a->section != 1) {
+    return as_fail(a, "multiple executable sections in ZX assembly");
+  }
+  if (*op != '.') {
+    return code || as_fail(a, "instruction outside executable section in ZX assembly");
+  }
+  for (size_t i = 0; i < sizeof common / sizeof *common; ++i) {
+    if (!strcmp(op, common[i])) {
+      return 1;
+    }
+  }
+  if (!code) {
+    for (size_t i = 0; i < sizeof data / sizeof *data; ++i) {
+      if (!strcmp(op, data[i])) {
+        return 1;
+      }
+    }
+  }
+  return as_fail(a, "unsupported directive in ZX assembly");
+}
+
 static int lower_label(Assembler *a, unsigned id) {
   a->portable->terminal = 0;
   return lower_emit(a, "L%u:;\n", id);
 }
+
+/* Private ZX fixup for checking forward control-flow targets after labels bind. */
+enum { ZX_BRANCH_TARGET = 0x20000 };
 
 static int lower_branch(Assembler *a, const char *op, Operand target) {
   if (!target.symbol || target.value || target.width == 16) {
     return as_fail(a, "ZX branches require a local label without an offset");
   }
   unsigned id = as_symbol(a, target.symbol);
+  if (!id || !as_fix(a, id, ZX_BRANCH_TARGET, as_here(a), 0)) {
+    return 0;
+  }
   int cc = *op == 'j' ? x86_condition(op + 1) : -1;
   Portable *p = a->portable;
   p->terminal = !strcmp(op, "jmp");
@@ -73,7 +112,12 @@ static const char *lower_type(int width) {
                        : "unsigned long long";
 }
 
+#include "portable_memory.inc"
+
 static int lower_read(Assembler *a, const char *name, Operand v, int width) {
+  if (v.kind == MEM || (v.kind == IMM && v.symbol)) {
+    return lower_memory_read(a, name, v, width);
+  }
   if (v.kind == IMM && !v.symbol) {
     return lower_emit(a, "%s=(%s)%lluULL;", name, lower_type(width),
                       (unsigned long long)v.value);
@@ -87,6 +131,9 @@ static int lower_read(Assembler *a, const char *name, Operand v, int width) {
 
 /* A 32-bit write clears the upper half. Narrow writes preserve every other bit. */
 static int lower_write(Assembler *a, Operand d, const char *value) {
+  if (d.kind == MEM) {
+    return lower_memory_write(a, d, value);
+  }
   if (d.width >= 32) {
     return lower_emit(a, "r%d=(%s)(%s);\n", d.reg, lower_type(d.width), value);
   }
@@ -282,6 +329,7 @@ static int lower_div(Assembler *a, Operand divisor) {
   return lower_write(a, quotient, "t") && lower_write(a, remainder, "y");
 }
 
+#include "portable_integer.inc"
 #include "portable_vector.inc"
 
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
@@ -293,6 +341,10 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (vector_register(d) || vector_register(s) || d.kind == KREG || s.kind == KREG) {
     return lower_vector(a, op, v, n);
+  }
+  int extra = lower_integer_extra(a, op, v, n);
+  if (extra >= 0) {
+    return extra;
   }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
@@ -317,7 +369,10 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return lower_read(a, "x", d, 64) &&
            lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;stack[r4>>3]=x;\n");
   }
-  if (d.kind != REG) {
+  if (d.kind == MEM && !d.width && s.kind == REG) {
+    d.width = s.width;
+  }
+  if (d.kind != REG && d.kind != MEM) {
     return as_fail(a, "unsupported destination in ZX assembly");
   }
   if (n == 1 && !strcmp(op, "div")) {
@@ -329,19 +384,39 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
            lower_write(a, d, "x");
   }
   if (!strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
+    d.width = 8;
     return lower_write(a, d, lower_condition(x86_condition(op + 3)));
   }
-  if (!strcmp(op, "lea") && s.kind == MEM && !s.symbol && s.base < 16 && s.index < 16) {
-    if (!lower_emit(a, "t=%lluULL;", (unsigned long long)s.value)) {
+  if (!strcmp(op, "lea") && s.kind == MEM) {
+    return lower_memory_address(a, s) && lower_write(a, d, "ma");
+  }
+  if ((!strcmp(op, "movsx") || !strcmp(op, "movzx") || !strcmp(op, "movsxd")) &&
+      !s.width) {
+    return as_fail(a, "expected source width for extending move in ZX assembly");
+  }
+  if (!strcmp(op, "mov") || !strcmp(op, "movabs") || !strcmp(op, "movzx")) {
+    return lower_read(a, "y", s, d.width) && lower_write(a, d, "y");
+  }
+  /* A register bit index addresses a signed bit string in memory. Split it
+   * into a word displacement and an in-word bit before reading the operand. */
+  if (d.kind == MEM && s.kind == REG &&
+      (!strcmp(op, "bt") || !strcmp(op, "bts") || !strcmp(op, "btr") ||
+       !strcmp(op, "btc"))) {
+    int w = d.width;
+    if (!lower_read(a, "y", s, w) || !lower_memory_access(a, d, w) ||
+        !lower_emit(a,
+                    "v=(y^(1ULL<<%d))-(1ULL<<%d);ma+=(v>>3)&~%dULL;"
+                    "if(v>>63)ma-=1ULL<<61;",
+                    w - 1, w - 1, w / 8 - 1) ||
+        (d.address == 32 && !lower_emit(a, "ma=(unsigned)ma;")) ||
+        !lower_emit(a, "x=mem_access(stack,ma,%d,0,0);u=1ULL<<(y&%d);cf=(x&u)!=0;",
+                    w / 8, w - 1)) {
       return 0;
     }
-    if (s.base >= 0 && !lower_emit(a, "t+=r%d;", s.base)) {
-      return 0;
-    }
-    if (s.index >= 0 && !lower_emit(a, "t+=r%d*%d;", s.index, s.scale)) {
-      return 0;
-    }
-    return lower_write(a, d, s.address == 32 ? "(unsigned)t" : "t");
+    return !op[2] || lower_emit(a, "mem_access(stack,ma,%d,1,x%su);\n", w / 8,
+                                op[2] == 's'   ? "|"
+                                : op[2] == 'r' ? "&~"
+                                               : "^");
   }
   if (n == 3 && !strcmp(op, "imul")) {
     if (!lower_read(a, "x", s, d.width) || !lower_read(a, "y", v[2], d.width)) {
@@ -355,9 +430,6 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
       return 0;
     }
   }
-  if (!strcmp(op, "mov") || !strcmp(op, "movabs") || !strcmp(op, "movzx")) {
-    return lower_write(a, d, "y");
-  }
   if (!strcmp(op, "movsx") || !strcmp(op, "movsxd")) {
     return lower_emit(a, "y=(y^(1ULL<<%d))-(1ULL<<%d);", s.width - 1, s.width - 1) &&
            lower_write(a, d, "y");
@@ -367,6 +439,11 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
            lower_write(a, d, "x");
   }
   if (!strcmp(op, "xchg")) {
+    /* Resolve a memory operand before replacing a register used in its address. */
+    if (s.kind == MEM) {
+      s.width = d.width;
+      return lower_write(a, s, "x") && lower_write(a, d, "y");
+    }
     return lower_write(a, d, "y") && lower_write(a, s, "x");
   }
   return lower_arithmetic(a, op, d, n);
@@ -374,8 +451,15 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
 
 static int lower_finish(Assembler *a, char **program) {
   Portable *p = a->portable;
-  if (!a->symbols[p->entry - 1].section) {
+  if (a->symbols[p->entry - 1].section != 1) {
     return as_fail(a, "ZX assembly requires a main label");
+  }
+  for (size_t i = 0; i < a->nrel; ++i) {
+    const ziran_elf_reloc *r = &a->relocs[i];
+    unsigned section = a->symbols[r->symbol - 1].section;
+    if (r->type == ZX_BRANCH_TARGET && section && section != 1) {
+      return as_fail(a, "ZX branch target must be in the text section");
+    }
   }
   if (!p->terminal) {
     return as_fail(a, "ZX assembly may fall through the end of the text section");
@@ -422,6 +506,7 @@ static int lower_finish(Assembler *a, char **program) {
   GasBuffer body = p->code;
   p->code = (GasBuffer){0};
   int ok =
+      lower_memory_prelude(a) &&
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
       (!p->vectors ||
        gas_append(&p->code, vector_pack_helpers, strlen(vector_pack_helpers))) &&
@@ -430,7 +515,7 @@ static int lower_finish(Assembler *a, char **program) {
       lower_emit(a,
                  "%s%sint main(void){\n"
                  "unsigned long long r0=0,r1=0,r2=0,r3=0,r4=32768,r5=0,r6=0,r7=0,"
-                 "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v;\n"
+                 "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
                  "unsigned zf=0,sf=0,cf=0,of=0,pf=0;%s%sgoto L%u;\n",
                  console ? "#include <stdio.h>\n" : "",
                  p->stack || p->division ? "#include <stdlib.h>\n" : "",

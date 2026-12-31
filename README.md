@@ -66,12 +66,16 @@ rotates with and without carry, register bit tests and updates, bit scans,
 leading and trailing zero counts, population counts, 32/64-bit byte swaps,
 address calculation, local calls, aligned 64-bit push/pop and a checked 32 KiB
 stack. Calls to `putchar` and `getchar` use the SDK console and System V registers.
-Use `main` without parameters. There is no general memory addressing,
-operating system syscall interface or arbitrary external linkage in this subset.
+Use `main` without parameters. Scalar loads and stores support base, index,
+scale, displacement and RIP-relative symbols. `.data`, `.rodata` and `.bss`
+share a checked address space with the stack. An invalid access or a write to
+read-only data traps. The NASM input supports initialized and reserved storage,
+`times`, `align`, `equ` and label differences. System calls and arbitrary
+external functions are unsupported.
 Unsupported forms produce a compile error. Native object support is described below.
 
-Unsigned `div` accepts 8-, 16-, 32- and 64-bit register divisors. It uses
-AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and traps on zero divisors
+Signed `idiv` and unsigned `div` accept 8-, 16-, 32- and 64-bit register divisors. They use
+AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and trap on zero divisors
 and overflowing quotients. Scalar `cvtsi2ss` and `cvtsi2sd` convert signed
 integers from registers. The inverse `cvt` and `cvtt` forms use default
 rounding and truncation respectively. Invalid conversions produce the integer

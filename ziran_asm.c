@@ -644,10 +644,11 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
     size_t n = strlen(sizes[i].name);
     if (!strncmp(s, sizes[i].name, n) && isspace((unsigned char)s[n])) {
       s = as_strip(s + n);
-      if (strncmp(s, "ptr", 3) || !isspace((unsigned char)s[3])) {
+      if (!strncmp(s, "ptr", 3) && isspace((unsigned char)s[3])) {
+        s = as_strip(s + 3);
+      } else if (!a->nasm) {
         return 0;
       }
-      s = as_strip(s + 3);
       v->width = sizes[i].bits;
       break;
     }
@@ -657,6 +658,13 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
   }
   s[strlen(s) - 1] = 0;
   s = as_strip(s + 1);
+  if (a->nasm && !strncmp(s, "rel", 3) && isspace((unsigned char)s[3])) {
+    v->base = 16;
+    v->address = 64;
+    s = as_strip(s + 3);
+  } else if (a->nasm && !strncmp(s, "abs", 3) && isspace((unsigned char)s[3])) {
+    s = as_strip(s + 3);
+  }
   int sign = 1;
   for (;;) {
     s = as_strip(s);
@@ -708,7 +716,7 @@ static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
     if (!as_value(a, s, v, branch)) {
       return 0;
     }
-    if (v->symbol && !branch) {
+    if (v->symbol && !branch && !a->nasm) {
       v->kind = MEM;
     }
     return 1;
@@ -1626,7 +1634,8 @@ static int as_statement(Assembler *a, char *line) {
   if (*s == ':') {
     *s++ = 0;
     unsigned id = as_label(a, op, 1);
-    if (!id || (a->portable && !lower_label(a, id))) {
+    if (!id || (a->portable && (a->sections[a->section - 1].flags & 4) &&
+                !lower_label(a, id))) {
       return 0;
     }
     op = as_strip(s);
@@ -1656,14 +1665,13 @@ static int as_statement(Assembler *a, char *line) {
       return 1;
     }
   }
-  if (a->portable && *op == '.' && strcmp(op, ".text") && strcmp(op, ".globl") &&
-      strcmp(op, ".global") && strcmp(op, ".type") && strcmp(op, ".size") &&
-      strcmp(op, ".intel_syntax") && strcmp(op, ".att_syntax") &&
-      strcmp(op, ".code64")) {
-    return as_fail(a, "unsupported directive in ZX assembly");
+  if (a->portable && !lower_statement_allowed(a, op)) {
+    return 0;
   }
   return *op == '.' ? as_directive(a, op, s) : as_instruction(a, op, s);
 }
+
+#include "nasm_data.inc"
 
 /* GNU Intel input uses semicolons between instructions. Only opt into NASM
  * comments and dot-label scopes for an explicit NASM directive prologue. */
@@ -1752,11 +1760,14 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     }
     ++line;
     snprintf(original, sizeof(original), "%.150s", s);
-    ok = as_statement(&a, s);
+    ok = a.nasm ? nasm_data_statement(&a, s) : as_statement(&a, s);
     if (!next) {
       break;
     }
     s = next;
+  }
+  if (ok && a.nasm) {
+    ok = nasm_data_finish(&a);
   }
   if (ok) {
     ok = as_finish(&a);

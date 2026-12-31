@@ -9,6 +9,10 @@ COMPILER = ROOT / 'build/ziran-compile'
 RUNNER = ROOT / 'build/ziran-run'
 READER = ROOT / 'spec/zx-spec/build/zx01-check'
 CASES = {
+    'exchange_alias': ('push $83; mov %rsp,%rax; xchg (%rax),%rax; add $8,%rsp; ret'),
+    'set_memory': ('push $0; xor %eax,%eax; sete (%rsp); pop %rax; ret'),
+    'bit_forward': ('push $0; push $0; mov $69,%ecx; bts %rcx,(%rsp); pop %rdx; pop %rax; ret'),
+    'bit_backward': ('push $0; push $127; mov $-59,%ecx; btr %ecx,8(%rsp); pop %rax; pop %rdx; ret'),
     'div_byte': 'mov $1001,%eax; mov $13,%ecx; div %cl; xor %ah,%al; ret',
     'div_word': ('mov $0x12345678,%eax; mov $2,%edx; mov $77,%ecx; div %cx; '
                  'xor %edx,%eax; mov %eax,%ecx; shr $16,%eax; xor %ecx,%eax; ret'),
@@ -65,8 +69,8 @@ CASES = {
     'console': ('push %rbp; mov %rsp,%rbp; mov $6,%edi; imul $15,%edi; call putchar; '
                 'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
 }
-REJECT = ('syscall', 'call missing', 'mov 4(%rax),%eax', 'jmp *%rsi', 'ud2', '.code32',
-          'jmp 3f', 'movdqa 1(%rsp),%xmm1', 'vmovups (%rax),%ymm1',
+REJECT = ('syscall', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2', '.code32',
+          'jmp 3f',
           'vpaddd %zmm0,%zmm1,%zmm2{%k3}', '.byte 0x90')
 
 
@@ -101,6 +105,8 @@ def main():
             ('; heading\nBITS 64\nsection .text\nglobal main\nextern putchar',
              "main: mov eax, ';' ; comment\ncall helper\njmp .done\n.done: ret\n"
              'helper: jmp .done\n.done: inc eax\nret', 60),
+            ('bits 64\nsection .rodata\nbyte_value: db 241\nsection .text',
+             'main: movzx eax, byte [rel byte_value]\nret', 241),
             ('.text\n.globl main', 'main: mov eax, 5; add eax, 7; ret', 12),
         ]:
             src = Path(tmp) / 'dialect.asm'
