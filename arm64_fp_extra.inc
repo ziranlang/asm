@@ -1,0 +1,108 @@
+/* Optional AArch64 FP forms. Call before a64_vector, with the same dispatch
+ * convention: -1 for unrelated operations, 0 for a malformed operand. */
+static int a64_fp_literal(a64_unit *u, a64_vec d, char *symbol) {
+  unsigned address;
+  if (d.count != 1 || d.lane >= 0 || d.bits < 32 ||
+      !a64_reloc(u, symbol, 0, &address)) {
+    return 0;
+  }
+  const a64_label *l = a64_lookup(u, symbol);
+  unsigned bytes = d.bits / 8;
+  if (!l || l->data != 1 || (address & 3) || address < 4096 ||
+      address > 32768 - bytes) {
+    return 0;
+  }
+  a64_emit(u,
+           "z[%d]=0;z[%d]=0;for(i=0;i<%u;i++)"
+           "z[%d+i/8]|=(Word)m[%u+i]<<((i&7)*8);",
+           d.base, d.base + 1, bytes, d.base, address);
+  return 1;
+}
+
+/* Operate on raw lanes. Signalling NaNs precede quiet NaNs and are quieted
+ * without losing their payload. Number variants ignore a lone quiet NaN.
+ * The integer ordering also distinguishes negative and positive zero. */
+static void a64_fp_binary(a64_unit *u, const char *op, int bits) {
+  int minimum = !strncmp(op, "fmin", 4), maximum = !strncmp(op, "fmax", 4);
+  a64_emit(u,
+           "{Word sign=1ULL<<%d,inf=%s,quiet=1ULL<<%d;"
+           "Word ax=a&~sign,bx=b&~sign;"
+           "if(ax>inf&&!(a&quiet))R[i]=a|quiet;"
+           "else if(bx>inf&&!(b&quiet))R[i]=b|quiet;",
+           bits - 1, bits == 32 ? "2139095040ULL" : "9218868437227405312ULL",
+           bits == 32 ? 22 : 51);
+  if (strstr(op, "nm")) {
+    a64_emit(u, "else if(ax>inf)R[i]=bx>inf?a:b;else if(bx>inf)R[i]=a;");
+  } else {
+    a64_emit(u, "else if(ax>inf)R[i]=a;else if(bx>inf)R[i]=b;");
+  }
+  if (minimum || maximum) {
+    a64_emit(u,
+             "else {unsigned less=((a^b)&sign)?((a&sign)!=0):"
+             "((a&sign)?ax>bx:ax<bx);R[i]=less?%s;}",
+             minimum ? "a:b" : "b:a");
+  } else {
+    int mul = !strcmp(op, "fmul");
+    a64_emit(u,
+             "else if(%s)R[i]=inf|quiet;"
+             "else R[i]=real_bits(real_value(a,%d)%sreal_value(b,%d),%d);",
+             mul ? "(ax==inf&&!bx)||(bx==inf&&!ax)" : "ax==inf&&bx==inf&&a!=b", bits,
+             mul ? "*" : "+", bits, bits);
+  }
+  a64_emit(u, "}");
+}
+
+static int a64_fp_extra(a64_unit *u, const char *op, char **v, int n) {
+  if (n < 2) {
+    return -1;
+  }
+  a64_vec d = a64_shape(v[0]);
+  if (d.base < 0) {
+    return -1;
+  }
+  if (n == 2 && !strcmp(op, "ldr") && *v[1] != '[') {
+    return a64_fp_literal(u, d, v[1]);
+  }
+  int pair = a64_is(op, "faddp fminp fmaxp fminnmp fmaxnmp");
+  int indexed = n == 3 && !strcmp(op, "fmul") && strchr(v[2], '[');
+  if (!pair && !indexed && !a64_is(op, "fmin fmax fminnm fmaxnm")) {
+    return -1;
+  }
+  if (d.lane >= 0 || (d.bits != 32 && d.bits != 64)) {
+    return 0;
+  }
+  a64_vec x = a64_shape(v[1]);
+  if (pair && d.count == 1) {
+    if (n != 2 || x.bits != d.bits || x.count != 2) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_emit(u, "i=0;a=A[0];b=A[1];");
+  } else {
+    if (n != 3 || !a64_same(d, x)) {
+      return 0;
+    }
+    a64_vec y = a64_shape(v[2]);
+    if (indexed ? (y.lane < 0 || y.bits != d.bits) : !a64_same(d, y)) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_read_vec(u, y, "B");
+    a64_emit(u, "for(i=0;i<%d;i++){", d.count);
+    if (pair) {
+      a64_emit(u,
+               "if(i<%d){a=A[2*i];b=A[2*i+1];}"
+               "else{a=B[2*i-%d];b=B[2*i+1-%d];}",
+               d.count / 2, d.count, d.count);
+    } else if (indexed) {
+      a64_emit(u, "a=A[i];b=B[%d];", y.lane);
+    } else {
+      a64_emit(u, "a=A[i];b=B[i];");
+    }
+  }
+  a64_fp_binary(u, op, d.bits);
+  if (!pair || d.count != 1) {
+    a64_emit(u, "}");
+  }
+  return a64_write_vec(u, d);
+}
