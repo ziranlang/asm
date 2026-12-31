@@ -1679,7 +1679,8 @@ static int nasm_prologue(const char *source, size_t length) {
   if (i < length && source[i] == '%') {
     return 1;
   }
-  static const char *const directives[] = {"section", "global", "extern", "bits"};
+  static const char *const directives[] = {"section", "global", "extern", "bits",
+                                           "default"};
   for (size_t k = 0; k < sizeof directives / sizeof *directives; ++k) {
     size_t n = strlen(directives[k]);
     if (length - i <= n || !isspace((unsigned char)source[i + n])) {

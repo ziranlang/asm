@@ -42,5 +42,9 @@ int main(void) {
   assert(!ziran_asm_lower_x86_64(source, strlen(source), 1, &program, error,
                                  sizeof error));
   assert(!program && strstr(error, "macro.inc"));
+  const char *mac = "default rel\n%include 'missing.inc'\n";
+  assert(!ziran_asm_lower_file(mac, strlen(mac), 1, &includes, &program, error,
+                               sizeof error));
+  assert(!program && strstr(error, "missing.inc"));
   return 0;
 }

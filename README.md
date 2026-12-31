@@ -29,7 +29,7 @@ for Intel order or give the source a `.asm` suffix. Run `ziran run main.zx`.
 The x86-64 `main` label is the entry point. Return the status in `%eax`.
 
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
-`global`, `extern` or a `%` directive. A semicolon then starts a line comment, and each
+`global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
 non-local label gives following dot labels their own scope. GNU Intel input
 starting with `.text` retains semicolon statement separators. The SDK expands `%define`, `%assign`,
 conditionals and fixed-arity `%macro` definitions. Active `%include` directives
