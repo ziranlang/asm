@@ -382,6 +382,28 @@ static int a32_operand(a32_state *s, char **a, int count) {
   return 1;
 }
 
+/* A32 Operand2 may spell out imm8 and its even rotation. Keep the encoding
+ * distinction: #4,#2 and #1 yield the same value but different carry rules.
+ * h is shifter carry, separate from the incoming c used by ADC and SBC. */
+static int a32_alu_operand(a32_state *s, const char *op, char **a, int count) {
+  if (count < 2 || a32_reg(a[0]) >= 0) {
+    return a32_operand(s, a, count);
+  }
+  unsigned byte, rotate;
+  if (count != 2 || s->lines[s->index].thumb ||
+      !a32_in("mov mvn and eor sub rsb add adc sbc rsc tst teq cmp cmn orr bic", op) ||
+      *a[0] == '=' || *a[1] == '=' || !a32_number(a[0], &byte) || byte > 255 ||
+      !a32_number(a[1], &rotate) || rotate > 30 || (rotate & 1)) {
+    return 0;
+  }
+  if (rotate) {
+    byte = (byte >> rotate) | (byte << (32 - rotate));
+    A32_OUT("h=%u;", byte >> 31);
+  }
+  A32_OUT("y=%uu;", byte);
+  return 1;
+}
+
 static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
   int cmp = a32_in("cmp cmn tst teq", op), d = cmp ? 0 : a32_reg(a[0]);
   if (d < 0 || d >= 15 || count < 2) {
@@ -395,7 +417,7 @@ static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
     }
     A32_OUT("t=y;");
   } else if (a32_in("mov movw movt mvn neg", op)) {
-    if (!a32_operand(s, a + 1, count - 1)) {
+    if (!a32_alu_operand(s, op, a + 1, count - 1)) {
       return 0;
     }
     if (!strcmp(op, "movt")) {
@@ -408,7 +430,7 @@ static int a32_alu(a32_state *s, char *op, char **a, int count, int flags) {
     }
   } else {
     int i = cmp || count == 2 ? 0 : 1;
-    if (!a32_value(s, "x", a[i]) || !a32_operand(s, a + i + 1, count - i - 1)) {
+    if (!a32_value(s, "x", a[i]) || !a32_alu_operand(s, op, a + i + 1, count - i - 1)) {
       return 0;
     }
     if (a32_in("and tst", op)) {
