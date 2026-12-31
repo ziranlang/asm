@@ -1,0 +1,176 @@
+/* Guest addresses are integers. Reuse the assembler's ELF section bytes and
+ * one-based symbols, including forward references. A symbolic RIP displacement
+ * already denotes S + A: the encoder accounts for the next PC in its fixup. */
+static int lower_memory_address(Assembler *a, Operand m) {
+  if (m.base > 16 || m.index >= 16 || m.address == 16 ||
+      (m.base == 16 && (!m.symbol || m.index >= 0))) {
+    return as_fail(a, "unsupported ZX memory address");
+  }
+  a->portable->memory = 1;
+  if (!lower_emit(a, "ma=%lluULL;", (unsigned long long)m.value)) {
+    return 0;
+  }
+  if (m.symbol) {
+    unsigned id = as_symbol(a, m.symbol);
+    /* An R_X86_64_NONE record keeps this reference for validation even
+     * when as_finish resolves a PC-relative fixup within .text. */
+    if (!as_fix(a, id, 0, as_here(a), 0) || !lower_emit(a, "ma+=MS%u;", id)) {
+      return 0;
+    }
+  }
+  if (m.base >= 0 && m.base < 16 && !lower_emit(a, "ma+=r%d;", m.base)) {
+    return 0;
+  }
+  if (m.index >= 0 && !lower_emit(a, "ma+=r%d*%d;", m.index, m.scale)) {
+    return 0;
+  }
+  return m.address != 32 || lower_emit(a, "ma=(unsigned)ma;");
+}
+
+static int lower_memory_access(Assembler *a, Operand m, int width) {
+  if (width != 8 && width != 16 && width != 32 && width != 64) {
+    return as_fail(a, "expected scalar memory width in ZX assembly");
+  }
+  a->portable->stack = 1;
+  return lower_memory_address(a, m);
+}
+
+static int lower_memory_read(Assembler *a, const char *name, Operand m, int width) {
+  if (m.kind == IMM) {
+    return lower_memory_address(a, m) &&
+           lower_emit(a, "%s=(%s)ma;", name, lower_type(width));
+  }
+  int bits = m.width ? m.width : width;
+  return lower_memory_access(a, m, bits) &&
+         lower_emit(a, "%s=mem_access(stack,ma,%d,0,0);", name, bits / 8);
+}
+
+static int lower_memory_write(Assembler *a, Operand m, const char *value) {
+  return lower_memory_access(a, m, m.width) &&
+         lower_emit(a, "mem_access(stack,ma,%d,1,(%s));\n", m.width / 8, value);
+}
+
+/* Leave a gap around every section so an overrun cannot silently continue
+ * into the next array. The stack retains its original [0,32768) addresses. */
+static int lower_memory_layout(Assembler *a, uint64_t *base) {
+  uint64_t next = 65536;
+  for (unsigned i = 1; i <= a->count; ++i) {
+    ziran_elf_section *s = &a->sections[i - 1];
+    if ((s->flags & 6) != 2) {
+      continue;
+    }
+    uint64_t align = s->align > 16 ? s->align : 16;
+    base[i] = (next + align - 1) & ~(align - 1);
+    next = base[i] + s->size + 16;
+    if (next > INT32_MAX) {
+      return as_fail(a, "ZX static address space exceeded");
+    }
+  }
+  for (size_t i = 0; i < a->nrel; ++i) {
+    ziran_elf_reloc r = a->relocs[i];
+    ziran_elf_symbol target = a->symbols[r.symbol - 1];
+    if (!r.type && (target.section > a->count || !base[target.section])) {
+      return as_fail(a, "ZX memory reference requires a data symbol");
+    }
+    if (!base[r.section]) {
+      continue;
+    }
+    ziran_elf_section *s = &a->sections[r.section - 1];
+    int bytes = r.type == RX_64 ? 8 : r.type == RX_32 ? 4 : 0;
+    if (!bytes || !s->data || r.offset > s->size ||
+        (size_t)bytes > s->size - r.offset || target.section > a->count ||
+        !base[target.section]) {
+      return as_fail(a, "unsupported ZX static relocation");
+    }
+    uint64_t addr = base[target.section] + target.value + (uint64_t)r.addend;
+    if (bytes == 4 && addr > UINT32_MAX) {
+      return as_fail(a, "ZX static relocation out of range");
+    }
+    as_put((unsigned char *)s->data + r.offset, addr, bytes);
+  }
+  return 1;
+}
+
+static int lower_memory_prelude(Assembler *a) {
+  uint64_t base[ASM_SECTIONS + 1] = {0};
+  if (!lower_memory_layout(a, base)) {
+    return 0;
+  }
+  if (!a->portable->memory) {
+    return 1;
+  }
+  if (!lower_emit(a, "static unsigned long long ma;\n")) {
+    return 0;
+  }
+  for (size_t i = 0; i < a->nsym; ++i) {
+    ziran_elf_symbol s = a->symbols[i];
+    if (s.section <= a->count && base[s.section] &&
+        !lower_emit(a, "#define MS%u %lluULL\n", (unsigned)i + 1,
+                    (unsigned long long)(base[s.section] + s.value))) {
+      return 0;
+    }
+  }
+  if (!a->portable->stack) {
+    return 1;
+  }
+  for (unsigned i = 1; i <= a->count; ++i) {
+    ziran_elf_section *s = &a->sections[i - 1];
+    if (!base[i] || !s->size) {
+      continue;
+    }
+    if (!lower_emit(a, "static unsigned char md%u[%zu]", i, s->size)) {
+      return 0;
+    }
+    const unsigned char *data = s->data;
+    if (data) {
+      if (!lower_emit(a, "={")) {
+        return 0;
+      }
+      for (size_t j = 0; j < s->size; ++j) {
+        if (!lower_emit(a, "%u%s", (unsigned)data[j], j % 32 == 31 ? ",\n" : ",")) {
+          return 0;
+        }
+      }
+      if (!lower_emit(a, "}")) {
+        return 0;
+      }
+    }
+    if (!lower_emit(a, ";\n")) {
+      return 0;
+    }
+  }
+  /* Check the entire span before touching even the first byte. Neither
+   * unaligned accesses nor the host's byte order affect the word array. */
+  if (!lower_emit(a,
+                  "#include <stdlib.h>\n"
+                  "static unsigned long long mem_access(unsigned long long *st,"
+                  "unsigned long long p,unsigned n,int store,unsigned long long val){\n"
+                  "unsigned i,k,b;unsigned long long out=0;"
+                  "if(p<=32768-n){for(i=0;i<n;++i){k=(unsigned)(p+i)>>3;b=((p+i)&7)*8;"
+                  "if(store)st[k]=(st[k]&~(255ULL<<b))|(((val>>(8*i))&255ULL)<<b);"
+                  "else out|=((st[k]>>b)&255ULL)<<(8*i);}return out;}\n")) {
+    return 0;
+  }
+  for (unsigned i = 1; i <= a->count; ++i) {
+    ziran_elf_section *s = &a->sections[i - 1];
+    if (!base[i] || !s->size) {
+      continue;
+    }
+    if (!lower_emit(a,
+                    "if(p>=%uULL&&p<=%uULL-n){k=(unsigned)p-%u;"
+                    "if(store){",
+                    (unsigned)base[i], (unsigned)(base[i] + s->size),
+                    (unsigned)base[i]) ||
+        !(s->flags & 1
+              ? lower_emit(a, "for(i=0;i<n;++i)md%u[k+i]=(unsigned char)(val>>(8*i));",
+                           i)
+              : lower_emit(a, "abort();")) ||
+        !lower_emit(a,
+                    "}else for(i=0;i<n;++i)out|=(unsigned long "
+                    "long)md%u[k+i]<<(8*i);return out;}\n",
+                    i)) {
+      return 0;
+    }
+  }
+  return lower_emit(a, "abort();return 0;}\n");
+}
