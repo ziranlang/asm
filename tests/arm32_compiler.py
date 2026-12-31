@@ -17,7 +17,26 @@ int main(void) {
     return x + 3;
 }
 '''
-BAD = ('pld r0', 'pld [r0 #4]', 'pldw [r0]!', 'pli [r0],#4', 'pld [r1,#4096]', 'pld [r0,pc]',
+SWITCH = b'''
+extern int getchar(void);
+int main(void) {
+    unsigned x = getchar(), y = getchar();
+    switch (x) {
+    case 0: return y * 7;
+    case 1: return y + 8;
+    case 2: return y * 13;
+    case 3: return y ^ 17;
+    case 4: return y - 2;
+    case 5: return y & 41;
+    default: return 37;
+    }
+}
+'''
+SELECT = {bytes([x, y]): value & 255 for y in (1, 253)
+          for x, value in enumerate((y * 7, y + 8, y * 13, y ^ 17, y - 2, y & 41, 37))}
+BAD = ('bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
+       'bx lr; tab: .long main-tab-4', 'bx lr; tab: .long main-tab+1',
+       'pld r0', 'pld [r0 #4]', 'pldw [r0]!', 'pli [r0],#4', 'pld [r1,#4096]', 'pld [r0,pc]',
        'pld [r0,r1,lsl #32]', 'pld [r0 r1]', 'pldeq [r0]', 'pld [r0,,r1]',
        '.thumb; pld [r0,#-256]', '.thumb; pldw [r0,-r1]', '.thumb; pli [r0,r1,lsl #4]')
 
@@ -53,6 +72,11 @@ def suite(tmp):
     for statement in BAD:
         bad = run([tmp / 'lower'], input=f'main: {statement}; bx lr'.encode(), capture_output=True)
         assert bad.returncode == 1 and b'ARM line' in bad.stderr and not bad.stdout, statement
+    for pic in ('-fPIC', '-fno-pic'):
+        for opt in ('-O2', '-Oz'):
+            text = compile_c('arm', opt, SWITCH, pic)
+            assert b'\t.long\t.LBB' in text and (b'-.LJTI' in text) == (pic == '-fPIC')
+            check(tmp, 'arm', text, SELECT)
     for mode in ('arm', 'thumb'):
         for opt in ('-O2', '-Oz'):
             text = compile_c(mode, opt, PREFETCH)

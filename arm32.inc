@@ -1056,6 +1056,23 @@ static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
   }
 }
 
+/* A32 PIC jump tables hold a signed displacement from the table to a
+ * code label. ADR and ADD PC use these same guest addresses. */
+static int a32_relative_word(a32_state *s, const char *expr, unsigned *value) {
+  char target[256], table[256];
+  int end = 0;
+  if (sscanf(expr, "%255[^-]-%255[^-]%n", target, table, &end) != 2 || expr[end]) {
+    return 0;
+  }
+  int i = a32_lookup(s, target), j = a32_lookup(s, table);
+  if (i < 0 || j < 0 || s->lines[i].address != 65536u + 4u * i + s->lines[i].thumb ||
+      s->lines[j].address >= 32768) {
+    return 0;
+  }
+  *value = s->lines[i].address - s->lines[j].address;
+  return 1;
+}
+
 /* Clang pools contain symbol-(anchor+bias), or a GOT_PREL relocation
  * where the assembler also subtracts the pool location. Pair the offset
  * with the synthetic PC of the anchored instruction, independent of width. */
@@ -1244,7 +1261,8 @@ static int a32_generate(a32_state *s) {
     for (int j = 0; j < l->count; j++) {
       unsigned value;
       if (!a32_constant(s, l->arg[j], &value) &&
-          (width != 4 || !a32_pool(s, l->arg[j], &next, &value))) {
+          (width != 4 || (!a32_relative_word(s, l->arg[j], &value) &&
+                          !a32_pool(s, l->arg[j], &next, &value)))) {
         return 0;
       }
       for (int b = 0; b < width; b++) {
