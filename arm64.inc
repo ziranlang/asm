@@ -13,7 +13,7 @@ enum { a64_private, a64_local, a64_weak, a64_global };
 
 typedef struct {
   char *name;
-  unsigned file, kind;
+  unsigned file, kind, got;
 } a64_binding;
 
 typedef struct {
@@ -176,8 +176,26 @@ static int a64_bind(a64_unit *u, char *name, unsigned kind) {
     u->bindings = bindings;
     u->binding_cap = cap;
   }
-  u->bindings[u->nbindings++] = (a64_binding){name, u->file, kind};
+  u->bindings[u->nbindings++] = (a64_binding){name, u->file, kind, 0};
   return 1;
+}
+
+/* A weak declaration only permits unresolved references in its own unit.
+ * Repeated declarations of the same missing symbol share a zero GOT slot. */
+static a64_binding *a64_weak_ref(a64_unit *u, const char *name) {
+  a64_binding *first = NULL;
+  for (unsigned i = 0; i < u->nbindings; i++) {
+    a64_binding *b = u->bindings + i;
+    if (b->kind == a64_weak && !strcmp(b->name, name)) {
+      if (!first) {
+        first = b;
+      }
+      if (b->file == u->file) {
+        return first;
+      }
+    }
+  }
+  return NULL;
 }
 
 static int a64_link(a64_unit *u) {
@@ -333,25 +351,27 @@ static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
     *suffix = 0;
   }
   a64_label *l = a64_lookup(u, name);
-  if (!l || l->data == 2 || tls != (l->data >= a64_tdata)) {
+  a64_binding *weak = l ? NULL : a64_weak_ref(u, name);
+  if ((!l && (!weak || tls)) || (l && (l->data == 2 || tls != (l->data >= a64_tdata)))) {
     return 0;
   }
-  uint64_t value = l->pc + delta - (tls ? u->tp : 0);
+  uint64_t value = (l ? l->pc : 0) + delta - (tls ? u->tp : 0);
   if (value > UINT32_MAX) {
     return 0;
   }
-  if (!l->data && value < u->text_end) {
+  if (l && !l->data && value < u->text_end) {
     u->targets[value / 4] = 1;
   }
   if (got) {
-    if (!l->got) {
+    unsigned *slot = l ? &l->got : &weak->got;
+    if (!*slot) {
       if (u->got_end > 32760) {
         return 0;
       }
-      l->got = u->got_end;
+      *slot = u->got_end;
       u->got_end += 8;
     }
-    value = l->got;
+    value = *slot;
   }
   *address = (unsigned)value;
   return 1;
@@ -420,20 +440,18 @@ static int a64_count_expr(a64_unit *u, const char **text, unsigned priority,
     if (!len) {
       return 0;
     }
-    unsigned i = 0;
-    for (; i < u->count; i++) {
+    const a64_label *symbol = NULL;
+    for (unsigned i = 0; i < u->count; i++) {
       const a64_label *label = u->labels + i;
-      if (label->data == 2 && !label->alias &&
-          (label->file == u->file || (u->pass && label->binding >= a64_weak)) &&
-          strlen(label->name) == len &&
-          !memcmp(p, label->name, len)) {
-        result = label->constant;
+      if (strlen(label->name) == len && !memcmp(p, label->name, len)) {
+        symbol = a64_lookup(u, label->name);
         break;
       }
     }
-    if (i == u->count) {
+    if (!symbol || symbol->data != 2 || symbol->alias) {
       return 0;
     }
+    result = symbol->constant;
     p += len;
   }
   for (;;) {
@@ -984,6 +1002,15 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       return 0;
     }
     a64_label *l = a64_lookup(u, v[n - 1]);
+    /* LLD resolves an undefined weak CALL26/JUMP26 to the next instruction.
+     * BL still writes LR. No external function body is synthesized. */
+    if (!l && n == 1 && a64_is(op, "bl b") && a64_weak_ref(u, v[0])) {
+      if (!strcmp(op, "bl")) {
+        u->targets[u->pc / 4 + 1] = 1;
+        a64_emit(u, "r30=%u;", u->pc + 4);
+      }
+      return 1;
+    }
     /* An unresolved console symbol uses the AAPCS64 int argument/result in
      * W0. BL installs a continuation, whereas B keeps the incoming LR. */
     if (!l && n == 1 && a64_is(op, "bl b") && a64_is(v[0], "putchar getchar")) {
@@ -1667,6 +1694,15 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     if (u->pass) {
       if (!a64_link(u) || !a64_resolve_aliases(u) || !a64_tls_layout(u)) {
         goto done;
+      }
+      /* An exported entry wins over local labels with the same spelling. */
+      u->file = UINT32_MAX;
+      a64_label *entry = a64_lookup(u, "main");
+      if (!entry) {
+        entry = a64_lookup(u, "_start");
+      }
+      if (entry && !entry->data) {
+        u->entry = entry->pc;
       }
       u->text_end = u->pc;
       u->got_end = (u->data_end + 7) & ~7u;
