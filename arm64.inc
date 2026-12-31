@@ -24,6 +24,7 @@ typedef struct {
   size_t used, cap;
   a64_label *labels;
   unsigned count, pc, line, entry, bytes, physical, got_end, text_end, file;
+  unsigned cursor[3], tls_align[3], tp, data_end;
   char token[64];
   int data, pass, failed, indirect, exclusive;
   unsigned char *targets, *initializers;
@@ -203,9 +204,57 @@ static int a64_resolve_aliases(a64_unit *u) {
   return 1;
 }
 
+enum { a64_tdata = 4, a64_tbss = 5 };
+
+static void a64_section(a64_unit *u, int section) {
+  u->cursor[u->data >= a64_tdata ? u->data - 3 : 0] = u->bytes;
+  u->data = section;
+  u->bytes = u->cursor[section >= a64_tdata ? section - 3 : 0];
+}
+
+/* One private execution context, with an AArch64 variant-I static TLS block.
+ * Pass one measures the sections independently. Place initialized TLS first,
+ * then zero-filled TLS, even when the input switches between them. */
+static int a64_tls_layout(a64_unit *u) {
+  a64_section(u, 0);
+  u->data_end = u->bytes;
+  unsigned align = u->tls_align[1], bss = u->tls_align[2];
+  if (!align && !bss) {
+    return 1;
+  }
+  if (align < bss) {
+    align = bss;
+  }
+  if (align < 16) {
+    align = 16;
+  }
+  if (!bss) {
+    bss = 1;
+  }
+  u->tp = (u->bytes + align - 1) & ~(align - 1);
+  unsigned data = u->tp + align;
+  unsigned zero = (data + u->cursor[1] + bss - 1) & ~(bss - 1);
+  u->data_end = zero + u->cursor[2];
+  if (u->data_end > 32768) {
+    return 0;
+  }
+  u->cursor[1] = data;
+  u->cursor[2] = zero;
+  for (unsigned i = 0; i < u->count; i++) {
+    a64_label *l = u->labels + i;
+    if (l->data >= a64_tdata) {
+      l->pc += u->cursor[l->data - 3];
+    }
+  }
+  return 1;
+}
+
 /* Apply the addend to S before selecting the page or low twelve bits.
  * The local GOT follows the data section and contains 8-byte addresses. */
-static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
+enum { a64_direct, a64_got, a64_tprel, a64_gottprel };
+static int a64_reloc(a64_unit *u, char *name, int kind, unsigned *address) {
+  int got = kind == a64_got || kind == a64_gottprel;
+  int tls = kind == a64_tprel || kind == a64_gottprel;
   char *suffix = strpbrk(name, "+-");
   uint64_t delta = 0;
   if (suffix) {
@@ -218,10 +267,10 @@ static int a64_reloc(a64_unit *u, char *name, int got, unsigned *address) {
     *suffix = 0;
   }
   a64_label *l = a64_lookup(u, name);
-  if (!l || l->data == 2) {
+  if (!l || l->data == 2 || tls != (l->data >= a64_tdata)) {
     return 0;
   }
-  uint64_t value = l->pc + delta;
+  uint64_t value = l->pc + delta - (tls ? u->tp : 0);
   if (value > UINT32_MAX) {
     return 0;
   }
@@ -560,7 +609,19 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
   if (n <= i) {
     return 0;
   }
-  if (op[2] == 't') {
+  if (n == 3 && !strncmp(v[2], ":gottprel_lo12:", 15)) {
+    unsigned address;
+    size_t len = strlen(v[2]);
+    if (strcmp(op, "ldr") || !a64_gpr(v[0], 64) || *v[1] != '[' ||
+        !a64_gpr(v[1] + 1, 64) || a64_reg(v[1] + 1) == 32 || v[2][len - 1] != ']') {
+      return 0;
+    }
+    v[2][len - 1] = 0;
+    if (!a64_reloc(u, v[2] + 15, a64_gottprel, &address)) {
+      return 0;
+    }
+    a64_emit(u, "a=r%d+%u;", a64_reg(v[1] + 1), address & 4095);
+  } else if (op[2] == 't') {
     /* All guest memory is user memory. LDTR/STTR use ordinary byte accesses
      * with an unscaled signed offset, no writeback and no atomic alignment. */
     uint64_t offset;
@@ -739,6 +800,29 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     }
     return 1;
   }
+  if (n == 2 && a64_is(op, "mrs msr")) {
+    int read = !strcmp(op, "mrs");
+    if (a64_is(v[read], "tpidr_el0 TPIDR_EL0")) {
+      if (!a64_gpr(v[!read], 64)) {
+        return 0;
+      }
+      a64_emit(u, read ? "r%d=a64_tp;" : "a64_tp=r%d;", a64_reg(v[!read]));
+      return 1;
+    }
+  }
+  if (n == 3 && !strcmp(op, "add") && !strncmp(v[2], ":tprel_", 7)) {
+    int high = !strncmp(v[2], ":tprel_hi12:", 12);
+    int low = !strncmp(v[2], ":tprel_lo12:", 12);
+    unsigned offset;
+    if ((!high && !low && strncmp(v[2], ":tprel_lo12_nc:", 15)) ||
+        !a64_gpr(v[0], 64) || !a64_gpr(v[1], 64) ||
+        !a64_reloc(u, v[2] + (high || low ? 12 : 15), a64_tprel, &offset) ||
+        (low && offset >= 4096) || (high && offset >= 16777216)) {
+      return 0;
+    }
+    a64_emit(u, "r%d=r%d+%u;", d, a64_reg(v[1]), offset & (high ? ~4095u : 4095u));
+    return 1;
+  }
   if (!strcmp(op, "mrs")) {
     if (n != 2 || d < 0 || w != 64 || !a64_is(v[1], "nzcv NZCV")) {
       return 0;
@@ -824,6 +908,14 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
                  "ldurh sturh ldursb ldursh ldursw ldp stp ldpsw ldnp stnp "
                  "ldtr sttr ldtrb sttrb ldtrh sttrh ldtrsb ldtrsh ldtrsw")) {
     return a64_mem(u, op, v, n);
+  }
+  if (n == 2 && !strcmp(op, "adrp") && !strncmp(v[1], ":gottprel:", 10)) {
+    unsigned address;
+    if (!a64_gpr(v[0], 64) || !a64_reloc(u, v[1] + 10, a64_gottprel, &address)) {
+      return 0;
+    }
+    a64_emit(u, "r%d=%u;", d, address & ~4095u);
+    return 1;
   }
   if (a64_is(op, "adr adrp")) {
     unsigned address;
@@ -1147,9 +1239,20 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   if (a64_is(op, ".ltorg .pool")) {
     return !n;
   }
-  if (a64_is(op, ".text .data .rodata .bss .section")) {
+  if (a64_is(op, ".text .data .rodata .bss .section .tdata .tbss")) {
     const char *section = !strcmp(op, ".section") ? v[0] : op;
-    u->data = strncmp(section, ".text", 5) != 0;
+    int kind = strncmp(section, ".text", 5) != 0;
+    if (!strncmp(section, ".tdata", 6) && (!section[6] || section[6] == '.')) {
+      kind = a64_tdata;
+    } else if (!strncmp(section, ".tbss", 5) && (!section[5] || section[5] == '.')) {
+      kind = a64_tbss;
+    } else if (n > 1 && strchr(v[1], 'T')) {
+      return 0;
+    }
+    a64_section(u, kind);
+    if (kind >= a64_tdata && !u->tls_align[kind - 3]) {
+      u->tls_align[kind - 3] = 1;
+    }
     return 1;
   }
   if (!strncmp(op, ".cfi_", 5) ||
@@ -1173,6 +1276,8 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     return 1;
   }
   if (a64_is(op, ".comm .lcomm")) {
+    int section = u->data;
+    a64_section(u, 1);
     uint64_t align = 1;
     if (n < 2 || n > 3 || !a64_num(v[1], &k) || k > 28672) {
       return 0;
@@ -1197,6 +1302,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
       u->labels[u->count++] = (a64_label){v[0], u->bytes, u->line, 1, 0, 0, NULL, u->file};
     }
     u->bytes += k;
+    a64_section(u, section);
     return 1;
   }
   if (a64_is(op, ".align .balign .p2align")) {
@@ -1211,6 +1317,9 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     }
     if (!k || (k & (k - 1))) {
       return 0;
+    }
+    if (u->data >= a64_tdata && k > u->tls_align[u->data - 3]) {
+      u->tls_align[u->data - 3] = (unsigned)k;
     }
     if (u->data) {
       u->bytes = (u->bytes + k - 1) & ~(k - 1);
@@ -1242,7 +1351,7 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
     /* Pass two knows every symbol, including forward function pointers.
      * Keep data writes in the initializer, never in the instruction stream. */
     if (u->pass) {
-      if (!a64_data_value(u, v[i], size, &k)) {
+      if (!a64_data_value(u, v[i], size, &k) || (u->data == a64_tbss && k)) {
         return 0;
       }
       for (int j = 0; j < size; j++, k >>= 8) {
@@ -1312,7 +1421,7 @@ static int a64_line(a64_unit *u, char *s) {
             c = "\n\r\t\b\f\v\\\""[at - esc];
           }
         }
-        if (u->bytes >= 32768 || c > 255) {
+        if (u->bytes >= 32768 || c > 255 || (u->data == a64_tbss && c)) {
           return 0;
         }
         if (u->pass) {
@@ -1418,11 +1527,12 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
 #endif
   for (u->pass = 0; u->pass < 2; u->pass++) {
     if (u->pass) {
-      if (!a64_resolve_aliases(u)) {
+      if (!a64_resolve_aliases(u) || !a64_tls_layout(u)) {
         goto done;
       }
       u->text_end = u->pc;
-      u->got_end = (u->bytes + 7) & ~7u;
+      u->got_end = (u->data_end + 7) & ~7u;
+      a64_emit(u, "unsigned long long a64_tp=%u;", u->tp);
       if (u->exclusive) {
         a64_emit(u, ARM_MONITOR_DECL "unsigned a64_pair=0;");
       }
@@ -1487,7 +1597,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     }
   }
   a64_emit(u, "abort();init:;");
-  for (unsigned i = 4096; i < u->bytes; i++) {
+  for (unsigned i = 4096; i < u->data_end; i++) {
     if (u->initializers[i]) {
       a64_emit(u, "m[%u]=%u;", i, (unsigned)u->initializers[i]);
     }
@@ -1496,7 +1606,7 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
     a64_label *l = u->labels + i;
     if (l->got) {
       a64_emit(u, "for(i=0;i<8;i++)m[%u+i]=(unsigned char)(%uULL>>(8*i));", l->got,
-               l->pc);
+               l->pc - (l->data >= a64_tdata ? u->tp : 0));
     }
   }
   a64_emit(u, "goto L%u;}\n", u->entry ? u->entry : 4);
