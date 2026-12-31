@@ -158,19 +158,26 @@ static int a32_half_multiply(a32_state *s, const char *op, char **a, int count) 
 }
 
 static int a32_status(a32_state *s, const char *op, char **a, int count) {
-  int read = !strcmp(op, "mrs");
-  if (count != 2 ||
-      !a32_in(read ? "apsr APSR" : "apsr_nzcvq APSR_nzcvq APSR_NZCVQ", a[read])) {
+  if (count != 2) {
     return 0;
   }
+  int read = !strcmp(op, "mrs");
   int r = a32_dsp_reg(s, a[!read]);
   if (r < 0) {
     return 0;
   }
   if (read) {
-    A32_OUT("r%d=(n<<31)|(z<<30)|(c<<29)|(v<<28)|(q<<27);", r);
-  } else {
+    return a32_in("apsr APSR", a[1]) &&
+           a32_emit(s, "r%d=(n<<31)|(z<<30)|(c<<29)|(v<<28)|(q<<27)|(ge<<16);", r);
+  }
+  int both = a32_in("apsr_nzcvqg APSR_nzcvqg APSR_NZCVQG", a[0]);
+  int nzcvq = both || a32_in("apsr_nzcvq APSR_nzcvq APSR_NZCVQ", a[0]);
+  int lanes = both || a32_in("apsr_g APSR_g APSR_G", a[0]);
+  if (nzcvq) {
     A32_OUT("x=r%d;n=x>>31;z=(x>>30)&1;c=(x>>29)&1;v=(x>>28)&1;q=(x>>27)&1;", r);
   }
-  return 1;
+  if (lanes) {
+    A32_OUT("ge=(r%d>>16)&15;", r);
+  }
+  return nzcvq || lanes;
 }

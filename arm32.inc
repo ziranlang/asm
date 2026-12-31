@@ -734,6 +734,7 @@ static unsigned a32_link(const a32_state *s, int i) {
 }
 
 #include "arm32_dsp.inc"
+#include "arm32_parallel.inc"
 
 static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (!strcmp(op, "nop")) {
@@ -741,6 +742,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   }
   if (!count) {
     return 0;
+  }
+  if (a32_in(A32_PARALLEL, op)) {
+    return !flags && a32_parallel(s, op, a, count);
   }
   if (a32_in(A32_EXTEND_ADD, op)) {
     return !flags && a32_extend_add(s, op, a, count);
@@ -1004,7 +1008,7 @@ static int a32_generate(a32_state *s) {
       "#include <stdio.h>\n#include <stdlib.h>\nint main(void){static unsigned char "
       "mem[65536];unsigned long long "
       "r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13="
-      "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,q=0,x,y,t,k,h,addr;\n");
+      "65536,r14=0,r15=0,n=0,z=0,c=0,v=0,q=0,ge=0,x,y,t,k,h,addr;\n");
 #ifdef ZIRAN_ASM_ARM32_VECTOR
   A32_OUT("unsigned long long fpscr=0;\n");
   if (!a32_vector_init(s)) {
