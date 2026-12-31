@@ -115,6 +115,34 @@ static int a32_address_syntax(char *p) {
   return *p == ']' && !*a32_skip(p + 1);
 }
 
+/* EHABI .vsave describes a contiguous block of saved double registers.
+ * It does not itself change SP or lay out bytes in a literal pool. */
+static int a32_saved_regs(char *p) {
+  if (*p++ != '{') {
+    return 0;
+  }
+  int previous = -1, range = 0;
+  for (;;) {
+    p = a32_skip(p);
+    if ((*p != 'd' && *p != 'D') || !isdigit((unsigned char)p[1])) {
+      return 0;
+    }
+    long reg = strtol(p + 1, &p, 10);
+    if (reg > 31 || (previous >= 0 && (range ? reg <= previous : reg != previous + 1))) {
+      return 0;
+    }
+    previous = (int)reg;
+    p = a32_skip(p);
+    if (*p == '}') {
+      return !*a32_skip(p + 1);
+    }
+    if (*p != ',' && (*p != '-' || range)) {
+      return 0;
+    }
+    range = *p++ == '-';
+  }
+}
+
 static int a32_parse(a32_state *s, char *src) {
   int line = 1, thumb = 0;
   while (*src) {
@@ -181,6 +209,12 @@ static int a32_parse(a32_state *s, char *src) {
     }
     if (!strcmp(l->op, ".code")) {
       thumb = !strncmp(a32_skip(p), "16", 2);
+    }
+    if (!strcmp(l->op, ".vsave")) {
+      if (!a32_saved_regs(a32_skip(p))) {
+        return 0;
+      }
+      continue;
     }
     if (!strcmp(l->op, ".ascii") || !strcmp(l->op, ".asciz") ||
         !strcmp(l->op, ".string")) {
@@ -1526,7 +1560,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
                        ".thumb_func .arm "
                        ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
                        ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
-                       ".fnstart .fnend .cantunwind .save .pad .hidden .weak .setfp "
+                       ".fnstart .fnend .cantunwind .save .vsave .pad .hidden .weak .setfp "
                        ".addrsig .addrsig_sym .local .extern .unreq .object_arch",
                        op) &&
                strncmp(op, ".cfi_", 5)) {
