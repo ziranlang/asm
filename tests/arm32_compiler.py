@@ -6,6 +6,18 @@ from tempfile import TemporaryDirectory
 from arm32 import BUILD, HERE, START
 
 CLANG = ['clang-19', '--target=armv7-linux-gnueabi', '-mcpu=cortex-a9']
+# Build the reference ABI functions for a CPU with hardware division. Only
+# the QEMU executable links these functions. The input targets Cortex-A9.
+DIV_REF = b'''
+__attribute__((weak)) int __aeabi_idiv(int x, int y) { return x / y; }
+__attribute__((weak)) unsigned __aeabi_uidiv(unsigned x, unsigned y) { return x / y; }
+__attribute__((weak)) unsigned long long __aeabi_idivmod(int x, int y) {
+    return (unsigned)(x / y) | ((unsigned long long)(unsigned)(x % y) << 32);
+}
+__attribute__((weak)) unsigned long long __aeabi_uidivmod(unsigned x, unsigned y) {
+    return (x / y) | ((unsigned long long)(x % y) << 32);
+}
+'''
 PREFETCH = b'''
 extern int getchar(void);
 int main(void) {
@@ -41,7 +53,9 @@ BAD = tuple(TABLE.replace(old, new) for old, new in (
     ('+4', '+2'), ('/2', '/4'), ('dest-', 'missing-'), ('anchor+', 'dest+'),
     ('.byte', '.short'), ('tbb', 'tbh'), ('.byte', 'nop; .byte'),
     ('(dest-(anchor+4))/2', '3'), ('[pc,r0]', '[pc,r0]!'),
-)) + ('bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
+)) + ('bl __aeabi_div', 'b __aeabi_uidivmods', 'bl __aeabi_idiv,r0',
+       'cbz r0,__aeabi_uidiv', 'bl __aeabi_idiv(PLT)+4',
+       'bx lr; tab: .long missing-tab', 'bx lr; tab: .long main-absent',
        'bx lr; tab: .long main-tab-4', 'bx lr; tab: .long main-tab+1',
        'pld r0', 'pld [r0 #4]', 'pldw [r0]!', 'pli [r0],#4', 'pld [r1,#4096]', 'pld [r0,pc]',
        'pld [r0,r1,lsl #32]', 'pld [r0 r1]', 'pldeq [r0]', 'pld [r0,,r1]',
@@ -53,7 +67,7 @@ def check(tmp, mode, text, expected):
     src.write_bytes(text)
     obj, ref, host, image = (tmp / name for name in ('a.o', 'ref', 'host', 'saved.zx'))
     run(CLANG + ['-c', src, '-o', obj], check=True)
-    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', obj, '-o', ref], check=True)
+    run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', tmp / 'div.o', obj, '-o', ref], check=True)
     code = run([tmp / 'lower'], input=text, check=True, stdout=-1).stdout
     run(['cc', '-std=c99', '-x', 'c', '-', '-o', host], input=code, check=True)
     run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image],
@@ -72,7 +86,38 @@ def compile_c(mode, opt, source, pic='-fPIC'):
                input=source, check=True, stdout=-1).stdout
 
 
+def divisions(tmp, mode):
+    for sign in (True, False):
+        for op in ('/', '%'):
+            expr = 'int x=getchar()-128,y=getchar()-127;' if sign else (
+                'unsigned x=getchar()*0x01010101u,y=getchar()+1u;')
+            source = 'extern int getchar(void);int main(void){' + expr + 'return x' + op + 'y;}'
+            name = '__aeabi_' + ('i' if sign else 'ui') + ('div' if op == '/' else 'divmod')
+            expected = {}
+            for a, b in ((0, 124), (1, 135), (255, 119), (218, 130), (128, 255), (255, 0)):
+                x, y = (a - 128, b - 127) if sign else (a * 0x01010101, b + 1)
+                q = abs(x) // abs(y) * (-1 if (x < 0) != (y < 0) else 1)
+                expected[bytes([a, b])] = (q if op == '/' else x - q * y) & 255
+            for opt in ('-O0', '-O2'):
+                text = compile_c(mode, opt, source.encode())
+                assert name.encode() in text
+                check(tmp, mode, text, expected)
+    local = f'''.syntax unified
+.global main
+.{mode}
+{'.thumb_func' if mode == 'thumb' else ''}
+main:
+    b __aeabi_idiv
+__aeabi_idiv:
+    mov r0,#57
+    bx lr
+'''
+    check(tmp, mode, local.encode(), {b'': 57})
+
+
 def suite(tmp):
+    run(CLANG + ['-mcpu=cortex-a15', '-O2', '-x', 'c', '-c', '-', '-o', tmp / 'div.o'],
+        input=DIV_REF, check=True)
     run(CLANG + ['-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'], input=START, check=True)
     run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', HERE / 'arm32.c',
          '-o', tmp / 'lower'], check=True)
@@ -97,6 +142,7 @@ def suite(tmp):
     expected[b'\xff\x00'] = 37
     check(tmp, 'thumb', text, expected)
     for mode in ('arm', 'thumb'):
+        divisions(tmp, mode)
         for opt in ('-O2', '-Oz'):
             text = compile_c(mode, opt, PREFETCH)
             assert b'\tpldw\t' in text and b'\tpld\t' in text
