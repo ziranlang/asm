@@ -1,0 +1,49 @@
+/* A Linux x86-64 console ABI over the existing C99 standard streams. Guest
+ * addresses stay numeric. Validate the whole span before consuming a byte
+ * of input or exposing a byte of output, then use checked guest accesses. */
+static int lower_syscall_prelude(Assembler *a, const uint64_t *base) {
+  if (!lower_emit(a, "#include <stdio.h>\n#include <errno.h>\n"
+                     "static int io_span(unsigned long long p,unsigned n,int store){"
+                     "if(p&&p<32768&&n<=32768-p)return 1;\n")) {
+    return 0;
+  }
+  for (unsigned i = 1; i <= a->count; ++i) {
+    const ziran_elf_section *s = &a->sections[i - 1];
+    if (base[i] && s->size &&
+        !lower_emit(a, "if(p>=%uULL&&p<%uULL&&n<=%uULL-p)return %s;\n",
+                    (unsigned)base[i], (unsigned)(base[i] + s->size),
+                    (unsigned)(base[i] + s->size), (s->flags & 1) ? "1" : "!store")) {
+      return 0;
+    }
+  }
+  return lower_emit(
+             a,
+             "return 0;}\n"
+             "static unsigned long long console_io(unsigned long long *st,"
+             "unsigned nr,unsigned fd,unsigned long long p,unsigned long long n){"
+             "unsigned i;int c;"
+             "if(nr==60||nr==231)_Exit((int)(fd&255));"
+             "if(nr>1)return 0ULL-ENOSYS;"
+             "if(nr?(fd!=1&&fd!=2):fd!=0)return 0ULL-EBADF;"
+             "if(!n)return p>4294967295ULL?0ULL-EFAULT:0;if(n>65536)return 0ULL-EINVAL;"
+             "if(!io_span(p,(unsigned)n,!nr))return 0ULL-EFAULT;\n") &&
+         lower_emit(a,
+                    "if(!nr){for(i=0;i<n;i++){c=getchar();"
+                    "if(c==EOF)return !i&&ferror(stdin)?0ULL-EIO:i;"
+                    "mem_access(st,p+i,1,1,c);}return i;}\n"
+                    "for(i=0;i<n;i++){c=(int)mem_access(st,p+i,1,0,0);"
+                    "if(fputc(c,fd==1?stdout:stderr)==EOF)break;}"
+                    "if(fflush(fd==1?stdout:stderr)||!i)return 0ULL-EIO;return i;}\n");
+}
+
+static int lower_syscall(Assembler *a) {
+  Portable *p = a->portable;
+  p->syscalls = p->memory = p->stack = 1;
+  /* A final exit is valid. A returning call at the end must still trap. */
+  p->terminal = 2;
+  return lower_emit(
+      a,
+      "r1=%lluULL;r11=514ULL|cf|(pf<<2)|(zf<<6)|(sf<<7)|(df<<10)|(of<<11);"
+      "r0=console_io(stack,(unsigned)r0,(unsigned)r7,r6,r2);\n",
+      (unsigned long long)lower_text_address(as_here(a) + 2));
+}

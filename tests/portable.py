@@ -75,7 +75,7 @@ CASES = {
     'console': ('push %rbp; mov %rsp,%rbp; mov $6,%edi; imul $15,%edi; call putchar; '
                 'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
 }
-REJECT = ('syscall', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2', '.code32',
+REJECT = ('syscall %rax', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2', '.code32',
           'jmp 3f', '.file unquoted', '.addrsig junk', '.cfi_startproc',
           '.size main,.Lmissing-main', '.section .rodata.cst4,"aM",@progbits,0',
           'vpaddd %zmm0,%zmm1,%zmm2{%k3}', '.byte 0x90')

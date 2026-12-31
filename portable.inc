@@ -8,7 +8,7 @@ typedef struct Portable {
   size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory, indirect;
-  int atomics, locked, cpu;
+  int atomics, locked, cpu, syscalls;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -575,6 +575,9 @@ static int lower_finish(Assembler *a, char **program) {
   if (!p->terminal) {
     return as_fail(a, "ZX assembly may fall through the end of the text section");
   }
+  if (p->terminal == 2 && !lower_emit(a, "abort();\n")) {
+    return 0;
+  }
   /* Resolve local definitions first. Unresolved console calls use the same
    * C99 stdio implementation as other programs, with the System V argument. */
   int console = 0;
@@ -638,8 +641,10 @@ static int lower_finish(Assembler *a, char **program) {
   }
   GasBuffer body = p->code;
   p->code = (GasBuffer){0};
+  uint64_t base[ASM_SECTIONS + 1] = {0};
   int ok =
-      lower_memory_prelude(a) &&
+      lower_memory_prelude(a, base) &&
+      (!p->syscalls || lower_syscall_prelude(a, base)) &&
       (!p->cpu || lower_emit(a, "#include <ziran_value.h>\n")) &&
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
       (!p->vectors ||

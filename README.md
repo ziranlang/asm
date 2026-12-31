@@ -80,10 +80,24 @@ Use `main` without parameters. Scalar loads and stores support base, index,
 scale, displacement and RIP-relative symbols. `.data`, `.rodata` and `.bss`
 share a checked address space with the stack. An invalid access or a write to
 read-only data traps. The NASM input supports initialized and reserved storage,
-`times`, `align`, `equ` and label differences. System calls and arbitrary
-external functions are unsupported. String loads, stores, copies, scans and
+`times`, `align`, `equ` and label differences. Arbitrary external functions
+are unsupported. String loads, stores, copies, scans and
 comparisons honor direction, repeat counts and overlapping memory.
 Unsupported forms produce a compile error. Native object support is described below.
+
+The x86-64 `syscall` instruction supports Linux `read` (0) on stdin,
+`write` (1) on stdout and stderr, `exit` (60) and `exit_group` (231).
+It uses the SDK standard streams and terminates the current program with the
+low byte of the exit status. Reads collect bytes until the requested count
+or EOF. Writes flush the chosen stream. No call reaches a native syscall
+interface. RAX receives the byte count or a negative Linux error number.
+RCX and R11 are clobbered. Other call numbers return `-ENOSYS` and other
+descriptors return `-EBADF`. A transfer above 64 KiB returns `-EINVAL`.
+A nonempty buffer must start at a nonzero guest address and fit entirely
+in the stack or one data section. Invalid spans and read-only input targets
+return `-EFAULT` before I/O. Stream failures report `-EIO` or a partial
+count. Executing `hlt` or falling off the end after a returning syscall
+traps. Run `python3 -B tests/portable_syscall.py` to check the console ABI.
 
 Signed `idiv` and unsigned `div` accept 8-, 16-, 32- and 64-bit register divisors. They use
 AX, DX:AX, EDX:EAX or RDX:RAX as the dividend and trap on zero divisors

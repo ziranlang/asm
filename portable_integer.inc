@@ -121,12 +121,23 @@ static int lower_cpu_query(Assembler *a, int cpuid) {
   return lower_emit(a, "}\n");
 }
 
+#include "portable_syscall.inc"
+
 static int lower_integer_extra(Assembler *a, const char *op, Operand *v, int n) {
   if (n == 3 && (!strcmp(op, "shld") || !strcmp(op, "shrd"))) {
     return lower_double_shift(a, v, op[2] == 'l');
   }
   if (!n && (!strcmp(op, "cpuid") || !strcmp(op, "xgetbv"))) {
     return lower_cpu_query(a, *op == 'c');
+  }
+  if (!n && !strcmp(op, "syscall")) {
+    return lower_syscall(a);
+  }
+  if (!n && !strcmp(op, "hlt")) {
+    /* A user-mode HLT cannot return, including Voyager's guard after exit. */
+    a->portable->terminal = 1;
+    a->portable->stack = 1;
+    return lower_emit(a, "abort();\n");
   }
   if (!n && !strcmp(op, "pause")) {
     return lower_emit(a, "__builtin_ia32_pause();\n");

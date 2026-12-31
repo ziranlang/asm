@@ -114,8 +114,7 @@ static int lower_memory_layout(Assembler *a, uint64_t *base) {
   return 1;
 }
 
-static int lower_memory_prelude(Assembler *a) {
-  uint64_t base[ASM_SECTIONS + 1] = {0};
+static int lower_memory_prelude(Assembler *a, uint64_t *base) {
   if (!lower_memory_layout(a, base)) {
     return 0;
   }
