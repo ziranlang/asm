@@ -343,7 +343,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     return 0;
   }
   if (dest >= 0) {
-    int w = *v[0] == 'w' ? 32 : 64, sign = !strcmp(op, "smov");
+    int w = a64_word_reg(v[0]) ? 32 : 64, sign = !strcmp(op, "smov");
     if (x.base < 0 || x.count != 1 || x.bits > w) {
       return 0;
     }
@@ -374,7 +374,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     return 0;
   }
   if (src >= 0) {
-    if ((!(fp && d.bits == 16) && (d.bits == 64) != (*v[1] == 'x')) ||
+    if ((!(fp && d.bits == 16) && (d.bits == 64) == a64_word_reg(v[1])) ||
         (fp ? d.count != 1 : (d.lane < 0 && strcmp(op, "dup")))) {
       return 0;
     }
@@ -387,7 +387,7 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     if (x.lane >= 0 && !fp) {
       a64_emit(u, "a=A[%d];", x.lane);
     } else if (a64_same(d, x) &&
-               (fp ? d.count == 1 : (!strcmp(op, "mov") && d.bits == 8))) {
+               (fp ? d.count == 1 : (!strcmp(op, "mov") && (*v[0] == 'v' || *v[0] == 'V')))) {
       a64_emit(u, "for(i=0;i<%d;i++)R[i]=A[i];", d.count);
       return a64_write_vec(u, d);
     } else {
@@ -425,6 +425,89 @@ static int a64_vec_move(a64_unit *u, char *op, char **v, a64_vec d, a64_vec x) {
     a64_emit(u, "for(i=0;i<%d;i++)R[i]=a;", d.count);
   }
   return a64_write_vec(u, d);
+}
+
+/* Resolve a lane expression before folding register case. The spelling of
+ * absolute symbols in the selector is significant. */
+static a64_vec a64_indexed_reg(a64_unit *u, char *reg, const char *shape) {
+  char *index = strchr(reg, '['), *end = index ? strchr(index, ']') : NULL;
+  a64_vec bad = {-1, 0, 0, -1};
+  if (!end || end[1] || index[1] == '#') {
+    return bad;
+  }
+  *index = *end = 0;
+  uint64_t lane;
+  if (!a64_immediate(u, index + 1, &lane) || lane > 15) {
+    return bad;
+  }
+  char suffix[8];
+  snprintf(suffix, sizeof suffix, "[%u]", (unsigned)lane);
+  return a64_list_register(reg, shape, suffix);
+}
+
+static int a64_copy_form(a64_unit *u, const char *op, char **v, int n) {
+  size_t len = strcspn(op, ".");
+  char name[5];
+  if (len >= sizeof name) {
+    return -1;
+  }
+  memcpy(name, op, len);
+  name[len] = 0;
+  if (!a64_is(name, "mov fmov ins dup smov umov") ||
+      (!op[len] && !strchr(v[0], '[') && !strchr(v[1], '[') &&
+       (tolower((unsigned char)*v[0]) != 'v' || !strcmp(name, "fmov")))) {
+    return -1;
+  }
+  if (n != 2) {
+    return 0;
+  }
+  const char *shape = op + len;
+  a64_vec r[2];
+  for (int i = 0; i < 2; i++) {
+    if (strchr(v[i], '[')) {
+      if (tolower((unsigned char)*v[i]) != 'v') {
+        return 0;
+      }
+      const char *element = shape;
+      if (i && !strcmp(name, "dup") && *shape) {
+        element = r[0].bits == 8 ? ".b" : r[0].bits == 16 ? ".h" :
+                  r[0].bits == 32 ? ".s" : ".d";
+      }
+      r[i] = a64_indexed_reg(u, v[i], element);
+    } else if (tolower((unsigned char)*v[i]) == 'v') {
+      r[i] = a64_list_register(v[i], shape, "");
+    } else {
+      r[i] = a64_shape(v[i]);
+    }
+    if (r[i].base < 0 && a64_reg(v[i]) < 0) {
+      return 0;
+    }
+  }
+  a64_vec d = r[0], x = r[1];
+  if (!strcmp(name, "fmov")) {
+    /* FMOV to/from the upper doubleword preserves the low half. */
+    if (d.lane == 1 && d.bits == 64 && a64_gpr(v[1], 64)) {
+      a64_emit(u, "z[%d]=r%d;", d.base + 1, a64_reg(v[1]));
+      return 1;
+    }
+    if (x.lane == 1 && x.bits == 64 && a64_gpr(v[0], 64)) {
+      if (a64_reg(v[0]) != 32) {
+        a64_emit(u, "r%d=z[%d];", a64_reg(v[0]), x.base + 1);
+      }
+      return 1;
+    }
+    return 0;
+  }
+  if (d.bits > 64 || x.bits > 64 ||
+      (*shape && d.base < 0 && x.base < 0) ||
+      (!strcmp(name, "dup") && d.count < 2 &&
+       (*shape || x.lane < 0 || tolower((unsigned char)*v[0]) == 'v')) ||
+      (!strcmp(name, "ins") && d.lane < 0) ||
+      (!strcmp(name, "mov") && ((d.count > 1 && x.lane >= 0) ||
+                                (a64_reg(v[0]) >= 0 && x.bits < 32)))) {
+    return 0;
+  }
+  return a64_vec_move(u, name, v, d, x);
 }
 
 /* A range occupies one comma-separated operand even when it names four
@@ -965,21 +1048,9 @@ static int a64_product_form(a64_unit *u, const char *op, char **v, int n) {
     d = a64_shape(v[0]);
     x = a64_shape(v[1]);
   }
-  char *index = strchr(v[2], '[');
   a64_vec y;
-  if (index) {
-    char *end = strchr(index + 1, ']');
-    if (!end || end[1] || index[1] == '#') {
-      return 0;
-    }
-    *index = *end = 0;
-    uint64_t lane;
-    if (!a64_immediate(u, index + 1, &lane) || lane > 7) {
-      return 0;
-    }
-    char suffix[8];
-    snprintf(suffix, sizeof suffix, "[%u]", (unsigned)lane);
-    y = a64_list_register(v[2], dot ? (d.bits == 16 ? ".h" : ".s") : "", suffix);
+  if (strchr(v[2], '[')) {
+    y = a64_indexed_reg(u, v[2], dot ? (d.bits == 16 ? ".h" : ".s") : "");
   } else {
     y = d.count == 1 ? a64_shape(v[2]) : a64_list_register(v[2], shape, "");
   }
@@ -1005,6 +1076,10 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   int reciprocal = a64_recip(u, op, v, n);
   if (reciprocal >= 0) {
     return reciprocal;
+  }
+  int copy = a64_copy_form(u, op, v, n);
+  if (copy >= 0) {
+    return copy;
   }
   int permute = a64_permutation(u, op, v, n);
   if (permute >= 0) {
