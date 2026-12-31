@@ -4,11 +4,12 @@
 - Run bounded Linux x86-64 console reads, writes and exits through ZX standard streams.
 - Read live x86 CPU features and XCR0 on Linux x86-64 and lower PAUSE to the ZX spin hint.
 - Compile Clang x86-64 assembly with frame directives, symbol sizes and read-only constant pools to ZX.
-- Build ARMv7, Thumb and AArch64 scalar and NEON programs for ZX, including ARMv7 DSP products, saturation and NZCVQ flags.
+- Build ARMv7 and Thumb DSP, NEON table lookups and narrowing, and AArch64 vector arithmetic and reductions for ZX.
 - Expand NASM includes, macros and conditionals alongside text directives, comments and scoped labels in portable `.asm` files.
-- Link NASM files and run checked x86 memory, string operations and signed or unsigned division in ZX.
-- Run scalar floating-point comparisons and signed integer conversions in portable ZX.
-- Run SIMD register arithmetic, conversions, shuffles, mask operations and stack transfers through portable ZX.
+- Link NASM files with read-only text literals, relative dispatch tables, grouped indexes, immediate masks and qword pushes.
+- Run checked x86 memory, string operations, division and UD2 traps in ZX.
+- Run a checked binary64 x87 stack, scalar floating-point comparisons and signed integer conversions in portable ZX.
+- Run SIMD arithmetic, conversions, shuffles, masks, rounding, AES-NI and carry-less multiplication through portable ZX.
 - Execute register rotates, bit tests and updates, scans, counts and byte swaps in portable ZX.
 - Preserve carry and borrow across `adc`, `sbb`, `stc`, `clc` and `cmc` in ZX programs.
 - Honor GNU `{load}` integer opcodes and `rex.W nop` in AT&T and Intel syntax.

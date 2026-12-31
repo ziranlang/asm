@@ -59,6 +59,14 @@ saturation. The test checks all 32 result bits and NZCVQ against QEMU, host
 C99 and saved ZX. `MSR APSR_nzcvq` writes these five flags. `MRS APSR` reads
 them, including Q set by overflow or saturation. Other APSR fields are omitted.
 
+`tests/arm32_neon.py` covers ARM and Thumb table lookups (`vtbl`, `vtbx`),
+extraction, narrowing and rounding shifts, including overlapping registers
+and the sticky FPSCR saturation flag. `tests/arm64-neon-integer.py` covers
+integer extrema, absolute differences and halving operations. The AArch64
+floating-point tests in `tests/arm64-fp-extra.py` include literal loads,
+indexed multiplication and reductions. The SDK's `tests/asm-roundtrip/`
+also checks reassembled exports on each of the four output architectures.
+
 For the NASM subset, begin an `.asm` file with `bits 64`, `section .text`,
 `global`, `extern`, `default` or a `%` directive. A semicolon then starts a line comment, and each
 non-local label gives following dot labels their own scope. GNU Intel input
@@ -86,10 +94,18 @@ Use `main` without parameters. Scalar loads and stores support base, index,
 scale, displacement and RIP-relative symbols. `.data`, `.rodata` and `.bss`
 share a checked address space with the stack. An invalid access or a write to
 read-only data traps. The NASM input supports initialized and reserved storage,
-`times`, `align`, `equ` and label differences. Arbitrary external functions
-are unsupported. String loads, stores, copies, scans and
+`times`, `align`, `equ`, label differences, grouped index expressions and
+complemented immediate masks. A `push qword [rsp]` reads the old stack slot
+before decrementing the stack pointer. Reaching `ud2` traps the guest.
+Arbitrary external functions are unsupported. String loads, stores, copies, scans and
 comparisons honor direction, repeat counts and overlapping memory.
 Unsupported forms produce a compile error. Native object support is described below.
+
+NASM can place labelled byte strings and relative dispatch tables in `.text`.
+The portable image maps those literals as read-only data. Table entries can
+refer to code labels within the same local scope. Jumping to the bytes of a
+literal is an error. Run `python3 -B tests/nasm_literal_zx.py /path/to/voyager`
+to exercise the browser's 256-entry WebAssembly table and literal strings.
 
 The x86-64 `syscall` instruction supports Linux `read` (0) on stdin,
 `write` (1) on stdout and stderr, `exit` (60) and `exit_group` (231).
@@ -113,12 +129,22 @@ rounding and truncation respectively. Invalid conversions produce the integer
 indefinite value. Register `comiss`, `comisd`, `ucomiss` and `ucomisd` update
 comparison flags, including the unordered result for NaNs.
 
+The portable x87 subset stores up to eight values in a checked stack shared
+by calls. Arithmetic uses binary64 with default rounding. A single-precision
+store rounds to binary32. Underflow and overflow of the register stack trap.
+Extended precision and changes to the x87 control word are unsupported.
+`tests/portable_x87.py` compares these operations with native x86-64.
+
 Selected MMX, SSE, VEX and EVEX operations use a fixed register file with
 shared XMM, YMM and ZMM storage. The module lowers register arithmetic,
 shuffles, shifts, conversions and mask operations to unsigned C99 lanes and
-uses the SDK math functions for floating-point arithmetic. Vector transfers use the same checked stack and static memory as scalar
-instructions. Aligned moves require the appropriate vector alignment. The model covers register results with default
-rounding. It does not emulate MXCSR exceptions, x87 state or cache hints.
+uses the SDK math functions for floating-point arithmetic. Packed comparisons,
+sign masks, explicit rounding and byte shuffles accept the operand forms
+covered by `tests/portable_simd_compare.py` and `tests/portable_shuffle.py`.
+`tests/portable_crypto.py` checks legacy AES-NI and carry-less multiplication
+against native instructions. Vector transfers use the same checked stack and
+static memory as scalar instructions. Aligned moves require the appropriate
+vector alignment. The model omits MXCSR exceptions and cache hints.
 Masking is limited to explicitly supported operations such as compression,
 expansion and blending.
 
