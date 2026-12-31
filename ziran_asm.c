@@ -1090,6 +1090,12 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     if (a->nasm && *op == 'f' && x87_nasm_register(parts[i], &v[index])) {
       continue;
     }
+    if (a->nasm && n == 1 && !strcmp(op, "push")) {
+      if (!nasm_push_operand(a, parts[i], &v[index])) {
+        return as_fail(a, "invalid NASM push operand");
+      }
+      continue;
+    }
     if (!(*op == 'v'
               ? as_vector_operand(a, parts[i], &v[index], index == 0)
               : as_operand(a, parts[i], &v[index],

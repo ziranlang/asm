@@ -146,6 +146,8 @@ static int vector_narrow_move(Assembler *a, Operand d, Operand s, int bits, int 
          (lower_emit(a, "z[%d]=0;\n", base + 1) && vector_clear_upper(a, d, vex));
 }
 
+#include "portable_crypto.inc"
+
 static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
   int vex = *op == 'v';
   op += vex;
@@ -160,6 +162,10 @@ static int lower_vector(Assembler *a, const char *op, Operand *v, int n) {
     if (v[k].mask || v[k].zero || v[k].broadcast || v[k].rounding || v[k].evex == 2) {
       return as_fail(a, "unsupported ZX vector decorator");
     }
+  }
+  int crypto = vector_crypto(a, op, v, n, vex);
+  if (crypto >= 0) {
+    return crypto;
   }
   if (n == 2 + vex && d.kind == XMM && v[n - 1].kind == XMM &&
       (!strcmp(op, "movsd") || !strcmp(op, "movss"))) {

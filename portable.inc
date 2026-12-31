@@ -8,7 +8,7 @@ typedef struct Portable {
   size_t text_end;
   unsigned entry, calls;
   int terminal, stack, vectors, floating, division, memory, indirect;
-  int atomics, locked, cpu, syscalls, x87;
+  int atomics, locked, cpu, syscalls, x87, aes;
 } Portable;
 
 static int lower_emit(Assembler *a, const char *format, ...) {
@@ -363,6 +363,7 @@ static int lower_div(Assembler *a, Operand divisor) {
 #include "portable_x87.inc"
 
 #include "portable_atomic.inc"
+#include "portable_push.inc"
 
 static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
@@ -425,11 +426,8 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     d = (Operand){.kind = REG, .width = 64, .reg = 5};
     op = "pop";
   }
-  if (!strcmp(op, "push") &&
-      (d.kind == REG ? d.width == 64 : d.kind == IMM && d.width != 16)) {
-    p->stack = 1;
-    return lower_read(a, "x", d, 64) &&
-           lower_emit(a, "if(r4<8||r4>32768||(r4&7))abort();r4-=8;stack[r4>>3]=x;\n");
+  if (!strcmp(op, "push")) {
+    return lower_push(a, d, n);
   }
   if (d.kind == MEM && !d.width && s.kind == REG) {
     d.width = s.width;
@@ -653,9 +651,12 @@ static int lower_finish(Assembler *a, char **program) {
       (!p->syscalls || lower_syscall_prelude(a, base)) &&
       (!p->cpu || lower_emit(a, "#include <ziran_value.h>\n")) &&
       (!p->vectors || gas_append(&p->code, vector_helpers, strlen(vector_helpers))) &&
+      (!p->aes ||
+       gas_append(&p->code, vector_aes_helpers, strlen(vector_aes_helpers))) &&
       (!p->vectors ||
        gas_append(&p->code, vector_pack_helpers, strlen(vector_pack_helpers))) &&
-      (!p->floating || p->vectors || lower_emit(a, "typedef unsigned long long Word;\n")) &&
+      (!p->floating || p->vectors ||
+       lower_emit(a, "typedef unsigned long long Word;\n")) &&
       (!p->floating ||
        gas_append(&p->code, vector_fp_helpers, strlen(vector_fp_helpers))) &&
       lower_emit(a,
