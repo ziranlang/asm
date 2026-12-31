@@ -104,6 +104,18 @@ static int a32_parse(a32_state *s, char *src) {
     char *p = src;
     while (*src && *src != ';' && *src != '\n' && *src != '@' &&
            strncmp(src, "//", 2)) {
+      if (*src == '"') {
+        src++;
+        while (*src && *src != '"' && *src != '\n') {
+          if (*src == '\\' && src[1]) {
+            src++;
+          }
+          src++;
+        }
+        if (*src != '"') {
+          return 0;
+        }
+      }
       src++;
     }
     char c = *src;
@@ -156,8 +168,29 @@ static int a32_parse(a32_state *s, char *src) {
     if (!strcmp(l->op, ".code")) {
       thumb = !strncmp(a32_skip(p), "16", 2);
     }
+    if (!strcmp(l->op, ".ascii") || !strcmp(l->op, ".asciz") ||
+        !strcmp(l->op, ".string")) {
+      l->arg[l->count++] = a32_skip(p);
+      continue;
+    }
+    int brackets = 0, braces = 0;
     while (*(p = a32_skip(p))) {
       if (strchr(",[]{}!", *p)) {
+        if (*p == '[') {
+          brackets++;
+        }
+        if (*p == ']') {
+          brackets--;
+        }
+        if (*p == '{') {
+          braces++;
+        }
+        if (*p == '}') {
+          braces--;
+        }
+        if (brackets < 0 || braces < 0) {
+          return 0;
+        }
         if (*p == ']') {
           l->close = l->count;
         }
@@ -173,6 +206,21 @@ static int a32_parse(a32_state *s, char *src) {
       l->arg[l->count++] = p;
       p += strcspn(p, " \t\r,[]{}!");
       if (*p) {
+        if (*p == '[') {
+          brackets++;
+        }
+        if (*p == ']') {
+          brackets--;
+        }
+        if (*p == '{') {
+          braces++;
+        }
+        if (*p == '}') {
+          braces--;
+        }
+        if (brackets < 0 || braces < 0) {
+          return 0;
+        }
         if (*p == ']') {
           l->close = l->count;
         }
@@ -181,6 +229,9 @@ static int a32_parse(a32_state *s, char *src) {
         }
         *p++ = 0;
       }
+    }
+    if (brackets || braces) {
+      return 0;
     }
   }
   return s->count > 0;
@@ -410,20 +461,25 @@ static int a32_memory(a32_state *s, char *op, char **a, int count) {
     if (!load || count != 2) {
       return 0;
     }
-    if (literal && a32_value(s, "t", a[1])) {
-      A32_OUT("r%d=t;", d);
-      return 1;
-    }
-    int i = a32_lookup(s, a[1] + literal);
-    if (i < 0) {
-      return 0;
-    }
     if (literal) {
-      A32_OUT("r%d=%u;", d, s->lines[i].address);
-      return 1;
+      if (!a32_value(s, "t", a[1])) {
+        return 0;
+      }
+      A32_OUT("r%d=t;", d);
+    } else {
+      int i = a32_lookup(s, a[1]);
+      if (i < 0) {
+        return 0;
+      }
+      A32_OUT("addr=%u;", s->lines[i].address);
+      if (!a32_transfer(s, 1, d, width, width < 4 && op[3] == 's')) {
+        return 0;
+      }
     }
-    A32_OUT("addr=%u;", s->lines[i].address);
-    return a32_transfer(s, 1, d, width, load && width < 4 && op[3] == 's');
+    if (d == 15) {
+      A32_OUT("goto dispatch;");
+    }
+    return 1;
   }
   int pair = a32_in("ldrd strd", op), second = -1;
   if (pair) {
@@ -744,6 +800,53 @@ static int a32_instruction(a32_state *s, a32_line *l) {
   return 1;
 }
 
+/* Quoted data retains spaces, separators and GNU comment markers. */
+static int a32_string(a32_state *s, char *text, unsigned *pos, int nul) {
+  for (;;) {
+    if (*text++ != '"') {
+      return 0;
+    }
+    while (*text && *text != '"') {
+      unsigned ch = (unsigned char)*text++;
+      if (ch == '\\') {
+        ch = (unsigned char)*text++;
+        if (ch >= '0' && ch <= '7') {
+          ch -= '0';
+          for (int j = 1; j < 3 && *text >= '0' && *text <= '7'; j++) {
+            ch = 8 * ch + (*text++ - '0');
+          }
+        } else if (ch == 'n') {
+          ch = 10;
+        } else if (ch == 'r') {
+          ch = 13;
+        } else if (ch == 't') {
+          ch = 9;
+        } else if (ch != '"' && ch != '\\') {
+          return 0;
+        }
+      }
+      if (*pos >= 32768 || ch > 255) {
+        return 0;
+      }
+      A32_OUT("mem[%u]=%u;", (*pos)++, ch);
+    }
+    if (*text != '"') {
+      return 0;
+    }
+    if (nul) {
+      (*pos)++;
+    }
+    text = a32_skip(text + 1);
+    if (!*text) {
+      return *pos <= 32768;
+    }
+    if (*text != ',') {
+      return 0;
+    }
+    text = a32_skip(text + 1);
+  }
+}
+
 static int a32_generate(a32_state *s) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
   const char *helpers[] = {vector_helpers, vector_fp_helpers};
@@ -782,7 +885,11 @@ static int a32_generate(a32_state *s) {
       instructions++;
       continue;
     }
-    if (a32_in(".comm .lcomm", op)) {
+    if (a32_in(".ascii .asciz .string", op)) {
+      if (!a32_string(s, l->arg[0], &pos, strcmp(op, ".ascii") != 0)) {
+        return 0;
+      }
+    } else if (a32_in(".comm .lcomm", op)) {
       unsigned size, align = 1;
       if (l->count < 2 || l->count > 3 || !a32_number(l->arg[1], &size) ||
           size > 32768) {

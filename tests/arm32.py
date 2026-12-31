@@ -15,6 +15,8 @@ __attribute__((noinline)) unsigned squares(unsigned x) {
 int main(void) { return squares(seed) + 2; }
 """
 CASES = {
+    'quoted': 'ldr r1,=msg; ldrb r0,[r1,#5]; bx lr; .data; msg: .asciz "a@;//Z"; .text',
+    'escape': r'ldr r1,=msg; ldrb r0,[r1,#1]; bx lr; .data; msg: .ascii "x\123\n"; .text',
     'common': '.comm buf,16,4; ldr r1,=buf; mov r2,#51; str r2,[r1]; ldr r0,[r1]',
     'reloc': 'movw r2,#:lower16:tab; movt r2,#:upper16:tab; ldr r0,[r2]; bx lr; .data; tab: .word 79; .text',
     'pointer': 'ldr r1,=ptr; ldr r2,[r1]; ldrb r0,[r2,#1]; bx lr; .data; ptr: .word tab; tab: .byte 9,87; .text',
@@ -58,6 +60,7 @@ def compare(tmp, name, mode, body):
     image = src.with_suffix('.zx')
     run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image], check=True, stdout=-1)
     src.unlink()
+    run([BUILD.parent / 'spec/zx-spec/build/zx01-check', image], check=True, stdout=-1)
     actual = run([BUILD / 'ziran-run', image], timeout=5, capture_output=True)
     assert actual.returncode == expected.returncode and not actual.stderr, (src, expected, actual)
 
@@ -77,7 +80,8 @@ if __name__ == '__main__':
             compare(tmp, 'indirect', mode, 'push {r4,lr}; ldr r4,=func; blx r4; pop {r4,pc}; ' + tag + 'func: mov r0,#55')
             pred = 'ite eq; ' if mode == 'thumb' else ''
             compare(tmp, 'predicate', mode, 'mov r0,#0; cmp r0,#0; ' + pred + 'moveq r0,#37; movne r0,#12')
-        for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid'):
+        for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid',
+                    'ldr r0,[r1', 'push {r1', '.ascii "unterminated', 'pop r2}'):
             result = run([tmp / 'lower'], input=bad.encode(), capture_output=True)
             assert result.returncode == 1 and not result.stdout and b'ARM line' in result.stderr
     print(f'{2 * (len(CASES) + 5)} ARM/Thumb images match QEMU')
