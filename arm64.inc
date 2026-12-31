@@ -66,6 +66,7 @@ typedef struct {
   a64_label imports[a64_nimports];
   a64_label *descriptor;
   unsigned desc_stage;
+  int desc_reg;
   char token[64];
   const char *reason;
   int data, pass, failed, indirect, exclusive;
@@ -1068,8 +1069,9 @@ static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsign
 }
 
 /* Static ELF TLSDESC relaxation preserves all four instruction slots. The
- * linker replaces ADRP/LDR/ADD/BLR with MOVZ/MOVK/NOP/NOP. Only accept the
- * canonical register sequence and a single defined TLS symbol throughout. */
+ * linker replaces ADRP/LDR/ADD/BLR with MOVZ/MOVK/NOP/NOP. GCC can use a
+ * different resolver register from Clang. Validate the LDR/BLR pair but
+ * leave that register and LR untouched in the relaxed sequence. */
 static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
   if (!u->desc_stage) {
     if (n != 2 || strcmp(op, "adrp") || !a64_is(v[0], "x0 X0") ||
@@ -1078,6 +1080,8 @@ static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
     }
     u->descriptor = a64_lookup(u, v[1] + 9);
     if (!u->descriptor || u->descriptor->data < a64_tdata) {
+      u->reason = u->descriptor ? "TLSDESC reference to non-TLS symbol" : "unresolved TLSDESC symbol";
+      snprintf(u->token, sizeof u->token, "%.63s", v[1] + 9);
       return 0;
     }
     /* The static guest block fits in 16 bits, so MOVZ clears X0. */
@@ -1085,18 +1089,25 @@ static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
   } else if (u->desc_stage <= 2) {
     int load = u->desc_stage == 1;
     if (n != 3 || strcmp(op, load ? "ldr" : "add") ||
-        !a64_is(v[0], load ? "x1 X1" : "x0 X0") ||
-        !a64_is(v[1], load ? "[x0 [X0" : "x0 X0") || strncmp(v[2], ":tlsdesc_lo12:", 14)) {
+        !a64_is(v[1], load ? "[x0 [X0" : "x0 X0")) {
+      return 0;
+    }
+    char *rel = v[2] + (*v[2] == '#');
+    if (strncmp(rel, ":tlsdesc_lo12:", 14)) {
       return 0;
     }
     if (load) {
-      size_t end = strlen(v[2]) - 1;
-      if (v[2][end] != ']') {
+      size_t end = strlen(rel) - 1;
+      int reg = a64_reg(v[0]);
+      if (rel[end] != ']' || !a64_gpr(v[0], 64) || reg < 1 || reg > 30) {
         return 0;
       }
-      v[2][end] = 0;
+      u->desc_reg = reg;
+      rel[end] = 0;
+    } else if (!a64_is(v[0], "x0 X0")) {
+      return 0;
     }
-    if (a64_lookup(u, v[2] + 14) != u->descriptor) {
+    if (a64_lookup(u, rel + 14) != u->descriptor) {
       return 0;
     }
     if (load) {
@@ -1107,7 +1118,7 @@ static int a64_tlsdesc(a64_unit *u, const char *op, char **v, int n) {
       return 0;
     }
   } else {
-    if (strcmp(op, "blr") || n != 1 || !a64_is(v[0], "x1 X1")) {
+    if (strcmp(op, "blr") || n != 1 || !a64_gpr(v[0], 64) || a64_reg(v[0]) != u->desc_reg) {
       return 0;
     }
     u->desc_stage = 0;
