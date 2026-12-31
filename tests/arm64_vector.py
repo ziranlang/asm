@@ -5,6 +5,25 @@ import tempfile
 from portable import COMPILER, READER, RUNNER, run
 
 CASES = {
+    'clang_gain': 'mov x9,x30; movi v0.8h,#129; movi v1.8h,#64,lsl #8; bl gain; mov x30,x9; umov w0,v0.b[14]',
+    'mul_min': 'mov w1,#0x80000000; fmov s1,w1; sqrdmulh s1,s1,s1; umov w0,v1.b[3]',
+    'mul_negative': 'mov w1,#-3; dup v0.4h,w1; movi v1.4h,#64,lsl #8; sqdmulh v0.4h,v0.4h,v1.4h; umov w0,v0.b[6]',
+    'shift_insert': 'movi v0.16b,#171; movi v1.16b,#205; sli v0.16b,v1.16b,#4; sri v0.16b,v1.16b,#5; umov w0,v0.b[15]',
+    'insert_width': 'mov x1,#37; fmov d1,x1; sri d1,d1,#64; fmov x0,d1',
+    'round_width': 'mov x1,#-1; fmov d1,x1; urshr d0,d1,#64; srshr d1,d1,#64; add d0,d0,d1; fmov x0,d0',
+    'round_acc': 'movi v0.8h,#23; movi v1.8h,#248; ursra v0.8h,v1.8h,#4; umov w0,v0.b[14]',
+    'negative_acc': 'movi v0.8b,#19; movi v1.8b,#253; srsra v0.8b,v1.8b,#1; ssra v0.8b,v1.8b,#8; umov w0,v0.b[3]',
+    'sat_left': 'movi v0.16b,#64; sqshl v0.16b,v0.16b,#1; umov w0,v0.b[15]',
+    'sat_signed_unsigned': 'movi v0.8b,#128; sqshlu v0.8b,v0.8b,#0; umov w0,v0.b[7]',
+    'sat_negative': 'mov x1,#-3; fmov d0,x1; sqshl d0,d0,#63; umov w0,v0.b[7]',
+    'variable_low_byte': 'mov w1,#511; dup v1.8h,w1; movi v0.8h,#7; sqrshl v0.8h,v0.8h,v1.8h; umov w0,v0.h[7]',
+    'variable_overshift': 'movi v0.8b,#128; movi v1.8b,#127; sqshl v0.8b,v0.8b,v1.8b; sshl v0.8b,v0.8b,v0.8b; umov w0,v0.b[0]',
+    'variable_round': 'movi v0.16b,#255; movi v1.16b,#248; uqrshl v0.16b,v0.16b,v1.16b; umov w0,v0.b[15]',
+    'variable_scalar': 'mov w1,#17; fmov s0,w1; uqshl b0,b0,b0; umov w0,v0.b[0]',
+    'high_round': 'movi v0.8h,#64; raddhn v0.8b,v0.8h,v0.8h; umov w0,v0.b[7]',
+    'high_sub': 'movi v0.4s,#33; movi v1.4s,#1,lsl #16; subhn2 v0.8h,v0.4s,v1.4s; umov w0,v0.b[14]; umov w1,v0.b[0]; eor w0,w0,w1',
+    'high_wrap': 'mov x1,#-1; dup v0.2d,x1; raddhn v0.2s,v0.2d,v0.2d; umov w0,v0.b[7]',
+
     'popcount': 'mov w1,#255; fmov s0,w1; cnt v0.8b,v0.8b; uaddlv h0,v0.8b; fmov w0,s0',
     'wide_sum': 'movi v0.16b,#255; uaddlv h0,v0.16b; umov w0,v0.b[1]',
     'signed_sum': 'mov w1,#-32768; dup v0.4h,w1; saddlv s0,v0.4h; umov w0,v0.b[2]',
@@ -56,7 +75,11 @@ CASES = {
     'stack': 'movi v0.16b,#33; movi v1.16b,#78; stp q0,q1,[sp,#-32]!; ldp q1,q0,[sp],#32; umov w0,v0.b[13]',
     'list': 'sub sp,sp,#32; movi v0.16b,#33; movi v1.16b,#78; st1 {v0.16b,v1.16b},[sp]; ld1 {v2.16b,v3.16b},[sp],#32; umov w0,v3.b[13]',
 }
-REJECT = ('uaddlv s0,v0.8b', 'saddlv d0,v1.2s', 'uaddlv v0.4h,v1.8b',
+REJECT = ('sshr s0,s1,#3', 'shl h0,h1,#0', 'sli v0.8b,v1.8b,#8', 'sri d0,d1,#0',
+          'sqshlu v0.4s,v1.4s,v2.4s', 'sqrshl v0.8h,v1.8h,#3', 'ushl v0.4s,v1.4s,v2.2s',
+          'sqdmulh v0.16b,v1.16b,v2.16b', 'sqrdmulh d0,d1,d2', 'urshr v0.4s,v1.4s,#33',
+          'raddhn v0.16b,v1.8h,v2.8h', 'subhn2 v0.8h,v1.4s,v2.2s',
+          'uaddlv s0,v0.8b', 'saddlv d0,v1.2s', 'uaddlv v0.4h,v1.8b',
           'sadalp v0.8h,v1.8b', 'uaddlp d0,v1.2s',
           'tbl v0.16b,{v1.8b},v0.16b', 'tbx v1.8b,{v0.16b,v2.16b},v1.8b',
           'ld3 {v0.4s,v1.4s},[sp]', 'ld1r {v0.4s},[sp],#16', 'st1 {v0.b}[16],[sp]',
@@ -80,10 +103,13 @@ def main():
         ref = tmp / 'ref'
         for name, body in CASES.items():
             source = '.arch armv8-a\n.text\n.global main\nmain:\n' + body.replace('; ', '\n') + '\nret\n'
-            if name == 'clang_pack':
+            if name in ('clang_pack', 'clang_gain'):
                 source += check('clang-19', '--target=aarch64-linux-gnu', '-ffreestanding',
                                 '-O2', '-S', '-x', 'c', '-o', '-', '-', input=b"""
 #include <arm_neon.h>
+uint16x8_t gain(int16x8_t x, int16x8_t gain) {
+    return vqshluq_n_s16(vqrdmulhq_s16(x, gain), 2);
+}
 uint8x8_t pack(int16x8_t a, int16x8_t b) {
     return vqrshrun_n_s16(vqaddq_s16(a, b), 4);
 }

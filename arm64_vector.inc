@@ -102,6 +102,8 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
       {"frintz", "trunc(P)", 2},
       {"sub", "a-b", 3},
       {"mul", "a*b", 3},
+      {"sqdmulh", "a==top&&b==top?top-1:(s*h)>>(w-1)", 3},
+      {"sqrdmulh", "a==top&&b==top?top-1:(s*h+(1LL<<(w-2)))>>(w-1)", 3},
       {"mla", "D[i]+a*b", 3},
       {"mls", "D[i]-a*b", 3},
       {"neg", "0-a", 2},
@@ -161,7 +163,12 @@ static int a64_vec_math(a64_unit *u, const char *op, a64_vec d, a64_vec x, a64_v
              (d.count == 1 && a64_is(op, "fmla fmls")))) {
     return 0;
   }
-  if (!fp && d.count == 1 && !a64_is(op, "uqadd uqsub sqadd sqsub sqneg sqabs") &&
+  int doubling = a64_is(op, "sqdmulh sqrdmulh");
+  if (doubling && d.bits != 16 && d.bits != 32) {
+    return 0;
+  }
+  if (!fp && !doubling && d.count == 1 &&
+      !a64_is(op, "uqadd uqsub sqadd sqsub sqneg sqabs") &&
       (d.bits != 64 || !a64_is(op, "add sub neg abs cmeq cmgt cmge cmhi cmhs cmtst"))) {
     return 0;
   }
@@ -492,7 +499,24 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
   }
   int offset = high ? wide.count : 0;
   uint64_t shift = 0;
-  if (a64_is(name, "fcvtl fcvtn")) {
+  if (a64_is(name, "addhn subhn raddhn rsubhn")) {
+    if (n != 3 || scalar || !narrow) {
+      return 0;
+    }
+    a64_vec y = a64_shape(v[2]);
+    if (!a64_same(x, y)) {
+      return 0;
+    }
+    a64_read_vec(u, x, "A");
+    a64_read_vec(u, y, "B");
+    if (high) {
+      a64_read_vec(u, d, "R");
+    }
+    /* Unsigned wrap is intentional before extracting the high half. */
+    a64_emit(u, "for(i=0;i<%d;i++)R[i+%d]=(A[i]%sB[i]+%lluULL)>>%d;", x.count, offset,
+             strstr(name, "add") ? "+" : "-", *name == 'r' ? 1ULL << (d.bits - 1) : 0,
+             d.bits);
+  } else if (a64_is(name, "fcvtl fcvtn")) {
     if (n != 2 || scalar || small.bits != 32 || narrow != (name[4] == 'n')) {
       return 0;
     }
@@ -583,6 +607,89 @@ static int a64_resize(a64_unit *u, const char *op, char **v, int n, a64_vec d,
     }
     a64_emit(u, "R[i+%d]=a;}", offset);
   }
+  return a64_write_vec(u, d);
+}
+
+/* The signed low byte of a register shift selects direction and magnitude.
+ * Handle counts at and beyond the lane width before any C shift. */
+static int a64_shift(a64_unit *u, const char *op, a64_vec d, a64_vec x,
+                     const char *operand) {
+  int sat = strchr(op, 'q') != NULL, sign = *op == 's',
+      to_unsigned = !strcmp(op, "sqshlu");
+  int rounding = a64_is(op, "srshr urshr srsra ursra srshl urshl sqrshl uqrshl");
+  int accumulate = a64_is(op, "ssra usra srsra ursra"), insert = a64_is(op, "sli sri");
+  int left = a64_is(op, "shl sli sqshl uqshl sqshlu");
+  int variable = a64_is(op, "sshl ushl srshl urshl sqshl uqshl sqrshl uqrshl");
+  uint64_t shift = 0;
+  int imm = a64_num(operand, &shift);
+  if (d.count == 1 && d.bits != 64 && !sat) {
+    return 0;
+  }
+  if (imm) {
+    if ((variable && !left) ||
+        (left ? shift >= (unsigned)d.bits : !shift || shift > (unsigned)d.bits)) {
+      return 0;
+    }
+  } else {
+    a64_vec y = a64_shape(operand);
+    if (!variable || !a64_same(d, y)) {
+      return 0;
+    }
+    a64_read_vec(u, y, "B");
+  }
+  a64_read_vec(u, x, "A");
+  if (accumulate || insert) {
+    a64_read_vec(u, d, "D");
+  }
+  if (insert) {
+    unsigned long long mask = ~0ULL >> (64 - d.bits);
+    if (left) {
+      a64_emit(u, "for(i=0;i<%d;i++)R[i]=(D[i]&%lluULL)|(A[i]<<%u);", d.count,
+               (1ULL << shift) - 1, (unsigned)shift);
+    } else if (shift == 64) {
+      a64_emit(u, "for(i=0;i<%d;i++)R[i]=D[i];", d.count);
+    } else {
+      a64_emit(u, "for(i=0;i<%d;i++)R[i]=(D[i]&%lluULL)|(A[i]>>%u);", d.count,
+               mask ^ (mask >> shift), (unsigned)shift);
+    }
+    return a64_write_vec(u, d);
+  }
+  a64_emit(u, "for(i=0;i<%d;i++){unsigned w=%d;Word top=1ULL<<(w-1),mask=top+(top-1);",
+           d.count, d.bits);
+  if (imm) {
+    a64_emit(u, "int k=%d;", left ? (int)shift : -(int)shift);
+  } else {
+    a64_emit(u, "int k=(int)((B[i]&255)^128)-128;");
+  }
+  a64_emit(u, "a=A[i];");
+  if (sign) {
+    a64_emit(u, "if(a&top)a|=~mask;");
+  }
+  if (to_unsigned) {
+    a64_emit(u, "if(a&top)a=0;");
+  }
+  a64_emit(u, "if(k<0){unsigned right=-k;");
+  if (sign) {
+    a64_emit(u, "t=right>=w?(a&top?~0ULL:0):(Word)((long long)a>>right);");
+  } else {
+    a64_emit(u, "t=right>=w?0:a>>right;");
+  }
+  if (rounding) {
+    a64_emit(u, "if(right<=w)t+=(a>>(right-1))&1;else t=0;");
+  }
+  a64_emit(u, "}else{");
+  if (sat) {
+    /* Compare magnitudes against the pre-shift limit to avoid signed overflow. */
+    if (sign && !to_unsigned) {
+      a64_emit(u, "Word neg=a&top,limit=neg?top:top-1,mag=neg?0-a:a;"
+                  "if(a&&(k>=w||mag>(limit>>k)))t=limit;else t=a? a<<k:0;");
+    } else {
+      a64_emit(u, "if(a&&(k>=w||a>(mask>>k)))t=mask;else t=a?a<<k:0;");
+    }
+  } else {
+    a64_emit(u, "t=k>=w?0:a<<k;");
+  }
+  a64_emit(u, "}R[i]=%st;}", accumulate ? "D[i]+" : "");
   return a64_write_vec(u, d);
 }
 
@@ -727,25 +834,10 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
     a64_emit(u, "R[0]=0;for(i=0;i<%d;i++)R[0]+=A[i];", x.count);
     return a64_write_vec(u, d);
   }
-  if (n == 3 && a64_is(op, "shl sshr ushr") && a64_same(d, x) && a64_num(v[2], &k)) {
-    int left = !strcmp(op, "shl");
-    if (left ? k >= (unsigned)d.bits : (!k || k > (unsigned)d.bits)) {
-      return 0;
-    }
-    a64_read_vec(u, x, "A");
-    a64_emit(u, "for(i=0;i<%d;i++){a=A[i];", d.count);
-    if (left) {
-      a64_emit(u, "R[i]=a<<%u;", (unsigned)k);
-    } else if (*op == 's') {
-      a64_emit(u, "R[i]=(long long)(a<<%d)>>%u;", 64 - d.bits,
-               64 - d.bits + (unsigned)k - (k == (unsigned)d.bits));
-    } else if (k == 64) {
-      a64_emit(u, "R[i]=0;");
-    } else {
-      a64_emit(u, "R[i]=a>>%u;", (unsigned)k);
-    }
-    a64_emit(u, "}");
-    return a64_write_vec(u, d);
+  if (n == 3 && a64_same(d, x) &&
+      a64_is(op, "shl sshr ushr srshr urshr ssra usra srsra ursra sli sri "
+                 "sshl ushl srshl urshl sqshl uqshl sqshlu sqrshl uqrshl")) {
+    return a64_shift(u, op, d, x, v[2]);
   }
   a64_vec y = n >= 3 ? a64_shape(v[2]) : x, third = n == 4 ? a64_shape(v[3]) : d;
   if (n == 4 && !strcmp(op, "fcsel") && a64_same(d, x) && a64_same(d, y) &&
