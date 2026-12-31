@@ -68,19 +68,25 @@ static int lower_label(Assembler *a, unsigned id) {
 }
 
 /* Private ZX fixup for checking forward control-flow targets after labels bind. */
-enum { ZX_BRANCH_TARGET = 0x20000 };
+enum { ZX_BRANCH_TARGET = 0x20000, ZX_CALL_TARGET };
 
 static int lower_branch(Assembler *a, const char *op, Operand target) {
   if (!target.symbol || target.value || target.width == 16) {
     return as_fail(a, "ZX branches require a local label without an offset");
   }
   unsigned id = as_symbol(a, target.symbol);
+  Portable *p = a->portable;
+  p->terminal = !strcmp(op, "jmp");
+  /* Delay each call until we know if its target is a local definition. Keep
+   * an output byte so a call alone still counts as code in a linked unit. */
+  if (!strcmp(op, "call")) {
+    return id && as_fix(a, id, ZX_CALL_TARGET, p->code.len, ++p->calls) &&
+           lower_emit(a, "\n");
+  }
   if (!id || !as_fix(a, id, ZX_BRANCH_TARGET, as_here(a), 0)) {
     return 0;
   }
   int cc = *op == 'j' ? x86_condition(op + 1) : -1;
-  Portable *p = a->portable;
-  p->terminal = !strcmp(op, "jmp");
   if (p->terminal) {
     return lower_emit(a, "goto L%u;\n", id);
   }
@@ -93,14 +99,6 @@ static int lower_branch(Assembler *a, const char *op, Operand target) {
   }
   if (!strcmp(op, "loop")) {
     return lower_emit(a, "if(--r1)goto L%u;\n", id);
-  }
-  if (!strcmp(op, "call")) {
-    unsigned site = ++p->calls;
-    p->stack = 1;
-    return lower_emit(a,
-                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
-                      "stack[r4>>3]=%u;goto L%u;C%u:;\n",
-                      site, id, site);
   }
   return as_fail(a, "unsupported branch in ZX assembly");
 }
@@ -133,6 +131,9 @@ static int lower_read(Assembler *a, const char *name, Operand v, int width) {
 static int lower_write(Assembler *a, Operand d, const char *value) {
   if (d.kind == MEM) {
     return lower_memory_write(a, d, value);
+  }
+  if (d.reg == 4) {
+    a->portable->stack = 1;
   }
   if (d.width >= 32) {
     return lower_emit(a, "r%d=(%s)(%s);\n", d.reg, lower_type(d.width), value);
@@ -454,6 +455,46 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   return lower_arithmetic(a, op, d, n);
 }
 
+static const char *lower_console(const char *name) {
+  return !strcmp(name, "putchar")   ? "putchar((int)r7)"
+         : !strcmp(name, "getchar") ? "getchar()"
+                                    : NULL;
+}
+
+/* The guest return address is observable through memory or a modified RSP.
+ * Only inline console calls if the program cannot observe the guest stack.
+ * Otherwise preserve the same checked call/return protocol as local calls. */
+static int lower_body(Assembler *a, GasBuffer body) {
+  Portable *p = a->portable;
+  size_t start = 0;
+  for (size_t i = 0; i < a->nrel; ++i) {
+    const ziran_elf_reloc *r = &a->relocs[i];
+    if (r->type != ZX_CALL_TARGET) {
+      continue;
+    }
+    if (r->offset < start || r->offset >= body.len ||
+        !gas_append(&p->code, body.data + start, (size_t)r->offset - start)) {
+      return as_fail(a, "invalid ZX call position or output limit exceeded");
+    }
+    start = (size_t)r->offset + 1;
+    unsigned site = (unsigned)r->addend;
+    if (p->stack) {
+      if (!lower_emit(a,
+                      "if(r4<8||r4>32768||(r4&7))abort();r4-=8;"
+                      "stack[r4>>3]=%u;goto L%u;C%u:;\n",
+                      site, r->symbol, site)) {
+        return 0;
+      }
+    } else {
+      const char *call = lower_console(a->symbols[r->symbol - 1].name);
+      if (!call || !lower_emit(a, "r0=(unsigned)%s;\n", call)) {
+        return 0;
+      }
+    }
+  }
+  return gas_append(&p->code, body.data + start, body.len - start);
+}
+
 static int lower_finish(Assembler *a, char **program) {
   Portable *p = a->portable;
   if (a->symbols[p->entry - 1].section != 1) {
@@ -462,7 +503,11 @@ static int lower_finish(Assembler *a, char **program) {
   for (size_t i = 0; i < a->nrel; ++i) {
     const ziran_elf_reloc *r = &a->relocs[i];
     unsigned section = a->symbols[r->symbol - 1].section;
-    if (r->type == ZX_BRANCH_TARGET && section && section != 1) {
+    if (r->type == ZX_CALL_TARGET && section) {
+      p->stack = 1;
+    }
+    if ((r->type == ZX_BRANCH_TARGET || r->type == ZX_CALL_TARGET) && section &&
+        section != 1) {
       return as_fail(a, "ZX branch target must be in the text section");
     }
   }
@@ -476,10 +521,7 @@ static int lower_finish(Assembler *a, char **program) {
     if (a->symbols[i].section) {
       continue;
     }
-    const char *name = a->symbols[i].name;
-    const char *call = !strcmp(name, "putchar")   ? "putchar((int)r7)"
-                       : !strcmp(name, "getchar") ? "getchar()"
-                                                  : NULL;
+    const char *call = lower_console(a->symbols[i].name);
     if (!call) {
       return as_fail(a, "undefined symbol in ZX assembly");
     }
@@ -526,7 +568,7 @@ static int lower_finish(Assembler *a, char **program) {
                  p->stack || p->division ? "#include <stdlib.h>\n" : "",
                  p->stack ? "static unsigned long long stack[4096];" : "",
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "", p->entry) &&
-      gas_append(&p->code, body.data, body.len);
+      lower_body(a, body);
   free(body.data);
   if (ok) {
     *program = p->code.data;

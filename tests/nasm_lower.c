@@ -24,6 +24,18 @@ static const char *read_include(void *context, const char *from, const char *nam
 }
 
 int main(void) {
+  char *lowered, message[256];
+  const char *calls[] = {"main: call getchar\ncall getchar\nret\n",
+                         "main: call getchar\nret\ngetchar: mov $42,%eax\nret\n",
+                         "main: mov $7,%esp\ncall getchar\nret\n",
+                         "main: call getchar\nmov -8(%rsp),%rax\nret\n"};
+  for (size_t i = 0; i < sizeof calls / sizeof *calls; ++i) {
+    assert(ziran_asm_lower_x86_64(calls[i], strlen(calls[i]), 0, &lowered, message,
+                                  sizeof message));
+    assert((strstr(lowered, "stack[4096]") != NULL) == (i != 0));
+    assert((strstr(lowered, "getchar()") != NULL) == (i != 1));
+    free(lowered);
+  }
   int reads = 0;
   ZiranAsmIncludes includes = {&reads, "main.asm", read_include};
   const char *source = "%define HEADER 'macro.inc'\n%include HEADER\n"

@@ -33,6 +33,12 @@ CASES = {
     'scalar_limit': ('mov $2147483648,%rax; cvtsi2sd %rax,%xmm0; cvttsd2si %xmm0,%eax; '
                      'shr $24,%eax; ret'),
     'load': 'mov $45,%eax; mov $23,%edx; {load} subl %edx,%eax; rex.W nop; ret',
+    'direct_console': ('mov $65,%edi; call putchar; mov $66,%edi; call putchar; '
+                       'mov $10,%edi; call putchar; xor %eax,%eax; ret'),
+    'shadow_console': ('mov $29,%eax; call putchar; ret; putchar: add $7,%eax; ret'),
+    'nested_console': ('call outer; add $2,%eax; ret; outer: push %rbp; mov $67,%edi; '
+                       'call putchar; pop %rbp; ret'),
+    'tail_console': 'mov $88,%edi; jmp putchar',
     'calls': 'mov $5,%eax; call twice; call twice; ret; twice: add %eax,%eax; ret',
     'frame': ('push %rbp; mov %rsp,%rbp; movq $33,%rax; push %rax; pop %rcx; '
               'leal 1(%rcx,%rcx,2),%eax; leave; ret'),
