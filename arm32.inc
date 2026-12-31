@@ -9,11 +9,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "arm_sections.inc"
+
+typedef struct {
+  const char *name;
+  int code, tls, limit;
+  unsigned align;
+} a32_section;
 
 typedef struct {
   char *label, *op, *arg[20];
   int count, line, close, write, thumb, atomic;
-  int file, binding, tls;
+  int file, binding, tls, rank;
+  unsigned section;
   int table_owner, table_target, alias, redirect;
   unsigned address, pc, common_size, common_align, got_slot;
 } a32_line;
@@ -27,6 +35,9 @@ typedef struct {
   a32_binding *bindings;
   int nbindings, binding_cap;
   a32_line *lines;
+  a32_section *sections;
+  arm_section_stack stack;
+  int *order;
   int count, index, entry, it[4], left;
   uint64_t externals;
   unsigned tp, tls_align, got_base;
@@ -128,7 +139,8 @@ static int a32_saved_regs(char *p) {
       return 0;
     }
     long reg = strtol(p + 1, &p, 10);
-    if (reg > 31 || (previous >= 0 && (range ? reg <= previous : reg != previous + 1))) {
+    if (reg > 31 ||
+        (previous >= 0 && (range ? reg <= previous : reg != previous + 1))) {
       return 0;
     }
     previous = (int)reg;
@@ -347,6 +359,7 @@ static int a32_in(const char *list, const char *op) {
   } while (0)
 
 #include "arm32_tls.inc"
+#include "arm32_sections.inc"
 
 /* Allocate external addresses above all code labels and below saved links.
  * The caller resolves local definitions before consulting this list. */
@@ -1145,16 +1158,6 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
 #ifdef ZIRAN_ASM_ARM32_VECTOR
 #include "arm32_vector.inc"
 #endif
-static const char *a32_table_section(a32_line *l) {
-  if (!l->op) {
-    return NULL;
-  }
-  if (!strcmp(l->op, ".section")) {
-    return l->count ? l->arg[0] : "";
-  }
-  return a32_in(".text .rodata .data .bss .tdata .tbss", l->op) ? l->op : NULL;
-}
-
 /* GCC places A32 PIC tables in .rodata and anchors each offset at the
  * NOP immediately after ADD pc,pc,Rm. The architectural PC is one word
  * past that NOP. Narrow entries count instructions, full words count bytes.
@@ -1193,44 +1196,26 @@ static int a32_arm_table_entry(a32_state *s, const char *expr, int width,
       (width != 4 && (strcmp(add->arg[3], "lsl") || strcmp(add->arg[4], "#2")))) {
     return 0;
   }
-  const char *code = ".text";
-  for (int k = i - 3; k >= 0 && s->lines[k].file == entry->file; k--) {
-    const char *section = a32_table_section(s->lines + k);
-    if (section) {
-      code = section;
-      break;
-    }
-  }
-  if (strcmp(code, ".text") && strncmp(code, ".text.", 6)) {
+  unsigned code = add->section;
+  const char *data = s->sections[entry->section].name;
+  if (!s->sections[code].code || load->section != code ||
+      s->lines[nop].section != code || s->lines[j].section != code ||
+      (strcmp(data, ".rodata") && strncmp(data, ".rodata.", 8))) {
     return 0;
   }
   unsigned offset = 0;
-  int text = 1;
-  for (int k = nop + 1; k < j; k++) {
-    a32_line *l = s->lines + k;
-    if (!l->op) {
+  for (int k = s->lines[nop].rank + 1; k < s->lines[j].rank; k++) {
+    a32_line *l = s->lines + s->order[k];
+    if (!l->op ||
+        (a32_in(".align .p2align", l->op) && l->count && !strcmp(l->arg[0], "2"))) {
       continue;
     }
-    const char *section = a32_table_section(l);
-    if (section) {
-      text = !strcmp(section, code);
-      if (!text && strcmp(section, ".rodata") && strncmp(section, ".rodata.", 8)) {
-        return 0;
-      }
-    } else if (text) {
-      if (a32_in(".align .p2align", l->op) && l->count && !strcmp(l->arg[0], "2")) {
-        continue;
-      }
-      if (*l->op == '.' || l->thumb) {
-        return 0;
-      }
-      offset += width == 4 ? 4 : 1;
-    }
-    if (k == s->index && text) {
+    if (*l->op == '.' || l->thumb) {
       return 0;
     }
+    offset += width == 4 ? 4 : 1;
   }
-  if (!text || (width == 1 && offset > 255) || (width == 2 && offset > 65535)) {
+  if ((width == 1 && offset > 255) || (width == 2 && offset > 65535)) {
     return 0;
   }
   entry->table_owner = i;
@@ -1595,10 +1580,15 @@ static int a32_pool(a32_state *s, char *expr, unsigned *next, unsigned *value) {
   } else if ((got && strcmp(kind, "GOT_PREL")) || !a32_constant(s, symbol, value)) {
     return 0;
   }
-  while (i < s->count && !s->lines[i].op) {
-    i++;
+  while (!s->lines[i].op) {
+    int next_rank = s->lines[i].rank + 1;
+    if (next_rank >= s->count ||
+        s->lines[s->order[next_rank]].section != s->lines[i].section) {
+      return 0;
+    }
+    i = s->order[next_rank];
   }
-  if (i == s->count || *s->lines[i].op == '.') {
+  if (*s->lines[i].op == '.') {
     return 0;
   }
   a32_line *ins = s->lines + i;
@@ -1692,14 +1682,21 @@ static int a32_memory_calls(a32_state *s) {
 
 static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
   unsigned pos = *cursor;
-  int instructions = 0, data = 0;
-  for (s->index = 0; s->index < s->count; s->index++) {
+  int instructions = 0;
+  unsigned prior = UINT32_MAX;
+  for (int k = 0; k < s->count; k++) {
+    s->index = s->order[k];
     a32_line *l = s->lines + s->index;
     if (l->tls != section) {
       continue;
     }
-    if (!s->index || l->file != l[-1].file || l[-1].tls != section) {
-      data = 0;
+    a32_section *sec = s->sections + l->section;
+    if (prior != l->section) {
+      prior = l->section;
+      pos = (pos + sec->align - 1) & ~(sec->align - 1);
+      if (pos > 32768) {
+        return 0;
+      }
     }
     l->address = pos;
     char *op = l->op;
@@ -1709,11 +1706,6 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     if (*op != '.') {
       instructions++;
       continue;
-    }
-    if (!strcmp(op, ".section")) {
-      data = l->count >= 2 && strchr(l->arg[1], 'a') && !strchr(l->arg[1], 'x');
-    } else if (a32_in(".data .bss .rodata .text", op)) {
-      data = strcmp(op, ".text") != 0;
     }
     /* Protected exports bind within this static image just like other
      * definitions. Visibility alone does not make a symbol global. */
@@ -1737,8 +1729,8 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
     } else if (a32_in(".equ .set .equiv .thumb_set", op)) {
       /* GCC groups private objects around .set .LANCHORn, . + N. The
        * location counter belongs to this unit's current data section. */
-      if (data && !strcmp(op, ".set") && l->count == 4 && !strcmp(l->arg[1], ".") &&
-          !strcmp(l->arg[2], "+")) {
+      if (!sec->code && !strcmp(op, ".set") && l->count == 4 &&
+          !strcmp(l->arg[1], ".") && !strcmp(l->arg[2], "+")) {
         unsigned offset;
         if (!isdigit((unsigned char)*l->arg[3]) || !a32_number(l->arg[3], &offset) ||
             offset > 32768 - pos) {
@@ -1793,13 +1785,14 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
       if (pos > 32768) {
         return 0;
       }
-    } else if (!a32_in(".text .data .bss .rodata .section .tdata .tbss .thumb "
-                       ".thumb_func .arm "
-                       ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
-                       ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
-                       ".fnstart .fnend .cantunwind .save .vsave .pad .hidden .weak .setfp "
-                       ".addrsig .addrsig_sym .local .extern .unreq .object_arch",
-                       op) &&
+    } else if (!a32_in(
+                   ".thumb "
+                   ".thumb_func .arm "
+                   ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
+                   ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
+                   ".fnstart .fnend .cantunwind .save .vsave .pad .hidden .weak .setfp "
+                   ".addrsig .addrsig_sym .local .extern .unreq .object_arch",
+                   op) &&
                strncmp(op, ".cfi_", 5)) {
       return 0;
     }
@@ -1809,7 +1802,7 @@ static int a32_layout_section(a32_state *s, int section, unsigned *cursor) {
 }
 
 static int a32_generate(a32_state *s) {
-  if (!a32_tls_sections(s)) {
+  if (!a32_sections(s)) {
     return 0;
   }
 #ifdef ZIRAN_ASM_ARM32_VECTOR
@@ -1873,8 +1866,12 @@ static int a32_generate(a32_state *s) {
   s->got_base = next;
   /* Label-only lines take the address of the following statement. */
   int code = 0;
-  for (int i = s->count - 1; i >= 0; i--) {
+  for (int k = s->count - 1; k >= 0; k--) {
+    int i = s->order[k];
     a32_line *l = s->lines + i;
+    if (k + 1 < s->count && l->section != s->lines[s->order[k + 1]].section) {
+      code = 0;
+    }
     /* Unwind annotations between a function label and its first instruction
      * consume no space. In particular Clang places .fnstart after the label. */
     if (l->op && !a32_in(".fnstart .save .pad .setfp .vsave .cantunwind", l->op) &&
@@ -1924,9 +1921,10 @@ static int a32_generate(a32_state *s) {
     }
   }
   A32_OUT("goto L%d;\n", s->entry ? s->entry - 1 : 0);
-  for (s->index = 0; s->index < s->count; s->index++) {
+  for (int k = 0; k < s->count; k++) {
+    s->index = s->order[k];
     a32_line *l = s->lines + s->index;
-    if (s->left && s->index && s->lines[s->index - 1].file != l->file) {
+    if (s->left && k && s->lines[s->order[k - 1]].section != l->section) {
       return 0;
     }
     A32_OUT("L%d:;", s->index);
@@ -1946,7 +1944,9 @@ static int a32_generate(a32_state *s) {
       A32_OUT("if(r15==%u)goto L%d;\n", s->lines[i].address, i);
     }
     if (op && a32_in("bl blx", op)) {
-      A32_OUT("if(r15==%u)goto L%d;\n", a32_link(s, i), i + 1);
+      A32_OUT("if(r15==%u)goto L%d;\n", a32_link(s, i),
+              s->lines[i].rank + 1 < s->count ? s->order[s->lines[i].rank + 1]
+                                              : s->count);
     }
   }
   /* AAPCS returns the full int in r0, including EOF. A tail branch keeps LR. */
@@ -2061,6 +2061,9 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
   }
   free(src);
   free(s.bindings);
+  free(s.stack.frames);
+  free(s.sections);
+  free(s.order);
   free(s.lines);
   return ok;
 }
