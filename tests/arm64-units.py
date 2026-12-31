@@ -21,7 +21,7 @@ def compile_unit(source, *flags):
                    '-o', '-', data=source)
 
 
-def verify(tmp, lower, units, probes, startup=b''):
+def verify(tmp, lower, units, probes, startup=b'', linker='-fuse-ld=lld-19'):
     objects = []
     for i, unit in enumerate(units):
         obj = tmp / f'unit{i}.o'
@@ -29,7 +29,7 @@ def verify(tmp, lower, units, probes, startup=b''):
         objects.append(obj)
     native = tmp / 'native'
     linux = '.global putchar\n' + fx['fixture']['LINUX'].replace('_start:\n', '_start:\n' + startup.decode())
-    checked(*CLANG, '-nostdlib', '-static', '-fuse-ld=lld-19', *objects, '-x', 'assembler', '-',
+    checked(*CLANG, '-nostdlib', '-static', linker, *objects, '-x', 'assembler', '-',
             '-o', native, data=linux.encode())
     expected = checked('qemu-aarch64', native)
     if len(expected) != 18 * len(probes):

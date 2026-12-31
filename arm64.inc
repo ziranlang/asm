@@ -769,7 +769,15 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
     char *s = v[i] + literal;
     uint64_t value;
     unsigned address;
-    if (literal && a64_immediate(u, s, &value)) {
+    /* Tiny-model PIC addresses the GOT entry directly with a literal LDR. */
+    int tls = !strncmp(s, ":gottprel:", 10);
+    if (tls || !strncmp(s, ":got:", 5)) {
+      if (literal || strcmp(op, "ldr") ||
+          !a64_reloc(u, s + (tls ? 10 : 5), tls ? a64_gottprel : a64_got, &address)) {
+        return 0;
+      }
+      value = address;
+    } else if (literal && a64_immediate(u, s, &value)) {
       if (word && value > UINT32_MAX && value < 0xffffffff80000000ULL) {
         return 0;
       }
