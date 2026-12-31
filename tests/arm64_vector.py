@@ -1,0 +1,66 @@
+"""Compare AArch64 scalar FP and Advanced SIMD with Linux user-mode QEMU."""
+from pathlib import Path
+import tempfile
+
+from portable import COMPILER, READER, RUNNER, run
+
+CASES = {
+    'float': 'mov w1,#-17; scvtf s0,w1; fmov s1,#2.0; fdiv s2,s0,s1; fabs s3,s2; fcvtzu w0,s3',
+    'double': 'fmov d0,#9.0; fsqrt d0,d0; fmul d1,d0,d0; fadd d1,d1,d0; fcvt s2,d1; fcvtzs w0,s2',
+    'fused': 'fmov s1,#3.0; fmov s2,#5.0; fmsub s1,s2,s1,s2; fneg s1,s1; fcvtzs w0,s1',
+    'flags': 'fmov d1,#-2.0; fmov d2,#7.0; fcmp d1,#0.0; fcsel d0,d2,d1,lt; fcvtzs w0,d0',
+    'unordered': 'fmov d1,xzr; fdiv d2,d1,d1; fcmp d2,d1; cset w0,vs; cset w1,hi; add w0,w0,w1',
+    'saturate': 'fmov s0,#1.0; fmov s1,wzr; fdiv s0,s0,s1; fcvtzs w0,s0; lsr w0,w0,#24',
+    'clear': 'movi v1.16b,#135; fmov s1,#5.0; umov w0,v1.b[12]; fcvtzs w2,s1; add w0,w0,w2',
+    'wrap': 'movi v1.16b,#250; movi v2.16b,#13; add v1.16b,v1.16b,v2.16b; umov w0,v1.b[15]',
+    'insert': 'movi v1.8h,#31; mov w2,#42; ins v1.h[7],w2; ins v1.h[2],v1.h[7]; addv h2,v1.8h; umov w0,v2.h[0]',
+    'signed': 'mov w1,#-8; dup v2.8b,w1; sshr v2.8b,v2.8b,#2; smov w0,v2.b[7]; neg w0,w0',
+    'vector_fp': 'fmov v0.4s,#3.0; fmov v1.4s,#4.0; fmla v1.4s,v0.4s,v1.4s; fcvtzs v2.4s,v1.4s; umov w0,v2.s[3]',
+    'zip': 'movi v1.4s,#3; movi v2.4s,#7; zip2 v1.4s,v1.4s,v2.4s; addp v1.4s,v1.4s,v2.4s; umov w0,v1.s[1]',
+    'reverse': 'movi v0.4s,#29,lsl #16; rev32 v0.16b,v0.16b; umov w0,v0.b[13]',
+    'count': 'movi v0.16b,#231; cnt v0.16b,v0.16b; addv b0,v0.16b; umov w0,v0.b[0]',
+    'extract': 'movi v0.16b,#9; movi v1.16b,#17; ext v0.16b,v0.16b,v1.16b,#3; addv b0,v0.16b; umov w0,v0.b[0]',
+    'mask': 'movi v1.2d,#0xff00ff00ff00ff00; movi v2.16b,#49; and v1.16b,v1.16b,v2.16b; umov w0,v1.b[15]',
+    'stack': 'movi v0.16b,#33; movi v1.16b,#78; stp q0,q1,[sp,#-32]!; ldp q1,q0,[sp],#32; umov w0,v0.b[13]',
+    'list': 'sub sp,sp,#32; movi v0.16b,#33; movi v1.16b,#78; st1 {v0.16b,v1.16b},[sp]; ld1 {v2.16b,v3.16b},[sp],#32; umov w0,v3.b[13]',
+}
+REJECT = ('add v1.4s,v2.4s,v3.8h', 'umov w0,v1.b[16]', 'fmov d32,#1.0',
+          'fadd s1,s2,d3', 'ins v1.s[4],w0', 'shl v1.4s,v2.4s,#32', 'ldr q32,[sp]')
+
+
+def check(*args, **kwargs):
+    result = run(*args, **kwargs)
+    assert result.returncode == 0, (args, result.stderr[:1200], result.stdout[:500])
+    return result.stdout
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='arm64-vector-') as folder:
+        tmp = Path(folder)
+        ref = tmp / 'ref'
+        for name, body in CASES.items():
+            source = '.arch armv8-a\n.text\n.global main\nmain:\n' + body.replace('; ', '\n') + '\nret\n'
+            wrapper = '.global _start\n_start:\nbl main\nmov x8,#93\nsvc #0\n'
+            check('clang-19', '--target=aarch64-linux-gnu', '-nostdlib', '-static',
+                  '-fuse-ld=lld-19', '-x', 'assembler', '-', '-o', ref,
+                  input=(source + wrapper).encode())
+            expected = run('qemu-aarch64', ref)
+            assert expected.returncode >= 0 and not expected.stderr, (name, expected)
+            src, image = tmp / (name + '.aarch64.s'), tmp / (name + '.zx')
+            src.write_text(source)
+            check(COMPILER, 'build', src, '--target', 'zx', '-o', image)
+            src.unlink()
+            check(READER, image)
+            actual = run(RUNNER, image)
+            assert (actual.returncode, actual.stdout, actual.stderr) == (
+                expected.returncode, b'', b''), (name, expected, actual)
+        for body in REJECT:
+            src, image = tmp / 'invalid.arm64.s', tmp / 'invalid.zx'
+            src.write_text('main:\n' + body + '\nret\n')
+            result = run(COMPILER, 'build', src, '--target', 'zx', '-o', image)
+            assert result.returncode > 0 and b'AArch64' in result.stderr and not image.exists(), (body, result)
+    print(f'{len(CASES)} saved images match qemu-aarch64, {len(REJECT)} invalid inputs rejected')
+
+
+if __name__ == '__main__':
+    main()
