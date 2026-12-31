@@ -5,7 +5,9 @@
  * to odd so that an addend below half an ulp still breaks a binary32 tie. */
 #define A32_VFP_CODE(...) #__VA_ARGS__ "\n"
 // clang-format off
-static const char a32_vfp_code[] = A32_VFP_CODE(
+static const char a32_vfp_code[] =
+#include "arm_fp_estimate.inc"
+A32_VFP_CODE(
 static Word a32_calc(Word a,Word b,Word c,unsigned w,unsigned op){
   double x,y,z,r;
   a=a64_input(a,w);b=a64_input(b,w);c=a64_input(c,w);

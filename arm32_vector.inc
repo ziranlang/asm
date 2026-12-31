@@ -478,6 +478,16 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
     b = d;
     count = 3;
   }
+  if (a32_in("vrecpe vrsqrte", op)) {
+    if (count != 2 || !a32_in("u32 f32", type) || d.size < 64 || d.size != b.size ||
+        !a32_vread(s, b, "A", 32)) {
+      return 0;
+    }
+    A32_OUT("a64_fpcr=0x3000000U;a64_fpsr=0;for(vi=0;vi<%d;vi++)"
+            "R[vi]=a64_estimate(A[vi],32,%d,%d);fpscr|=a64_fpsr;",
+            d.size / 32, !strcmp(op, "vrsqrte"), !fp);
+    return a32_vwrite(s, d, 32);
+  }
   if (fp && a32_in("vpadd vpmin vpmax", op)) {
     return w == 32 && a32_neon_pair_fp(s, op, a, count);
   }
