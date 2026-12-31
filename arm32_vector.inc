@@ -496,6 +496,22 @@ static int a32_vecop(a32_state *s, char *op, char *type, char **a, int count) {
   if (a32_in("vmovl vaddl vsubl vaddw vsubw vabdl vabal vmull vmlal vmlsl", op)) {
     return a32_long_op(s, op, a, count, kind, w);
   }
+  if (a32_in("vaddhn vraddhn vsubhn vrsubhn", op)) {
+    if (count != 3 || w < 16 || (kind != 'i' && kind != 's' && kind != 'u') ||
+        d.size != 64 || b.size != 128 || !a32_vread(s, b, "A", w)) {
+      return 0;
+    }
+    a32_vec other = a32_vreg(a[2]);
+    if (other.size != 128 || !a32_vread(s, other, "B", w)) {
+      return 0;
+    }
+    /* Wrap before extracting the upper half. Neither carry nor borrow
+     * saturates, and both Q operands may overlap the D destination. */
+    A32_OUT("for(vi=0;vi<%d;vi++)R[vi]=(A[vi]%sB[vi]+%lluULL)>>%d;", 128 / w,
+            strstr(op, "add") ? "+" : "-", op[1] == 'r' ? 1ULL << (w / 2 - 1) : 0,
+            w / 2);
+    return a32_vwrite(s, d, w / 2);
+  }
   if (a32_in("vqmovn vqmovun vshrn vrshrn vqshrn vqrshrn vqshrun vqrshrun", op)) {
     return a32_narrow(s, op, a, count, kind, w);
   }
