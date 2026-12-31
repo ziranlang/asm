@@ -40,6 +40,8 @@ RESTRICTED = {
                   'movzx eax,byte [rel buf+15]; ret; failed: mov eax,1; ret', 90),
     'fallthrough': ('mov eax,39; syscall', -signal.SIGABRT),
     'halt': ('hlt', -signal.SIGABRT),
+    'invalid_opcode': ('ud2', -signal.SIGABRT),
+    'trap_before_return': ('ud2; xor eax,eax; ret', -signal.SIGABRT),
 }
 
 

@@ -133,8 +133,8 @@ static int lower_integer_extra(Assembler *a, const char *op, Operand *v, int n) 
   if (!n && !strcmp(op, "syscall")) {
     return lower_syscall(a);
   }
-  if (!n && !strcmp(op, "hlt")) {
-    /* A user-mode HLT cannot return, including Voyager's guard after exit. */
+  if (!n && (!strcmp(op, "hlt") || !strcmp(op, "ud2"))) {
+    /* A user-mode HLT or UD2 terminates this path with a guest trap. */
     a->portable->terminal = 1;
     a->portable->stack = 1;
     return lower_emit(a, "abort();\n");

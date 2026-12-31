@@ -71,11 +71,12 @@ CASES = {
     'compare_flags': ('mov $128,%al; cmp $127,%al; jbe 1f; setl %al; movzbl %al,%eax; '
                       'ret; 1: xor %eax,%eax; ret'),
     'multiply': 'mov $2147483647,%eax; imul $2,%eax; seto %al; movzbl %al,%eax; ret',
+    'skip_trap': 'xor %eax,%eax; jz 1f; ud2; 1: mov $41,%eax; ret',
     'intel': 'mov eax, 12; imul eax, eax, 6; ret',
     'console': ('push %rbp; mov %rsp,%rbp; mov $6,%edi; imul $15,%edi; call putchar; '
                 'mov $88,%edi; call putchar; mov $10,%edi; call putchar; xor %eax,%eax; leave; ret'),
 }
-REJECT = ('syscall %rax', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2', '.code32',
+REJECT = ('syscall %rax', 'call missing', 'jmp item\n.data\nitem: .byte 1\n.text', 'call value\n.bss\nvalue: .zero 4\n.text', 'jmp *%rsi', 'ud2 %eax', '.code32',
           'jmp 3f', '.file unquoted', '.addrsig junk', '.cfi_startproc',
           '.size main,.Lmissing-main', '.section .rodata.cst4,"aM",@progbits,0',
           'vpaddd %zmm0,%zmm1,%zmm2{%k3}', '.byte 0x90')
