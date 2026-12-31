@@ -5,7 +5,17 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parents[2] / 'build'
+GENERATED = b"""
+volatile unsigned seed = 7;
+__attribute__((noinline)) unsigned squares(unsigned x) {
+    unsigned sum = 0;
+    while (x) { sum += x*x; --x; }
+    return sum;
+}
+int main(void) { return squares(seed) + 2; }
+"""
 CASES = {
+    'common': '.comm buf,16,4; ldr r1,=buf; mov r2,#51; str r2,[r1]; ldr r0,[r1]',
     'reloc': 'movw r2,#:lower16:tab; movt r2,#:upper16:tab; ldr r0,[r2]; bx lr; .data; tab: .word 79; .text',
     'pointer': 'ldr r1,=ptr; ldr r2,[r1]; ldrb r0,[r2,#1]; bx lr; .data; ptr: .word tab; tab: .byte 9,87; .text',
     'constant': '.equ val, 59; mov r0,#val; add r0,r0,#3',
@@ -35,16 +45,19 @@ def compare(tmp, name, mode, body):
     prefix = '.syntax unified\n.arch armv7-a\n.arch_extension idiv\n.text\n'
     prefix += '.thumb\n.thumb_func\n' if mode == 'thumb' else '.arm\n'
     src = tmp / f'{name}-{mode}.arm.s'
-    src.write_text(prefix + '.global main\nmain:\n' + body.replace('; ', '\n') + '\nbx lr\n')
+    if body is None:
+        run(['clang-19', '--target=armv7-linux-gnueabi', '-m' + mode, '-fno-pic',
+             '-' + name, '-S', '-x', 'c', '-', '-o', src], input=GENERATED, check=True)
+    else:
+        src.write_text(prefix + '.global main\nmain:\n' + body.replace('; ', '\n') + '\nbx lr\n')
     obj = tmp / 'arm.o'
     run(['clang-19', '--target=armv7-linux-gnueabi', '-c', src, '-o', obj], check=True)
     run(['ld.lld-19', '-m', 'armelf_linux_eabi', tmp / 'start.o', obj, '-o', tmp / 'ref'], check=True)
     expected = run(['qemu-arm', tmp / 'ref'], timeout=5)
     assert expected.returncode >= 0, src
-    c = src.with_suffix('.c')
-    c.write_bytes(run([tmp / 'lower'], input=src.read_bytes(), stdout=-1, check=True).stdout)
-    image = c.with_suffix('.zx')
-    run([BUILD / 'ziran-compile', 'build', c, '--target', 'zx', '-o', image], check=True)
+    image = src.with_suffix('.zx')
+    run([BUILD / 'ziran-compile', 'build', src, '--target', 'zx', '-o', image], check=True, stdout=-1)
+    src.unlink()
     actual = run([BUILD / 'ziran-run', image], timeout=5, capture_output=True)
     assert actual.returncode == expected.returncode and not actual.stderr, (src, expected, actual)
 
@@ -56,6 +69,8 @@ if __name__ == '__main__':
         run(['clang-19', '--target=armv7-linux-gnueabi', '-x', 'assembler', '-c', '-', '-o', tmp / 'start.o'],
             input=b'.global _start\n_start: bl main\nmov r7,#1\nsvc #0\n', check=True)
         for mode in ('arm', 'thumb'):
+            for level in ('O0', 'O2', 'Os'):
+                compare(tmp, level, mode, None)
             for name, body in CASES.items():
                 compare(tmp, name, mode, body)
             tag = '.thumb_func; ' if mode == 'thumb' else ''
@@ -65,4 +80,4 @@ if __name__ == '__main__':
         for bad in ('', 'udf #0', 'b missing', 'ldr r0,[r20]', 'it eq', 'mov r0,invalid'):
             result = run([tmp / 'lower'], input=bad.encode(), capture_output=True)
             assert result.returncode == 1 and not result.stdout and b'ARM line' in result.stderr
-    print(f'{2 * (len(CASES) + 2)} ARM/Thumb images match QEMU')
+    print(f'{2 * (len(CASES) + 5)} ARM/Thumb images match QEMU')

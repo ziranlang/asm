@@ -782,7 +782,24 @@ static int a32_generate(a32_state *s) {
       instructions++;
       continue;
     }
-    if (a32_in(".equ .set .equiv", op)) {
+    if (a32_in(".comm .lcomm", op)) {
+      unsigned size, align = 1;
+      if (l->count < 2 || l->count > 3 || !a32_number(l->arg[1], &size) ||
+          size > 32768) {
+        return 0;
+      }
+      if (l->count == 3 &&
+          (!a32_number(l->arg[2], &align) || !align || align > 32768)) {
+        return 0;
+      }
+      pos = (pos + align - 1) / align * align;
+      l->label = l->arg[0];
+      l->address = pos;
+      pos += size;
+      if (pos > 32768) {
+        return 0;
+      }
+    } else if (a32_in(".equ .set .equiv", op)) {
       if (l->count != 2 || !a32_number(l->arg[1], &l->address)) {
         return 0;
       }
@@ -817,7 +834,8 @@ static int a32_generate(a32_state *s) {
     } else if (!a32_in(".text .data .bss .rodata .section .thumb .thumb_func .arm "
                        ".code .syntax .arch .arch_extension .cpu .fpu .global .globl "
                        ".type .size .ltorg .pool .end .file .ident .eabi_attribute "
-                       ".fnstart .fnend .cantunwind .save .pad .hidden .weak",
+                       ".fnstart .fnend .cantunwind .save .pad .hidden .weak .setfp "
+                       ".addrsig .addrsig_sym .local .extern .unreq .object_arch",
                        op) &&
                strncmp(op, ".cfi_", 5)) {
       return 0;
