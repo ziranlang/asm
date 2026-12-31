@@ -7,6 +7,10 @@ import tempfile
 MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[1]
 CASES = {
+    'nzcv': 'mov x2,#0xa0000000; msr NZCV,x2; cset w0,mi; mrs x3,NZCV; add x0,x0,x3,lsr #28; ret',
+    'retreg': 'adr x1,next; ret x1; mov w0,#0; ret; next: mov w0,#66; ret',
+    'tail': 'mov w0,#9; b fn; mov w0,#0; fn: add w0,w0,#7; ret',
+
     'string': 'adrp x1,msg; add x1,x1,:lo12:msg; ldrb w0,[x1,#5]; ret; .section .rodata; msg: .asciz "a //;Z"',
     'common': '.equ VALUE,71; mov w2,#VALUE; adrp x1,buf; add x1,x1,:lo12:buf; str w2,[x1]; ldr w0,[x1]; ret; .comm buf,16,8',
 
@@ -48,10 +52,16 @@ with tempfile.TemporaryDirectory(prefix='arm64-zx-') as folder:
     tmp = Path(folder)
     lower, ref = tmp / 'lower', tmp / 'ref'
     check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', MODULE / 'tests/arm64.c', '-o', lower)
-    for invalid in ['b missing', 'mov w0,#oops', 'ldr x1,[x2', 'svc #0', 'add x0,x0,x1,lsl #64']:
+    for invalid in ['b missing', 'mov w0,#oops', 'ldr x1,[x2', 'svc #0', 'ret w1', 'mrs x0,ttbr0_el1', 'add x0,x0,x1,lsl #64']:
         assert run(lower, input=invalid.encode()).returncode == 1
     diagnostic = run(lower, input=b'main: nop; nop\n  nop\n  brk #1\n')
     assert diagnostic.returncode == 1 and b'line 3' in diagnostic.stderr and b'brk' in diagnostic.stderr
+    invalid_asm = tmp / 'exception.aarch64.s'
+    invalid_asm.write_text('main: nop; nop\n  nop\n  brk #1\n')
+    rejected = run(ROOT / 'build/ziran-compile', 'build', invalid_asm, '--target', 'zx',
+                   '-o', tmp / 'exception.zx')
+    assert rejected.returncode > 0 and b'line 3' in rejected.stderr and b'brk' in rejected.stderr, rejected
+    assert not (tmp / 'exception.zx').exists()
     clang_input = b"""
     static volatile int a[4] = {12, 8, 2, 10};
     __attribute__((noinline)) int f(int x, int y) { return (x*23 + y)/3; }

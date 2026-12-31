@@ -345,10 +345,25 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
   if (!strcmp(op, "nop")) {
     return !n;
   }
+  if (!strcmp(op, "mrs")) {
+    if (n != 2 || d < 0 || w != 64 || !a64_is(v[1], "nzcv NZCV")) {
+      return 0;
+    }
+    a64_emit(u, "r%d=(N<<31)|(Z<<30)|(C<<29)|(V<<28);", d);
+    return 1;
+  }
+  if (!strcmp(op, "msr")) {
+    if (n != 2 || !a64_is(v[0], "nzcv NZCV") || *v[1] != 'x' || a64_reg(v[1]) < 0 ||
+        !a64_value(u, v[1], "a")) {
+      return 0;
+    }
+    a64_emit(u, "N=(a>>31)&1;Z=(a>>30)&1;C=(a>>29)&1;V=(a>>28)&1;");
+    return 1;
+  }
   if (a64_is(op, "ret br blr")) {
     if (!n && !strcmp(op, "ret")) {
       d = 30;
-    } else if (n != 1 || d < 0) {
+    } else if (n != 1 || d < 0 || w != 64 || d == 31) {
       return 0;
     }
     a64_emit(u, "a=r%d;", d);
@@ -356,7 +371,7 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
       u->targets[u->pc / 4 + 1] = 1;
       a64_emit(u, "r30=%u;", u->pc + 4);
     }
-    if (strcmp(op, "ret")) {
+    if (strcmp(op, "ret") || d != 30) {
       u->indirect = 1;
     }
     a64_emit(u, "goto dispatch;");
@@ -408,6 +423,9 @@ static int a64_ins(a64_unit *u, char *op, char **v, int n) {
     a64_label *l = a64_lookup(u, v[1]);
     if (n != 2 || !l) {
       return 0;
+    }
+    if (!l->data) {
+      u->targets[l->pc / 4] = 1;
     }
     a64_emit(u, "r%d=%u;", d, l->pc & (!op[3] ? ~0u : ~4095u));
     return 1;
