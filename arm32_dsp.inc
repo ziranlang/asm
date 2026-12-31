@@ -11,6 +11,34 @@ static int a32_dsp_reg(const a32_state *s, const char *name) {
   return r == 15 || (s->lines[s->index].thumb && r == 13) ? -1 : r;
 }
 
+#define A32_HIGH_MULTIPLY "smmul smmulr smmla smmlar smmls smmlsr umaal"
+
+static int a32_high_multiply(a32_state *s, const char *op, char **a, int count) {
+  int r[4];
+  if (count != (op[3] == 'u' ? 3 : 4)) {
+    return 0;
+  }
+  for (int i = 0; i < count; ++i) {
+    if ((r[i] = a32_dsp_reg(s, a[i])) < 0) {
+      return 0;
+    }
+  }
+  if (*op == 'u') {
+    /* UMAAL adds two independent words, including when they alias inputs. */
+    return r[0] != r[1] && a32_emit(s, "t=r%d*r%d+r%d+r%d;r%d=t&4294967295u;r%d=t>>32;",
+                                    r[2], r[3], r[0], r[1], r[0], r[1]);
+  }
+  A32_OUT("x=(r%d^2147483648u)-2147483648u;y=(r%d^2147483648u)-2147483648u;t=x*y;",
+          r[1], r[2]);
+  if (count == 4) {
+    A32_OUT("t=(r%d<<32)%ct;", r[3], op[4] == 's' ? '-' : '+');
+  }
+  if (op[strlen(op) - 1] == 'r') {
+    A32_OUT("t+=2147483648u;");
+  }
+  return a32_emit(s, "r%d=t>>32;", r[0]);
+}
+
 /* t is a sign-extended value. Bias the permitted interval to start at zero,
  * so that a single unsigned comparison detects overflow at either end. */
 static int a32_clip(a32_state *s, int sign, unsigned bits) {

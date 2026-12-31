@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 from arm32 import BUILD, HERE, START
 
 MASK = 0xffffffff
-BAD = ('uxtab r0,r1', 'uxtah r0,r1,#1', 'sxtab r0,r1,r2,ror #1',
+BAD = ('smmul r0,r1', 'smmulr r0,r1,r2,r3', 'smmls r0,r1,r2', 'smmlar r0,r1,r2,pc',
+       'smmlss r0,r1,r2,r3', 'umaal r0,r0,r1,r2', 'umaals r0,r1,r2,r3',
+       '.thumb; smmla r0,r1,sp,r2', 'umaal r0,r1,r2,#1',
+       'uxtab r0,r1', 'uxtah r0,r1,#1', 'sxtab r0,r1,r2,ror #1',
        'uxtab r0,r1,r2,ror #32', 'uxtab r0,r1,r2,lsl #8', 'uxtab16 r1,r0,pc',
        'sxtah r0,r1,r2,ror r3', 'uxtabs r0,r1,r2', 'smulbt r0,r1,r2,r3',
        'smlabb r1,r2,r3', 'smlatt r1,pc,r2,r3', 'smlalbt r0,r0,r1,r2',
@@ -63,7 +66,22 @@ def saturation():
            {'r1': 0x7fffffff, 'r2': 1}, 0x90, 0x98)
 
 
+def high_products():
+    for x, y, acc in ((-1, -0x80000000, -1), (1, -0x80000000, 0),
+                      (-0x80000000, -0x80000000, 0x7fffffff), (-1, -1, 1),
+                      (0x7fffffff, -123456789, -0x80000000)):
+        init = load('r1', x) + load('r2', y) + load('r3', acc)
+        for op, value in (('smmul', x*y), ('smmla', (acc << 32) + x*y),
+                          ('smmls', (acc << 32) - x*y)):
+            dst, args = ('r1', 'r1,r1,r2') if op == 'smmul' else ('r3', 'r3,r1,r2,r3')
+            for suffix, bias in (('', 0), ('r', 1 << 31)):
+                yield init, f'{op}{suffix} {args}', {dst: (value + bias) >> 32}, 0xb8, 0xb8
+        total = (x & MASK) * (y & MASK) + (x & MASK) + (y & MASK)
+        yield init, 'umaal r1,r2,r2,r1', {'r1': total, 'r2': total >> 32}, 0x90, 0x90
+
+
 def cases():
+    yield from high_products()
     yield from saturation()
     source, base = 0x82fe7fc1, 0xf00ffff9
     for sign in ('s', 'u'):

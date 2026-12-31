@@ -780,6 +780,9 @@ static int a32_body(a32_state *s, char *op, char **a, int count, int flags) {
   if (a32_in(A32_DUAL_MULTIPLY " usad8 usada8", op)) {
     return !flags && a32_packed_sum(s, op, a, count);
   }
+  if (a32_in(A32_HIGH_MULTIPLY, op)) {
+    return !flags && a32_high_multiply(s, op, a, count);
+  }
   if (a32_in(A32_HALF_MULTIPLY, op)) {
     return !flags && a32_half_multiply(s, op, a, count);
   }
@@ -901,7 +904,7 @@ static int a32_instruction(a32_state *s, a32_line *l) {
   }
   int cc = 14;
   if (len > 2 && !a32_in("adcs sbcs rscs movs bics teq mls lsls muls umulls smulls "
-                         "umlals smlals umlal smlal",
+                         "umlals smlals umlal smlal smmls umaal",
                          op)) {
     int cond = a32_condition(op + len - 2);
     if (cond >= 0) {
@@ -916,7 +919,7 @@ static int a32_instruction(a32_state *s, a32_line *l) {
   if (s->left && s->it[--s->left] != cc) {
     return 0;
   }
-  int flags = len > 1 && op[len - 1] == 's' && !a32_in("mls mrs", op);
+  int flags = len > 1 && op[len - 1] == 's' && !a32_in("mls mrs smmls", op);
   if (flags) {
     op[len - 1] = 0;
   }
