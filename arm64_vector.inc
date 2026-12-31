@@ -871,12 +871,16 @@ static int a64_dot(a64_unit *u, const char *op, char **v) {
   if (d.bits != 32 || d.count < 2 || x.bits != 8 || x.count != 4 * d.count) {
     return 0;
   }
+  int matrix = a64_is(op, "smmla ummla usmmla");
+  if (matrix && d.count != 4) {
+    return 0;
+  }
   char *index = strchr(v[2], '[');
   uint64_t lane = 0;
   a64_vec y;
   if (index) {
     char *end = strchr(index + 1, ']');
-    if (!end || end[1] || index[1] == '#' || index - v[2] < 5 ||
+    if (matrix || !end || end[1] || index[1] == '#' || index - v[2] < 5 ||
         (memcmp(index - 3, ".4b", 3) && memcmp(index - 3, ".4B", 3))) {
       return 0;
     }
@@ -895,14 +899,21 @@ static int a64_dot(a64_unit *u, const char *op, char **v) {
   a64_read_vec(u, d, "D");
   a64_read_vec(u, x, "A");
   a64_read_vec(u, y, "B");
-  a64_emit(u,
-           "for(i=0;i<%d;i++){unsigned j;R[i]=D[i];for(j=0;j<4;j++){"
-           "a=A[4*i+j];b=B[%s%u+j];",
-           d.count, index ? "" : "4*i+", (unsigned)lane * 4);
+  /* MMLA stores a 2x2 result in row order. Each eight-byte half
+   * represents a row of A or a column of B. */
+  if (matrix) {
+    a64_emit(u, "for(i=0;i<4;i++){unsigned j;R[i]=D[i];for(j=0;j<8;j++){"
+                "a=A[8*(i/2)+j];b=B[8*(i&1)+j];");
+  } else {
+    a64_emit(u,
+             "for(i=0;i<%d;i++){unsigned j;R[i]=D[i];for(j=0;j<4;j++){"
+             "a=A[4*i+j];b=B[%s%u+j];",
+             d.count, index ? "" : "4*i+", (unsigned)lane * 4);
+  }
   if (*op == 's') {
     a64_emit(u, "a=(a^128)-128;");
   }
-  if (!strcmp(op, "sdot") || !strcmp(op, "usdot")) {
+  if (a64_is(op, "sdot usdot smmla usmmla")) {
     a64_emit(u, "b=(b^128)-128;");
   }
   a64_emit(u, "R[i]+=a*b;}}");
@@ -913,11 +924,11 @@ static int a64_vector(a64_unit *u, char *op, char **v, int n) {
   if (n < 2) {
     return -1;
   }
-  if (strlen(op) == 4 || strlen(op) == 5) {
-    char name[6];
+  if (strlen(op) >= 4 && strlen(op) <= 6) {
+    char name[7];
     for (int i = 0; (name[i] = (char)tolower((unsigned char)op[i])); i++) {
     }
-    if (a64_is(name, "sdot udot usdot sudot")) {
+    if (a64_is(name, "sdot udot usdot sudot smmla ummla usmmla")) {
       return n == 3 && a64_dot(u, name, v);
     }
   }
