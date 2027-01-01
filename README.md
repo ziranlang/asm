@@ -126,6 +126,16 @@ After removing the generated C99, it compares version, help, the About page
 and a local HTML file in isolated network namespaces. These checks require
 unprivileged user namespaces. They do not exercise the graphical window.
 
+For generated x86-64 bodies of at least 256 KiB, the frontend groups repeated
+statements before C99 parsing. It emits one switch arm per statement shape,
+with immutable, little-endian operands and resolved branch offsets. The
+program dispatches through these arms at runtime, which adds work per executed
+instruction. Small bodies retain straight-line lowering. Both paths use the
+same ZX01 reader and instruction set. No host code or architecture decoder is
+added to ZX. Source programs still depend on any host services they call.
+`python3 -B tests/portable_share.py` checks large GNU and linked NASM inputs,
+including indirect calls, both link orders and backward branches.
+
 The C99 API `ziran_asm_lower_x86_64` returns a malloc-owned compiler input.
 It reuses this module's BSD-3-Clause macro expander, parser, instruction checks,
 register numbers, condition codes and local symbol resolution. The SDK lowers

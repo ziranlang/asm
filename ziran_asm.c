@@ -1783,9 +1783,15 @@ static int as_statement(Assembler *a, char *line) {
   if (*op == '.') {
     return as_directive(a, op, s);
   }
+  size_t before = a->portable ? a->portable->code.len : 0;
   int ok = as_instruction(a, op, s);
   if (ok && a->portable) {
     a->portable->text_end = as_here(a);
+    /* Form feed is C whitespace. It separates complete generated fragments,
+     * including compound statements with internal newlines. */
+    if (a->portable->code.len != before && !lower_emit(a, "\f")) {
+      return 0;
+    }
   }
   return ok;
 }

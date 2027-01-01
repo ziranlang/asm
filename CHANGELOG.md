@@ -1,7 +1,7 @@
 # Changelog
 
 ## [Unreleased]
-- Reduce compiler memory for initialized assembly data by grouping bytes into literals.
+- Reduce peak compiler memory and ZX size for large GNU and NASM programs by sharing repeated statements and grouping initialized bytes.
 - Run ARM and Thumb soft-float arithmetic, comparisons and casts with ARM EABI helpers.
 - Read Linux directories from NASM and resume from full-width directory positions.
 - Preserve nanosecond file times and use sandbox-compatible metadata, directory and atomic save operations.

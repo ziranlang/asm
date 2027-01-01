@@ -159,7 +159,7 @@ static int lower_memory_prelude(Assembler *a) {
   if (!a->portable->memory) {
     return 1;
   }
-  for (size_t i = 0; i < a->nsym; ++i) {
+  for (size_t i = 0; !a->portable->compact && i < a->nsym; ++i) {
     ziran_elf_symbol s = a->symbols[i];
     uint64_t address;
     if (lower_symbol_address(a, s, &address) &&

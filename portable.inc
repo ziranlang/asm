@@ -7,7 +7,7 @@ typedef struct Portable {
   GasBuffer code;
   size_t text_end;
   unsigned entry, calls;
-  int terminal, stack, vectors, floating, division, memory, indirect;
+  int compact, terminal, stack, vectors, floating, division, memory, indirect;
   int atomics, locked, cpu, syscalls, x87, aes;
 } Portable;
 
@@ -91,7 +91,7 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
 }
 
 static int lower_label(Assembler *a, unsigned id) {
-  return lower_emit(a, "L%u:;\n", id);
+  return lower_emit(a, "L%u:;\n\f", id);
 }
 
 /* Private ZX fixup for checking forward control-flow targets after labels bind. */
@@ -418,7 +418,7 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
     p->stack = 1;
     unsigned site = ++p->calls;
     return lower_emit(
-        a, "ZX_GUEST_CALL();r4=guest_push(stack,r4,%u);goto indirect;C%u:;\n", site,
+        a, "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto indirect;C%u:;\n", site,
         site);
   }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
@@ -573,7 +573,8 @@ static int lower_body(Assembler *a, GasBuffer body) {
     start = (size_t)r->offset + 1;
     unsigned site = (unsigned)r->addend;
     if (p->stack) {
-      if (!lower_emit(a, "ZX_GUEST_CALL();r4=guest_push(stack,r4,%u);goto L%u;C%u:;\n",
+      if (!lower_emit(a,
+                      "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto L%u;C%u:;\n",
                       site, r->symbol, site)) {
         return 0;
       }
@@ -586,6 +587,8 @@ static int lower_body(Assembler *a, GasBuffer body) {
   }
   return gas_append(&p->code, body.data + start, body.len - start);
 }
+
+#include "portable_share.inc"
 
 /* A linked object can have a private label named main. Only exports can
  * select its entry. A Linux _start takes precedence over an ordinary main
@@ -648,7 +651,7 @@ static int lower_finish(Assembler *a, char **program, int linked) {
       /* A guarded weak import has address zero. Actually transferring to
        * that missing definition must trap, including through a direct call. */
       p->stack = 1;
-      if (!lower_emit(a, "L%u:abort();\n", (unsigned)i + 1)) {
+      if (!lower_emit(a, "L%u:abort();\n\f", (unsigned)i + 1)) {
         return 0;
       }
       continue;
@@ -658,15 +661,17 @@ static int lower_finish(Assembler *a, char **program, int linked) {
       return as_fail(a, "undefined symbol in ZX assembly");
     }
     console = 1;
-    if (!lower_emit(a, "L%u:r0=(unsigned)%s;goto done;\n", (unsigned)i + 1, call)) {
+    if (!lower_emit(a, "L%u:r0=(unsigned)%s;goto done;\n\f", (unsigned)i + 1, call)) {
       return 0;
     }
   }
-  if ((p->indirect && !lower_indirect_dispatch(a)) || !lower_emit(a, "done:;\n") ||
-      (process && !lower_start_return(a)) || (p->stack && !lower_return_dispatch(a))) {
-    return 0;
-  }
-  if (!lower_emit(a, "return (int)r0;}\n")) {
+  /* Leave small functions as straight-line C. In large bodies repeated
+   * expression trees cost more than the shared dispatch and operand data. */
+  p->compact = p->code.len >= 256 * 1024;
+  if (!p->compact &&
+      ((p->indirect && !lower_indirect_dispatch(a)) || !lower_emit(a, "done:;\n") ||
+       (process && !lower_start_return(a)) || (p->stack && !lower_return_dispatch(a)) ||
+       !lower_emit(a, "return (int)r0;}\n"))) {
     return 0;
   }
   GasBuffer body = p->code;
@@ -676,7 +681,8 @@ static int lower_finish(Assembler *a, char **program, int linked) {
        (lower_emit(
             a, "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n") &&
         lower_mapping_prelude(a))) &&
-      lower_memory_prelude(a) && (!p->syscalls || lower_syscall_prelude(a)) &&
+      (!p->compact || shared_prelude(a)) && lower_memory_prelude(a) &&
+      (!p->syscalls || lower_syscall_prelude(a)) &&
       (!process || lower_start_prelude(a)) && (!p->stack || lower_stack_prelude(a)) &&
       (!p->calls || !p->stack ||
        lower_emit(a, "#define ZX_GUEST_CALL() %s\n",
@@ -697,15 +703,16 @@ static int lower_finish(Assembler *a, char **program, int linked) {
                  "r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0,x,y,t,u,v,ma;\n"
                  "unsigned zf=0,sf=0,cf=0,of=0,pf=0,df=0;%s%s%s\n",
                  console ? "#include <stdio.h>\n" : "",
-                 p->stack || p->division || p->indirect || p->x87
+                 p->compact || p->stack || p->division || p->indirect || p->x87
                      ? "#include <stdlib.h>\n"
                      : "",
                  process ? "int argc,char **argv" : "void",
                  p->stack ? "static unsigned long long stack[4096];" : "",
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "",
                  p->x87 ? x87_locals : "") &&
-      (!process || lower_start_init(a)) && lower_emit(a, "goto L%u;\n", p->entry) &&
-      lower_body(a, body);
+      (!process || lower_start_init(a)) &&
+      (p->compact ? lower_shared(a, body, process)
+                  : lower_emit(a, "goto L%u;\n", p->entry) && lower_body(a, body));
   free(body.data);
   if (ok) {
     *program = p->code.data;
