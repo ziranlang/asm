@@ -29,6 +29,10 @@ GAS = {
                  'add buf,%al; ret; .bss; buf: .zero 3'),
 }
 NASM = {
+    'literal_bytes': ('lea rdx,[rel bytes]; xor ecx,ecx; xor eax,eax; .next: movzx eax,byte [rdx+rcx]; '
+                      'cmp al,cl; jne .bad; inc ecx; cmp ecx,1024; jne .next; ret; '
+                      '.bad: xor eax,eax; ret; section .data; '
+                      'bytes: times 4 db ' + ','.join(map(str, range(256)))),
     'nasm_stack': ('push 0; mov word [rsp+3],0x3456; movzx eax,byte [rsp+4]; pop rdx; ret'),
     'nasm_data': ('movzx eax,byte [rel letters+1]; mov [rel result],eax; mov ecx,[result]; '
                   'mov [saved],cl; movzx eax,byte [saved]; ret; section .rodata; '

@@ -123,6 +123,35 @@ static int lower_memory_layout(Assembler *a) {
   return 1;
 }
 
+/* A bounded character array omits the literal's implicit trailing NUL. Keep
+ * arbitrary bytes (including embedded zeros) in one initializer node instead
+ * of constructing a token pair and an expression tree for every element. */
+static int lower_bytes(Assembler *a, const unsigned char *data, size_t size) {
+  while (size) {
+    char line[1024];
+    size_t n = 0;
+    line[n++] = '"';
+    while (size && n + 6 <= sizeof line) {
+      unsigned c = *data++;
+      --size;
+      if (c >= 32 && c < 127 && c != '?' && c != '"' && c != '\\') {
+        line[n++] = (char)c;
+      } else {
+        line[n++] = '\\';
+        line[n++] = (char)('0' + (c >> 6));
+        line[n++] = (char)('0' + ((c >> 3) & 7));
+        line[n++] = (char)('0' + (c & 7));
+      }
+    }
+    line[n++] = '"';
+    line[n++] = '\n';
+    if (!gas_append(&a->portable->code, line, n)) {
+      return as_fail(a, "portable byte initializer limit exceeded");
+    }
+  }
+  return 1;
+}
+
 static int lower_memory_prelude(Assembler *a) {
   if (!lower_memory_layout(a)) {
     return 0;
@@ -151,18 +180,8 @@ static int lower_memory_prelude(Assembler *a) {
       return 0;
     }
     const unsigned char *data = s->data;
-    if (data) {
-      if (!lower_emit(a, "={")) {
-        return 0;
-      }
-      for (size_t j = 0; j < s->size; ++j) {
-        if (!lower_emit(a, "%u%s", (unsigned)data[j], j % 32 == 31 ? ",\n" : ",")) {
-          return 0;
-        }
-      }
-      if (!lower_emit(a, "}")) {
-        return 0;
-      }
+    if (data && (!lower_emit(a, "=") || !lower_bytes(a, data, s->size))) {
+      return 0;
     }
     if (!lower_emit(a, ";\n")) {
       return 0;

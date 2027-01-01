@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Reduce compiler memory for initialized assembly data by grouping bytes into literals.
 - Run ARM and Thumb soft-float arithmetic, comparisons and casts with ARM EABI helpers.
 - Read Linux directories from NASM and resume from full-width directory positions.
 - Preserve nanosecond file times and use sandbox-compatible metadata, directory and atomic save operations.
