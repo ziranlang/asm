@@ -43,10 +43,32 @@ static int nasm_fail(NasmState *s, const char *why, const char *line) {
 }
 
 static const char *nasm_token(const char *p) {
-  while (gas_ident(*p) || *p == '$' || *p == '#' || *p == '@' || *p == '?') {
-    ++p;
+  /* One table read per ASCII byte. Preserve the active locale's handling
+   * of non-ASCII letters and digits. */
+  static const unsigned char token[256] = {
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1,
+    ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1,
+    ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1, ['K'] = 1, ['L'] = 1,
+    ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1,
+    ['S'] = 1, ['T'] = 1, ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1,
+    ['Y'] = 1, ['Z'] = 1,
+    ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+    ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1,
+    ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1,
+    ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1,
+    ['y'] = 1, ['z'] = 1,
+    ['_'] = 1, ['.'] = 1, ['$'] = 1, ['#'] = 1, ['@'] = 1, ['?'] = 1,
+  };
+  const unsigned char *q = (const unsigned char *)p;
+  while (token[*q] || (*q >= 128 && isalnum(*q))) {
+    ++q;
   }
-  return p;
+  return (const char *)q;
+}
+
+static int nasm_is_quote(char c) {
+  return c == '\'' || c == '"' || c == '`';
 }
 
 static const char *nasm_quote(const char *p) {
@@ -157,7 +179,7 @@ static int nasm_eval(const char *p, int64_t *value) {
   int ok = 1;
   const char *start = p;
   while (*p && ok) {
-    if (strchr("'\"`", *p)) {
+    if (nasm_is_quote(*p)) {
       const char *end = nasm_quote(p);
       if (!end) {
         free(expression.data);
@@ -199,7 +221,7 @@ static char *nasm_lines(char *src) {
         if (dst != line && dst[-1] != ' ') {
           *dst++ = ' ';
         }
-      } else if (strchr("'\"`", *src)) {
+      } else if (nasm_is_quote(*src)) {
         const char *end = nasm_quote(src);
         if (!end) {
           return NULL;
@@ -287,7 +309,7 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
     const char *q = p + 1, *value = NULL;
     char number[40];
     size_t n = 0;
-    if (strchr("'\"`", *p)) {
+    if (nasm_is_quote(*p)) {
       q = nasm_quote(p);
       if (!q) {
         return 0;
@@ -347,7 +369,7 @@ static char *nasm_argument(char **rest) {
   char *start = *rest, *p = start;
   int level = 0;
   while (*p && (level || *p != ',')) {
-    if (strchr("'\"`", *p)) {
+    if (nasm_is_quote(*p)) {
       p = (char *)nasm_quote(p);
       if (!p) {
         return NULL;

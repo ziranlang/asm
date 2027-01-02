@@ -118,8 +118,15 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
   for (char *p = lines; p < lines + length;) {
     char *next = p + strlen(p) + 1;
     a->portable->line = ++number;
-    char original[128];
-    snprintf(original, sizeof original, "%.124s", p);
+    /* The statement parser mutates its input. Retain only the diagnostic
+     * prefix and defer formatting until a statement actually fails. */
+    char original[125];
+    size_t prefix = (size_t)(next - p - 1);
+    if (prefix >= sizeof original) {
+      prefix = sizeof original - 1;
+    }
+    memcpy(original, p, prefix);
+    original[prefix] = 0;
     if (!nasm_literal_statement(a, &cursor, p, next < lines + length ? next : NULL)) {
       snprintf(detail, capacity, "expanded line %u: %s: %s", number,
                a->reason ? a->reason : "invalid statement", original);

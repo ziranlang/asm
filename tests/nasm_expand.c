@@ -17,6 +17,11 @@ static void check(const char *text, const char *expected) {
 
 int main(int argc, char **argv) {
   (void)argv;
+  for (unsigned i = 0; i < 256; ++i) {
+    char pair[] = {(char)i, 0};
+    int expected = gas_ident(pair[0]) || (i && strchr("$#@?", pair[0]));
+    assert(nasm_token(pair) == pair + expected);
+  }
   (void)asm_expand;
   if (argc > 1) {
     GasBuffer b = {0};

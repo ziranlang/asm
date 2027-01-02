@@ -232,3 +232,10 @@ These production timings cannot isolate the register lookup change.
 After routing validated integer pairs directly to the scalar encoder,
 the same unit check measured 249.07, 229.23, 212.53, 208.83 and 239.41 ms
 (median 229.23 ms). This includes the same step and section checks.
+
+A fresh run at 7b75ae5 measured 246.00, 207.10, 206.86, 230.98 and
+206.83 ms (median 207.10). With ASCII token lookup, direct quote tests and
+bounded diagnostic prefix copies, the next run measured 174.95, 183.72,
+175.83, 181.86 and 199.66 ms (median 181.86, 12.2% lower). Both produced
+271,364 steps and 110 sections. All 78 Voyager preprocessing inputs matched
+NASM for both elf64 and win64. This measures assembly through linking only.
