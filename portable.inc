@@ -7,6 +7,7 @@ typedef struct {
   const ZiranAsmIr *scalar;
   const ZiranAsmFlow *flow;
   const ZiranAsmFlow64 *wide;
+  const ZiranAsmUnit *unit;
 } AsmSink;
 
 typedef struct Portable {
@@ -102,6 +103,8 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
   return as_fail(a, "unsupported directive in ZX assembly");
 }
 
+static int lower_memory_layout(Assembler *a);
+static int lower_symbol_address(Assembler *a, ziran_elf_symbol s, uint64_t *address);
 #include "portable_flow.inc"
 
 static int lower_label(Assembler *a, unsigned id) {

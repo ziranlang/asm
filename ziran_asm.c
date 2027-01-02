@@ -2007,4 +2007,15 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
                      &(AsmSink){.wide = flow});
 }
 
+ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int intel,
+                                        const ZiranAsmUnit *unit, char *error,
+                                        size_t capacity) {
+  if (!unit || unit->version != 1 || !unit->emit) {
+    return 0;
+  }
+  ZiranAsmFlow64 wide = {.version = 3};
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
+                     &(AsmSink){.wide = &wide, .unit = unit});
+}
+
 #include "nasm_link.inc"

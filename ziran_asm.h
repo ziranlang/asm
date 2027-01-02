@@ -166,4 +166,23 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
                                           const ZiranAsmFlow64 *flow, char *error,
                                           size_t capacity);
 
+/* Borrowed static sections use the portable guest layout. Bytes are NULL
+ * for zero-filled storage. Initializers include resolved data relocations. */
+typedef struct {
+  const unsigned char *bytes;
+  uint32_t base, size;
+  int writable;
+} ZiranAsmSection;
+
+typedef struct {
+  unsigned version;
+  void *context;
+  int (*emit)(void *, const ZiranAsmStep64 *, size_t count, const ZiranAsmSection *,
+              size_t sections);
+} ZiranAsmUnit;
+
+ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int intel,
+                                        const ZiranAsmUnit *unit, char *error,
+                                        size_t capacity);
+
 #endif

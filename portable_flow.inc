@@ -1,6 +1,6 @@
 /* Keep labels symbolic until the existing assembler has checked fixups.
  * Strip label records before publishing handles to the compiler. */
-enum { FLOW_LABEL = 255 };
+enum { FLOW_ADDRESS = 254, FLOW_LABEL = 255 };
 
 static int flow_step(Assembler *a, ZiranAsmStep64 step) {
   Portable *p = a->portable;
@@ -26,10 +26,20 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
   Operand m = store ? d : s, r = store ? s : d;
   if ((!lea && strcmp(op, "mov")) || (lea && store) || r.kind != REG ||
       (unsigned)r.reg >= (r.width == 8 ? 20u : 16u) ||
-      (r.width != 8 && r.width != 16 && r.width != 32 && r.width != 64) || m.symbol ||
-      m.base >= 16 || m.index >= 16 || m.address == 16 || m.value < INT32_MIN ||
-      m.value > INT32_MAX) {
+      (r.width != 8 && r.width != 16 && r.width != 32 && r.width != 64) ||
+      (m.symbol && !a->portable->flow->unit) || m.base > 16 ||
+      (m.base == 16 && (!m.symbol || m.index >= 0)) || m.index >= 16 ||
+      m.address == 16 || m.value < INT32_MIN || m.value > INT32_MAX) {
     return as_fail(a, "unsupported IR memory transfer");
+  }
+  if (m.symbol) {
+    unsigned id = as_symbol(a, m.symbol);
+    if (!id || !flow_step(a, (ZiranAsmStep64){.op = FLOW_ADDRESS, .operand = id})) {
+      return 0;
+    }
+    if (m.base == 16) {
+      m.base = -1;
+    }
   }
   uint64_t address = (uint32_t)m.value | ((uint64_t)(m.base + 1) << 32) |
                      ((uint64_t)(m.index + 1) << 40) |
@@ -104,8 +114,31 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   return as_fail(a, "unsupported IR instruction");
 }
 
+static int flow_unit(Assembler *a, uint32_t count) {
+  const ZiranAsmUnit *unit = a->portable->flow->unit;
+  ZiranAsmSection *sections = calloc(a->sections.count, sizeof *sections);
+  if (!sections) {
+    return as_fail(a, "cannot allocate IR data sections");
+  }
+  size_t used = 0;
+  for (unsigned i = 1; i <= a->sections.count; ++i) {
+    const ziran_elf_section *s = &a->sections.items[i - 1];
+    uint64_t base = a->sections.info[i].base;
+    if (base && s->size) {
+      sections[used++] = (ZiranAsmSection){s->data, (uint32_t)base, (uint32_t)s->size,
+                                           !!(s->flags & 1)};
+    }
+  }
+  int ok = unit->emit(unit->context, a->portable->steps, count, sections, used);
+  free(sections);
+  return ok;
+}
+
 static int flow_finish(Assembler *a) {
   Portable *p = a->portable;
+  if (p->flow->unit && !lower_memory_layout(a)) {
+    return 0;
+  }
   uint32_t *labels = calloc(a->nsym + 1, sizeof *labels);
   if (!labels) {
     return as_fail(a, "cannot allocate IR labels");
@@ -113,6 +146,24 @@ static int flow_finish(Assembler *a) {
   uint32_t count = 0;
   for (size_t i = 0; i < p->used; i++) {
     ZiranAsmStep64 step = p->steps[i];
+    if (step.op == FLOW_ADDRESS) {
+      uint64_t base;
+      if (!lower_symbol_address(a, a->symbols[step.operand - 1], &base)) {
+        free(labels);
+        return as_fail(a, "unresolved IR data address");
+      }
+      step = p->steps[++i];
+      uint64_t disp = (uint32_t)step.operand;
+      if (disp >> 31) {
+        disp |= UINT64_MAX << 32;
+      }
+      uint64_t at = base + disp;
+      if (at > INT32_MAX && at < UINT64_MAX - INT32_MAX) {
+        free(labels);
+        return as_fail(a, "IR data displacement out of range");
+      }
+      step.operand = (step.operand & (UINT64_MAX << 32)) | (uint32_t)at;
+    }
     if (step.op == FLOW_LABEL) {
       labels[step.operand] = count + 1;
     } else {
@@ -137,6 +188,9 @@ static int flow_finish(Assembler *a) {
   free(labels);
   if (!count) {
     return 0;
+  }
+  if (p->flow->unit) {
+    return flow_unit(a, count);
   }
   if (p->flow->wide) {
     return p->flow->wide->emit(p->flow->wide->context, p->steps, count);

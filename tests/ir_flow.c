@@ -61,7 +61,39 @@ static int calls(void *ctx, const ZiranAsmStep64 *s, size_t n) {
   return 1;
 }
 
+static int data(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 3 && count == 3);
+  assert(sections[0].base == 65536 && sections[0].size == 8 && sections[0].writable);
+  assert(sections[1].size == 4 && !sections[1].writable && sections[1].bytes[0] == 42);
+  assert(sections[2].size == 16 && sections[2].writable && !sections[2].bytes);
+  uint64_t pointer = 0;
+  for (unsigned i = 0; i < 8; i++) {
+    pointer |= (uint64_t)sections[0].bytes[i] << (i * 8);
+  }
+  assert(pointer == sections[1].base && (uint32_t)s[0].operand == sections[0].base);
+  assert(ziran_asm_base(s[0].operand) == -1 &&
+         (uint32_t)s[1].operand == sections[2].base + 4);
+  return 1;
+}
+
 int main(void) {
+  const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
+                       "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "
+                       ".rodata\nitem: .long 42\n.bss\nbuf: .zero 16\n";
+  int units = 0;
+  ZiranAsmUnit unit = {1, &units, data};
+  char problem[256] = {0};
+  if (!ziran_asm_unit_x86_64(layout, strlen(layout), 0, &unit, problem,
+                             sizeof problem)) {
+    fprintf(stderr, "%s\n", problem);
+  }
+  assert(units == 1);
+  const char *unknown = ".text\n.globl main\nmain: movl absent(%rip),%eax\nret\n";
+  assert(!ziran_asm_unit_x86_64(unknown, strlen(unknown), 0, &unit, problem,
+                                sizeof problem));
+  assert(units == 1);
   const char *local = "global main\nmain: call helper\nret\nhelper: call main\nret\n";
   const char *missing = "global main\nmain: call missing\nret\n";
   const char *last = "global main\nmain: call main\n";
