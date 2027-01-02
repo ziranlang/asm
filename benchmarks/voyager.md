@@ -125,3 +125,26 @@ No measured run rebuilt the compiler. Each produced 1,976,920 bytes with
 SHA-256 prefix `bb7747b2fb2e112b`. All 63 units reached linkage. The saved
 image passed the independent checker and the Linux reference cases for
 version, help, about, local files and exports.
+
+## Linked direct IR tests and NASM declaration indexing
+
+The independent direct producer now covers 84 GNU/NASM pairs, two orders of
+a three-source link and twelve trap cases. The normal Voyager build still
+uses generated C. The following batches use Voyager `cedf349` in the shared
+checkout. They include unrelated concurrent compiler activity. One additional
+batch rebuilt the SDK during measurement and was rejected.
+
+| ASM stage | Full builds in milliseconds | Largest process peak in KiB |
+| --- | --- | --- |
+| Linked units `1dd48ce` | 660, 672, 619, 688, 612 | 78620, 79060, 78908, 78368, 78092 |
+| Compound operands `287f4f4` | 691, 632, 608, 705, 710 | 78832, 79384, 79184, 79188, 77916 |
+| Indexed declarations `b821600` | 603, 601, 609, 568, 597 | 76228, 76088, 75280, 76528, 76084 |
+
+The latest medians were 601 ms and 76,088 KiB, compared with the original
+625 ms and 79,792 KiB. The two preceding medians exceeded the baseline.
+These unpaired times do not establish a sustained speedup. The image stayed
+at 1,976,920 bytes with digest prefix `bb7747b2fb2e112b`. All 63 units
+passed the production Linux integration check after indexing. A separate
+compiler profile reported 434.4 ms of discovery self-time, 18.8 ms lexing,
+8.1 ms preprocessing, 18.4 ms parsing, 45.0 ms lowering C, 12.2 ms cleaning
+SSA and 15.0 ms verifying the image.
