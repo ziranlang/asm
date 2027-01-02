@@ -4,6 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_reductions(void *context, const ZiranArmStep *rows, size_t n,
+                          unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 8);
+  for (unsigned i = 0; i < 6; ++i) {
+    assert(rows[i].op == ZIRAN_ASM_IMUL && rows[i].width == 32);
+    assert(rows[i].dst == 0 && rows[i].left == 1 && (uint32_t)rows[i].operand == 2);
+    assert(rows[i].transform == (i < 4 ? ZIRAN_ARM_DUAL_ADD + i : ZIRAN_ARM_SAD8));
+    assert(!!(rows[i].flags & ZIRAN_ARM_MUL_SIGNED) == (i < 4));
+    assert(!!(rows[i].flags & ZIRAN_ARM_MUL_LONG) == (i == 3));
+    int acc = i == 1 || i == 3 || i == 5;
+    assert(!!(rows[i].flags & ZIRAN_ARM_MUL_ACC) == acc);
+    assert((rows[i].operand >> 32) == (acc ? 3u : 0u));
+  }
+  assert(rows[1].predicate == 1);
+  return 1;
+}
+
 static int arm_lanes(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                      unsigned bits) {
   ++*(int *)context;
@@ -1383,12 +1401,11 @@ static void check_target_table(unsigned destinations) {
   unsigned original = destinations;
   ZiranAsmUnit unit = {45, &destinations, target_table};
   ZiranNasmSource source = {text, used, NULL};
-  assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
-  assert(destinations == 0);
-  destinations = original;
-  unit.version++;
-  assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
-  unit.version++;
+  for (; unit.version <= ZIRAN_ASM_UNIT_VERSION; unit.version++) {
+    destinations = original;
+    assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
+    assert(destinations == 0);
+  }
   assert(!ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
   assert(destinations == 0);
 }
@@ -1872,8 +1889,23 @@ int main(void) {
       assert(ziran_asm_direct_file(packed, strlen(packed), 0, &input, &shifted,
                                    arm_lanes, problem, sizeof problem));
       assert(received == 1);
+      const char *reduce = "main: smuad r0,r1,r2\nsmladxne r0,r1,r2,r3\n"
+                           "smusd r0,r1,r2\nsmlsldx r0,r3,r1,r2\n"
+                           "usad8 r0,r1,r2\nusada8 r0,r1,r2,r3\nbx lr\n";
+      received = 0;
+      assert(!ziran_asm_direct_file(reduce, strlen(reduce), 0, &input, &shifted,
+                                    arm_reductions, problem, sizeof problem));
+      shifted.version = 47;
+      assert(ziran_asm_direct_file(reduce, strlen(reduce), 0, &input, &shifted,
+                                   arm_reductions, problem, sizeof problem));
+      assert(received == 1);
     }
-    const char *invalid[] = {"it ne\nseleq r0,r1,r2\nbx lr\n",
+    const char *invalid[] = {"smlald r0,r0,r1,r2\nbx lr\n",
+                             "smusdx pc,r1,r2\nbx lr\n",
+                             "smlsd r0,r1,r2\nbx lr\n",
+                             "usad8 r0,r1,r2,r3\nbx lr\n",
+                             "usada8 r0,r1,r2\nbx lr\n",
+                             "it ne\nseleq r0,r1,r2\nbx lr\n",
                              "it eq\n",
                              "it eq\nit ne\nselne r0,r1,r2\n",
                              "sel r0,r1,pc\nbx lr\n",

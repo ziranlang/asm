@@ -238,10 +238,14 @@ static int arm_ir_product(ZiranArmStep *r, const char *op, char **v, int n, int 
   int words = !wide && !strcmp(op, "umaal");
   int half =
       !wide && r->transform >= ZIRAN_ARM_MUL_BB && r->transform <= ZIRAN_ARM_MUL_WT;
-  int widen = half ? op[4] == 'l' : !high && (*op == 's' || *op == 'u');
+  int dual = !wide && r->transform >= ZIRAN_ARM_DUAL_ADD &&
+             r->transform <= ZIRAN_ARM_DUAL_SUB_X;
+  int distance = r->transform == ZIRAN_ARM_SAD8;
+  int widen = half || dual ? op[4] == 'l' : !distance && !high && (*op == 's' || *op == 'u');
   int pair = !wide && widen;
   int acc = wide   ? a32_in("madd msub smaddl umaddl smsubl umsubl", op)
-            : half ? op[2] == 'l'
+            : distance ? !strcmp(op, "usada8")
+            : half || dual ? op[2] == 'l'
             : high ? op[3] != 'u'
                    : words || !pair || op[3] == 'a';
   if (n != 3 + (pair || acc)) {
@@ -598,6 +602,12 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->operand = read ? 32 : reg;
     r->transform = ZIRAN_ARM_MRS + fields;
     return 1;
+  }
+  if (!wide && version >= 47 && a32_in(A32_DUAL_MULTIPLY " usad8 usada8", op)) {
+    r->transform = *op == 'u' ? ZIRAN_ARM_SAD8
+                              : (op[3] == 's' ? ZIRAN_ARM_DUAL_SUB : ZIRAN_ARM_DUAL_ADD) +
+                                    (strchr(op, 'x') != NULL);
+    return arm_ir_product(r, op, v, n, 0);
   }
   if (!wide && version >= 44 && a32_in(A32_HALF_MULTIPLY, op)) {
     const char *lanes = op + 4 + (op[4] == 'l');
@@ -975,7 +985,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 46) {
+  if (!unit || unit->version > ZIRAN_ASM_UNIT_VERSION) {
     return 0;
   }
   if (error && capacity) {

@@ -385,6 +385,8 @@ typedef struct {
   int writable;
 } ZiranAsmSection;
 
+enum { ZIRAN_ASM_UNIT_VERSION = 47 };
+
 typedef struct {
   unsigned version;
   void *context;
@@ -517,6 +519,18 @@ enum {
   ZIRAN_ARM_LANE_16 = 8,
   ZIRAN_ARM_LANE_SUB = 16,
   ZIRAN_ARM_LANE_CROSS = 32
+};
+
+/* Unit v47. ARM32 IMUL reduces signed halfword products, optionally
+ * exchanging the right halves (X) and subtracting the second product.
+ * SAD8 sums unsigned byte distances. ACC and LONG use the ordinary IMUL
+ * accumulator layout. Only single-word dual products can set sticky Q. */
+enum {
+  ZIRAN_ARM_DUAL_ADD = 166,
+  ZIRAN_ARM_DUAL_ADD_X,
+  ZIRAN_ARM_DUAL_SUB,
+  ZIRAN_ARM_DUAL_SUB_X,
+  ZIRAN_ARM_SAD8
 };
 
 /* Register-only ARM stream. Branch targets and entry are row indices.
