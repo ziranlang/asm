@@ -500,6 +500,41 @@ static void check_pattern_bindings(void) {
   assert(emitted == 1);
 }
 
+static int integer_pairs(void *context, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  ++*(int *)context;
+  assert(!count && n == 15);
+  for (unsigned i = 1; i <= 6; ++i) {
+    assert(s[i].op == s[i + 7].op && s[i].reg == s[i + 7].reg &&
+           s[i].width == s[i + 7].width && s[i].condition == s[i + 7].condition &&
+           s[i].operand == s[i + 7].operand && (s[i].reg & ZIRAN_ASM_IMMEDIATE));
+  }
+  return 1;
+}
+
+static void check_integer_pairs(void) {
+  /* Uppercase spellings use the general parser and the same scalar encoder. */
+  const char *a = "global main\nmain: mov r8, 4294967296\ncmp ah,255\nadc ax,-1\n"
+                  "sbb r12d, 3+4\ntest ecx, 128\nxor rax,-128\nret\n";
+  const char *b = "helper: MOV r8, 4294967296\nCMP ah,255\nADC ax,-1\n"
+                  "SBB r12d, 3+4\nTEST ecx, 128\nXOR rax,-128\nret\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {38, &emitted, integer_pairs};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  const char *bad[] = {"global main\nmain: mov al,256\nret\n",
+                       "global main\nmain: cmp r8,4294967296\nret\n",
+                       "global main\nmain: add eax,1,2\nret\n"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+    assert(strstr(error, "expanded line"));
+  }
+  assert(emitted == 1);
+}
+
 static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
                        const ZiranAsmSection *sections, size_t count) {
   (void)sections;
@@ -1172,6 +1207,7 @@ int main(void) {
   check_patterns(0);
   check_patterns(1);
   check_pattern_bindings();
+  check_integer_pairs();
   check_linked_pool();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "

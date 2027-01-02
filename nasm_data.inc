@@ -437,6 +437,43 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length) {
   return 1;
 }
 
+/* Folded register/immediate pairs require no relocations. Reuse the scalar
+ * encoder for the exact size and validity of the immediate at this width. */
+static int nasm_integer_pair(Assembler *a, char *line) {
+  char *end = (char *)nasm_token(line);
+  if (*end != ' ') {
+    return -1;
+  }
+  char *reg = end + 1, *comma = (char *)nasm_token(reg);
+  if (*comma != ',') {
+    return -1;
+  }
+  const char *value = gas_space(comma + 1);
+  if (!isdigit((unsigned char)*value) && *value != '-') {
+    return -1;
+  }
+  *end = *comma = 0;
+  int digit = x86_alu_digit(line);
+  Operand v[2] = {as_empty(), as_empty()};
+  if (digit < 0 || !as_register(reg, v) || v[0].kind != REG ||
+      !asm_eval(value, &v[1].value)) {
+    *end = ' ';
+    *comma = ',';
+    return -1;
+  }
+  v[1].kind = IMM;
+  unsigned char bytes[16];
+  X86Output out = {bytes, 0, -1, -1, 64, 64, 1};
+  if (!x86_scalar(&out, line, v[0], v[1], as_empty(), digit)) {
+    return as_fail(a, "unsupported instruction or operand combination");
+  }
+  if (!flow_instruction(a, line, v, 2) || !as_emit(a, NULL, out.n, 0)) {
+    return 0;
+  }
+  a->portable->text_end = as_here(a);
+  return 1;
+}
+
 static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   Portable *p = a->portable;
   if (!p || !p->patterns || a->section != 1 || a->mode != 64 || !a->intel ||
@@ -467,7 +504,8 @@ static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   char original[32];
   memcpy(original, line, length);
   size_t start = as_here(a), first = p->used, relocations = a->nrel;
-  if (!as_statement(a, line)) {
+  int pair = isdigit((unsigned char)line[length - 1]) ? nasm_integer_pair(a, line) : -1;
+  if (!(pair < 0 ? as_statement(a, line) : pair)) {
     return 0;
   }
   size_t size = as_here(a) - start;
