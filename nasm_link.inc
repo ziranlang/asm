@@ -3,6 +3,7 @@
  * already refer to these IDs, including calls to later translation units. */
 typedef struct NasmDeclaration {
   struct NasmDeclaration *next, *collision;
+  unsigned id;
   unsigned char exported, defined, bind;
   char name[];
 } NasmDeclaration;
@@ -84,18 +85,18 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
 }
 
 static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations *list,
-                     char *detail, size_t capacity) {
+                     AsmNames *globals, char *detail, size_t capacity) {
   /* Only declared external symbols enter this unit's name index. Previously
    * assigned IDs remain valid in every relocation and instruction. */
   size_t previous = a->nsym;
   as_names_clear(&a->names);
-  for (size_t i = 0; i < previous; ++i) {
-    ziran_elf_symbol *sym = &a->symbols[i];
-    NasmDeclaration *d = sym->bind ? *nasm_declaration_slot(list, sym->name) : NULL;
-    if (!d) {
+  for (NasmDeclaration *d = list->head; d; d = d->next) {
+    d->id = as_names_find(globals, a->symbols, NULL, 0, d->name, strlen(d->name));
+    if (!d->id) {
       continue;
     }
-    if (!as_names_add(&a->names, a->symbols, (unsigned)i + 1)) {
+    ziran_elf_symbol *sym = &a->symbols[d->id - 1];
+    if (!as_names_add(&a->names, a->symbols, d->id)) {
       return as_fail(a, "cannot index NASM import");
     }
     if (sym->section) {
@@ -138,15 +139,25 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
       !a->portable->terminal) {
     return as_fail(a, "ZX assembly may fall through a source boundary");
   }
-  for (size_t i = 0; i < a->nsym; ++i) {
+  /* Revisit only imported IDs and new symbols. Use IDs throughout since
+   * parsing the unit may have moved the symbol array. */
+  NasmDeclaration *pending = list->head;
+  size_t next_symbol = previous;
+  while (pending || next_symbol < a->nsym) {
+    size_t i;
+    NasmDeclaration *d;
+    if (pending) {
+      d = pending;
+      pending = pending->next;
+      if (!d->id) {
+        continue;
+      }
+      i = d->id - 1;
+    } else {
+      i = next_symbol++;
+      d = *nasm_declaration_slot(list, a->symbols[i].name);
+    }
     ziran_elf_symbol *sym = &a->symbols[i];
-    if (i < previous && !sym->bind) {
-      continue;
-    }
-    NasmDeclaration *d = *nasm_declaration_slot(list, sym->name);
-    if (i < previous && !d) {
-      continue;
-    }
     if (!d && !sym->section) {
       snprintf(detail, capacity, "undefined local symbol (missing extern): %s",
                sym->name);
@@ -173,6 +184,10 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
       }
       d->defined = sym->section != 0;
     }
+    if (i >= previous && sym->bind &&
+        !as_names_add(globals, a->symbols, (unsigned)i + 1)) {
+      return as_fail(a, "cannot index NASM global");
+    }
   }
   for (NasmDeclaration *d = list->head; d; d = d->next) {
     if (d->exported && !d->defined) {
@@ -184,7 +199,8 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
 }
 
 static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t *budget,
-                            NasmHeaders *headers, char *detail, size_t capacity) {
+                            NasmHeaders *headers, AsmNames *globals, char *detail,
+                            size_t capacity) {
   char *lines = NULL;
   if (source->length > *budget ||
       !nasm_expand_headers(headers, source->source, source->length, source->includes,
@@ -197,7 +213,7 @@ static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t 
    * alignment, including $-$$. Only the executable section is shared. */
   a->sections.first_private = a->sections.count;
   int ok = length <= *budget && nasm_declarations(a, lines, &list) &&
-           nasm_unit(a, lines, length, &list, detail, capacity);
+           nasm_unit(a, lines, length, &list, globals, detail, capacity);
   if (ok) {
     *budget -= length > source->length ? length : source->length;
   }
@@ -241,9 +257,11 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     ok = flow_step(&a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP, .condition = 16});
   }
   NasmHeaders headers = {0};
+  AsmNames globals = {0};
   for (size_t i = 0; ok && i < count; ++i) {
     char detail[320] = {0};
-    ok = nasm_link_source(&a, &sources[i], &budget, &headers, detail, sizeof detail);
+    ok = nasm_link_source(&a, &sources[i], &budget, &headers, &globals, detail,
+                          sizeof detail);
     if (!ok && error && capacity) {
       const char *path = sources[i].includes ? sources[i].includes->path : NULL;
       snprintf(error, capacity, "source %zu (%s): %s", i + 1, path ? path : "memory",
@@ -252,6 +270,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
                           : "source limit exceeded");
     }
   }
+  free(globals.slots);
   for (size_t i = 0; i < headers.count; i++) {
     free(headers.entries[i].lines);
   }
