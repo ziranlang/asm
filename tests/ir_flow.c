@@ -568,6 +568,41 @@ static void check_named_calls(void) {
   assert(emitted == 1);
 }
 
+static int relative_loads(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                          const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 10 && count == 2 && sections[0].size == 4 && sections[1].size == 4);
+  /* Each pair uses a plain reference and the general expression parser. */
+  for (unsigned i = 1; i < 9; i += 2) {
+    assert(s[i].op == (i <= 3 ? ZIRAN_ASM_LEA : ZIRAN_ASM_LOAD));
+    assert(s[i].width == (i == 1 || i == 7 ? 64 : 32));
+    assert(s[i].op == s[i + 1].op && s[i].width == s[i + 1].width &&
+           s[i].reg == s[i + 1].reg && s[i].operand == s[i + 1].operand);
+    assert((uint32_t)s[i].operand == sections[1].base);
+  }
+  /* 64-bit and extended register pairs need REX, EAX does not. */
+  assert(!memcmp(sections[0].bytes, "\x36\0\0\0", 4));
+  return 1;
+}
+
+static void check_relative_loads(void) {
+  const char *a =
+      "global main\nextern datum\nmain: lea rdx, [rel datum]\n"
+      "lea rdx, [rel datum+0]\nlea r9d,[rel datum]\nlea r9d,[rel datum+0]\n"
+      "mov eax,[rel datum]\nmov eax,[rel datum+0]\nmov r12, [rel datum]\n"
+      "mov r12, [rel datum+0]\n.done: ret\nsection .data\ndd main.done-main\n";
+  const char *b = "global datum\nsection .data\ndatum: dd 42\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {38, &emitted, relative_loads};
+  char error[256];
+  if (!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error)) {
+    fprintf(stderr, "%s\n", error);
+    assert(0);
+  }
+  assert(emitted == 1);
+}
+
 static int measured_offsets(void *ctx, const ZiranAsmStep64 *s, size_t n,
                             const ZiranAsmSection *sections, size_t count) {
   ++*(int *)ctx;
@@ -1131,6 +1166,7 @@ int main(void) {
   check_link();
   check_local_jumps();
   check_named_calls();
+  check_relative_loads();
   check_measured_text();
   check_step_growth();
   check_patterns(0);

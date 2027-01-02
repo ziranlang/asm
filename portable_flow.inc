@@ -21,7 +21,8 @@ static int flow_step(Assembler *a, ZiranAsmStep64 step) {
   return 1;
 }
 
-static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
+static int flow_memory_bound(Assembler *a, const char *op, Operand d, Operand s,
+                             unsigned id) {
   int store = d.kind == MEM, lea = !strcmp(op, "lea");
   Operand m = store ? d : s, r = store ? s : d;
   if ((!lea && strcmp(op, "mov")) || (lea && store) || r.kind != REG ||
@@ -33,7 +34,9 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
     return as_fail(a, "unsupported IR memory transfer");
   }
   if (m.symbol) {
-    unsigned id = as_symbol(a, m.symbol);
+    if (!id) {
+      id = as_symbol(a, m.symbol);
+    }
     if (!id || !as_fix(a, id, 0, as_here(a), 0) ||
         !flow_step(a, (ZiranAsmStep64){.op = FLOW_ADDRESS, .operand = id})) {
       return 0;
@@ -54,6 +57,10 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
                           .operand = address,
                           .reg = r.reg,
                           .width = r.width});
+}
+
+static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
+  return flow_memory_bound(a, op, d, s, 0);
 }
 
 /* Keep address evaluation inside one instruction. For a memory destination

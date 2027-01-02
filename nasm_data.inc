@@ -389,6 +389,54 @@ static int nasm_replay(Assembler *a, const NasmPattern *slot) {
   return 1;
 }
 
+/* A register loaded from [rel name] needs the same symbol for the portable
+ * address and native displacement. Bind it once after NASM constant folding.
+ * Return -1 without changing the input for other addressing forms. */
+static int nasm_relative_load(Assembler *a, char *line, size_t length) {
+  char *reg = line + 4, *comma = (char *)nasm_token(reg);
+  if (*comma != ',') {
+    return -1;
+  }
+  char *address = (char *)gas_space(comma + 1);
+  if (strncmp(address, "[rel ", 5)) {
+    return -1;
+  }
+  char *name = address + 5, *close = line + length - 1;
+  Operand d = as_empty(), m = as_empty();
+  *comma = *close = 0;
+  int valid = as_register(reg, &d) && d.kind == REG && d.width >= 32 &&
+              as_ident(name) && !nasm_numeric_token(name) &&
+              as_address_reg(name, &m) == -1;
+  if (!valid) {
+    *comma = ',';
+    *close = ']';
+    return -1;
+  }
+  unsigned id = as_label(a, name, 0);
+  if (!id) {
+    return as_fail(a, "invalid operand");
+  }
+  m.kind = MEM;
+  m.address = 64;
+  m.base = 16;
+  m.symbol = a->symbols[id - 1].name;
+  const char *op = *line == 'l' ? "lea" : "mov";
+  unsigned char bytes[16];
+  X86Output out = {bytes, 0, -1, -1, 64, 64, 1};
+  if (!x86_scalar(&out, op, d, m, as_empty(), x86_alu_digit(op)) || out.disp < 0 ||
+      out.disp + 4 != out.n) {
+    return as_fail(a, "invalid relative load");
+  }
+  a->portable->terminal = 0;
+  if (!flow_memory_bound(a, op, d, m, id) ||
+      !as_fix(a, id, RX_PC32, as_here(a) + out.disp, -4) ||
+      !as_emit(a, NULL, out.n, 0)) {
+    return 0;
+  }
+  a->portable->text_end = as_here(a);
+  return 1;
+}
+
 static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   Portable *p = a->portable;
   if (!p || !p->patterns || a->section != 1 || a->mode != 64 || !a->intel ||
@@ -396,6 +444,13 @@ static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
     return as_statement(a, line);
   }
   size_t length = strlen(line);
+  if (length >= 14 && line[length - 1] == ']' &&
+      (!memcmp(line, "lea ", 4) || !memcmp(line, "mov ", 4))) {
+    int result = nasm_relative_load(a, line, length);
+    if (result >= 0) {
+      return result;
+    }
+  }
   if (!length || length > sizeof p->patterns->text) {
     return as_statement(a, line);
   }
