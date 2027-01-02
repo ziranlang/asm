@@ -37,6 +37,21 @@ static Operand mem(int base, int index, int scale, int64_t offset) {
   } while (0)
 
 int main(void) {
+  static const char *const conditions[16][3] = {
+      {"o"},        {"no"},       {"b", "c", "nae"}, {"ae", "nb", "nc"},
+      {"e", "z"},   {"ne", "nz"}, {"be", "na"},      {"a", "nbe"},
+      {"s"},        {"ns"},       {"p", "pe"},       {"np", "po"},
+      {"l", "nge"}, {"ge", "nl"}, {"le", "ng"},      {"g", "nle"}};
+  for (int i = 0; i < 16; ++i) {
+    for (int j = 0; j < 3 && conditions[i][j]; ++j) {
+      assert(x86_condition(conditions[i][j]) == i);
+    }
+  }
+  const char *invalid[] = {"",    "n",  "npe", "npo",  "nno",
+                           "aex", "cX", "mp",  "rcxz", "\xff"};
+  for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+    assert(x86_condition(invalid[i]) == -1);
+  }
   Operand none = {0};
   Operand target = {.kind = IMM, .symbol = "label"};
   Operand rip = mem(16, -1, 1, 0);

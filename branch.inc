@@ -36,7 +36,8 @@ static int as_relative(Assembler *a, const char *op, Operand target, unsigned id
   int call = !strcmp(op, "call"), jump = !strcmp(op, "jmp");
   int begin = !strcmp(op, "xbegin");
   int cc = *op == 'j' ? x86_condition(op + 1) : -1;
-  int counter = 0, loop = branch_loop(op, &counter);
+  int counter = 0;
+  int loop = call || jump || begin || cc >= 0 ? 0 : branch_loop(op, &counter);
   if ((!call && !jump && !begin && cc < 0 && !loop) ||
       (address && (!loop || (counter && address != counter))) ||
       (force_short && (call || begin)) || (width && target.width && width != target.width)) {

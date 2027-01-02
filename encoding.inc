@@ -219,27 +219,38 @@ static int x86_group(X86Output *o, int width, int opcode, int digit, Operand rm)
 }
 
 static int x86_condition(const char *suffix) {
-  static const char *const cc[] = {"o", "no", "b", "ae", "e", "ne", "be", "a",
-                                   "s", "ns", "p", "np", "l", "ge", "le", "g"};
-  for (int i = 0; i < 16; i++) {
-    if (!strcmp(suffix, cc[i])) {
-      return i;
+  /* Negated spellings toggle the low bit of the condition code. PE and
+   * PO are aliases in their own right and do not accept an N prefix. */
+  int invert = *suffix == 'n';
+  suffix += invert;
+  if (!*suffix) {
+    return -1;
+  }
+  if (!suffix[1]) {
+    static const unsigned char single[256] = {
+        ['o'] = 1, ['b'] = 3, ['c'] = 3,  ['e'] = 5,  ['z'] = 5,
+        ['a'] = 8, ['s'] = 9, ['p'] = 11, ['l'] = 13, ['g'] = 16};
+    int code = single[(unsigned char)*suffix];
+    return code ? (code - 1) ^ invert : -1;
+  }
+  if (suffix[2]) {
+    return -1;
+  }
+  if (suffix[1] == 'e') {
+    switch (*suffix) {
+    case 'a':
+      return 3 ^ invert;
+    case 'b':
+      return 6 ^ invert;
+    case 'g':
+      return 13 ^ invert;
+    case 'l':
+      return 14 ^ invert;
+    case 'p':
+      return invert ? -1 : 10;
     }
   }
-
-  static const struct {
-    const char *alias;
-    int code;
-  } aliases[] = {{"c", 2},    {"nae", 2}, {"nb", 3},  {"nc", 3},  {"z", 4},
-                 {"nz", 5},   {"na", 6},  {"nbe", 7}, {"pe", 10}, {"po", 11},
-                 {"nge", 12}, {"nl", 13}, {"ng", 14}, {"nle", 15}};
-
-  for (size_t i = 0; i < sizeof aliases / sizeof *aliases; ++i) {
-    if (!strcmp(suffix, aliases[i].alias)) {
-      return aliases[i].code;
-    }
-  }
-  return -1;
+  return !invert && *suffix == 'p' && suffix[1] == 'o' ? 11 : -1;
 }
 
 static int x86_fixed(X86Output *o, const char *op) {
