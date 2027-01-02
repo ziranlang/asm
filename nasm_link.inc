@@ -103,6 +103,16 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
       *end = ' ';
     }
   }
+  Portable *p = a->portable;
+  if (p->patterns && length && length <= sizeof p->patterns->text && a->section == 1 &&
+      a->intel && a->mode == 64 && p->entry) {
+    NasmPattern *slot = nasm_pattern(p, line, length);
+    if (slot->scope == p->pattern_scope && slot->length == length &&
+        !memcmp(line, slot->text, length)) {
+      return nasm_replay(a, slot);
+    }
+    return nasm_parse_statement(a, line, slot);
+  }
   return nasm_data_statement(a, line);
 }
 
@@ -110,6 +120,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
                      AsmNames *globals, char *detail, size_t capacity) {
   /* Only declared external symbols enter this unit's name index. Previously
    * assigned IDs remain valid in every relocation and instruction. */
+  ++a->portable->pattern_scope;
   size_t previous = a->nsym;
   as_names_clear(&a->names);
   for (NasmDeclaration *d = list->head; d; d = d->next) {

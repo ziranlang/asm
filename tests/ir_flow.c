@@ -394,6 +394,38 @@ static void check_patterns(int qualified) {
   assert(calls == 1);
 }
 
+static int pattern_bindings(void *context, const ZiranAsmStep64 *s, size_t n,
+                            const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  ++*(int *)context;
+  assert(!count && n == 10);
+  for (unsigned i = 1; i <= 3; ++i) {
+    assert(s[i].op == ZIRAN_ASM_MOV && s[i].reg == 0 && s[i].operand == 3);
+    assert(s[i].line == i + 2);
+  }
+  assert(s[4].op == ZIRAN_ASM_MOV && s[4].reg == ZIRAN_ASM_IMMEDIATE &&
+         s[4].operand == 42 && s[4].line == 7);
+  assert(s[5].op == ZIRAN_ASM_RETURN);
+  assert(s[6].op == ZIRAN_ASM_MOV && s[6].reg == 0 && s[6].operand == 3);
+  assert(s[7].op == ZIRAN_ASM_MOV && s[7].operand == 123456789);
+  assert(s[8].op == ZIRAN_ASM_MOV && s[8].operand == 223456789);
+  assert(s[9].op == ZIRAN_ASM_RETURN);
+  return 1;
+}
+
+static void check_pattern_bindings(void) {
+  const char *a = "global main\nmain:\nmov eax,ebx\nmov eax,ebx\nmov eax,ebx\n"
+                  "ebx equ 42\nmov eax,ebx\nret\n";
+  const char *b = "global helper\nhelper:\nmov eax,ebx\nmov eax,      123456789\n"
+                  "mov eax,      223456789\nret\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {33, &emitted, pattern_bindings};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  assert(emitted == 1);
+}
+
 static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
                        const ZiranAsmSection *sections, size_t count) {
   (void)sections;
@@ -994,6 +1026,7 @@ int main(void) {
   check_step_growth();
   check_patterns(0);
   check_patterns(1);
+  check_pattern_bindings();
   check_linked_pool();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "

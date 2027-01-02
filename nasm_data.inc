@@ -361,11 +361,35 @@ enum { NASM_PATTERNS = 8192 };
 
 typedef struct NasmPattern {
   uint32_t first;
+  unsigned scope;
   unsigned char count, length, size, terminal;
   char text[32];
 } NasmPattern;
 
-static int nasm_code(Assembler *a, char *line) {
+static NasmPattern *nasm_pattern(Portable *p, const char *line, size_t length) {
+  uint32_t hash = 0;
+  for (size_t i = 0; i < length; ++i) {
+    hash = hash * 33 + (unsigned char)line[i];
+  }
+  return p->patterns + ((hash ^ (hash >> 16)) & (NASM_PATTERNS - 1));
+}
+
+static int nasm_replay(Assembler *a, const NasmPattern *slot) {
+  Portable *p = a->portable;
+  for (unsigned i = 0; i < slot->count; ++i) {
+    if (!flow_step(a, p->steps[slot->first + i])) {
+      return 0;
+    }
+  }
+  p->terminal = slot->terminal;
+  if (!as_emit(a, NULL, slot->size, 0)) {
+    return 0;
+  }
+  p->text_end = as_here(a);
+  return 1;
+}
+
+static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   Portable *p = a->portable;
   if (!p || !p->patterns || a->section != 1 || a->mode != 64 || !a->intel ||
       !p->entry || *line == '.' || *line == 'j' || *line == 'J') {
@@ -375,23 +399,15 @@ static int nasm_code(Assembler *a, char *line) {
   if (!length || length > sizeof p->patterns->text) {
     return as_statement(a, line);
   }
-  uint32_t hash = 0;
-  for (size_t i = 0; i < length; ++i) {
-    hash = hash * 33 + (unsigned char)line[i];
-  }
-  NasmPattern *slot = p->patterns + ((hash ^ (hash >> 16)) & (NASM_PATTERNS - 1));
+  NasmPattern *slot = candidate ? candidate : nasm_pattern(p, line, length);
+  /* Before folding, only reuse instructions already seen verbatim under
+   * these EQU bindings. Dot labels and differences can depend on position. */
+  unsigned scope = candidate && !memchr(line, '.', length) && !memchr(line, '-', length)
+                       ? p->pattern_scope
+                       : 0;
   if (slot->length == length && !memcmp(line, slot->text, length)) {
-    for (unsigned i = 0; i < slot->count; ++i) {
-      if (!flow_step(a, p->steps[slot->first + i])) {
-        return 0;
-      }
-    }
-    p->terminal = slot->terminal;
-    if (!as_emit(a, NULL, slot->size, 0)) {
-      return 0;
-    }
-    p->text_end = as_here(a);
-    return 1;
+    slot->scope = scope;
+    return nasm_replay(a, slot);
   }
   char original[32];
   memcpy(original, line, length);
@@ -412,6 +428,7 @@ static int nasm_code(Assembler *a, char *line) {
       return 1;
     }
   }
+  slot->scope = scope;
   slot->first = first;
   slot->count = p->used - first;
   slot->length = length;
@@ -421,7 +438,7 @@ static int nasm_code(Assembler *a, char *line) {
   return 1;
 }
 
-static int nasm_data_statement(Assembler *a, char *line) {
+static int nasm_parse_statement(Assembler *a, char *line, NasmPattern *candidate) {
   line = as_strip(line);
   if (!*line) {
     return 1;
@@ -468,6 +485,9 @@ static int nasm_data_statement(Assembler *a, char *line) {
       return as_fail(a, "duplicate or invalid NASM equ");
     }
     const char *name = a->symbols[id - 1].name;
+    if (a->portable) {
+      ++a->portable->pattern_scope;
+    }
     a->equ_lengths[*name & 31] |= UINT64_C(1) << (strlen(name) & 63);
     a->symbols[id - 1].section = 0xfff1;
     a->symbols[id - 1].value = (uint64_t)value;
@@ -523,11 +543,15 @@ static int nasm_data_statement(Assembler *a, char *line) {
         ok = as_emit(a, NULL, -as_here(a) & (size_t)(align - 1), fill);
       }
     } else if (code) {
-      ok = nasm_code(a, op);
+      ok = nasm_code(a, op, expanded.data ? NULL : candidate);
     } else {
       ok = as_fail(a, "unsupported NASM data declaration");
     }
   }
   free(expanded.data);
   return ok;
+}
+
+static int nasm_data_statement(Assembler *a, char *line) {
+  return nasm_parse_statement(a, line, NULL);
 }
