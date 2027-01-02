@@ -721,6 +721,36 @@ static int named_calls(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int weak_branches(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  (void)count;
+  ++*(int *)ctx;
+  assert(n >= 5 && s[n - 1].op == ZIRAN_ASM_ABORT);
+  for (size_t i = n - 4; i < n - 1; ++i) {
+    assert(s[i].op == (i == n - 3 ? ZIRAN_ASM_CALL : ZIRAN_ASM_JUMP));
+    assert(s[i].operand == n - 1);
+  }
+  return 1;
+}
+
+static void check_weak_branches(void) {
+  const char *a = "global main\nextern missing:weak, other:weak\n"
+                  "main: xor eax,eax\njne missing\ncall other\njmp missing\n";
+  const char *b = "extern missing\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {10, &emitted, weak_branches};
+  char error[256];
+  assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  unit.version = 11;
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  b = "extern missing\nsection .data\ndq missing\n";
+  inputs[1] = (ZiranNasmSource){b, strlen(b), NULL};
+  assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  assert(emitted == 1);
+}
+
 static void check_named_calls(void) {
   const char *a =
       "global main\nextern helper\nmain: call .local\ncall helper\n"
@@ -1372,6 +1402,7 @@ int main(void) {
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
   check_local_jumps();
+  check_weak_branches();
   check_named_calls();
   check_relative_loads();
   check_measured_text();

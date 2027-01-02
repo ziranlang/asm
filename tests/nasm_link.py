@@ -24,13 +24,14 @@ class Source(C.Structure):
     _fields_ = [('source', C.c_char_p), ('length', C.c_size_t), ('includes', C.POINTER(Includes))]
 
 
-def run(*args, **kwargs):
+def run(*args, direct=False, **kwargs):
     return subprocess.run(args, capture_output=True, timeout=45,
-                          env=dict(os.environ, ZIRAN_ROOT=str(SDK)), **kwargs)
+                          env=dict(os.environ, ZIRAN_ROOT=str(SDK),
+                                   ZIRAN_ASM_IR=str(int(direct))), **kwargs)
 
 
-def check(*args):
-    result = run(*args)
+def check(*args, direct=False):
+    result = run(*args, direct=direct)
     assert not result.returncode, (args, result.stderr[:1000])
 
 
@@ -92,11 +93,14 @@ def compare(api, work, name, texts, expected):
         source = work / 'program.c'
         image = work / 'program.zx'
         source.write_bytes(lower(api, order))
-        check(SDK / 'build/ziran-compile', 'build', source, '--target', 'zx', '-o', image)
-        check(SDK / 'spec/zx-spec/build/zx01-check', image)
-        actual = run(SDK / 'build/ziran-run', image)
-        assert (actual.returncode, actual.stdout, actual.stderr) == (
-            native.returncode, native.stdout, b''), (name, actual)
+        for direct, inputs in ((False, [source]), (True, order)):
+            image.unlink(missing_ok=True)
+            check(SDK / 'build/ziran-compile', 'build', *inputs, '--target', 'zx',
+                  '-o', image, direct=direct)
+            check(SDK / 'spec/zx-spec/build/zx01-check', image)
+            actual = run(SDK / 'build/ziran-run', image)
+            assert (actual.returncode, actual.stdout, actual.stderr) == (
+                native.returncode, native.stdout, b''), (name, direct, actual)
     print(name, 'matched NASM in both orders:', native.returncode)
 
 

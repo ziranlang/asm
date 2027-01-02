@@ -94,6 +94,25 @@ main:
     ret
 ''', 'global optional\noptional: mov eax, 42\nret\n'], 42)
 
+    def test_guarded_weak_transfer(self):
+        for transfer in ('call optional', 'jmp optional', 'jnz optional'):
+            caller = f"""
+extern optional:weak
+global main
+main:
+    lea rax, [rel optional]
+    test rax, rax
+    jz .absent
+    {transfer}
+    ret
+.absent:
+    mov eax, 42
+    ret
+"""
+            compare(self.api, self.work, transfer, [caller, 'extern optional\n'], 42)
+            compare(self.api, self.work, transfer,
+                    [caller, 'global optional\noptional: mov eax, 37\nret\n'], 37)
+
     def test_weak_call(self):
         caller = """
 extern optional:weak

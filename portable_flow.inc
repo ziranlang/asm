@@ -801,6 +801,7 @@ static int flow_finish(Assembler *a) {
       p->steps[count++] = step;
     }
   }
+  int weak_trap = 0;
   for (uint32_t i = 0; i < count; i++) {
     ZiranAsmStep64 *step = p->steps + i;
     if (step->op == ZIRAN_ASM_CALL && i + 1 == count) {
@@ -814,6 +815,17 @@ static int flow_finish(Assembler *a) {
         continue;
       }
       uint32_t target = labels[step->operand];
+      /* An absent weak function has address zero. Only trap if control
+       * reaches it, sharing the guard before the indirect dispatcher. */
+      if (!target && step->operand && a->nasm && p->flow->unit &&
+          p->flow->unit->version >= 11) {
+        const ziran_elf_symbol *symbol = &a->symbols[step->operand - 1];
+        if (!symbol->section && symbol->bind == 2) {
+          weak_trap = 1;
+          step->operand = count;
+          continue;
+        }
+      }
       if (!target || target > count) {
         free(labels);
         return as_fail(a, "undefined IR branch target");
@@ -821,10 +833,10 @@ static int flow_finish(Assembler *a) {
       step->operand = target - 1;
     }
   }
-  if (p->indirect) {
+  if (p->indirect || weak_trap) {
     p->used = count;
     if (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT}) ||
-        !flow_targets(a, labels, count)) {
+        (p->indirect && !flow_targets(a, labels, count))) {
       free(labels);
       return 0;
     }
