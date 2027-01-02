@@ -216,7 +216,25 @@ static int exchanges(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int strings(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                   const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 6 && !count);
+  assert(s[0].op == ZIRAN_ASM_DIRECTION && s[0].operand == 1);
+  assert(s[1].op == ZIRAN_ASM_MOVS && s[1].condition && s[1].width == 8);
+  assert(s[2].op == ZIRAN_ASM_DIRECTION && !s[2].operand);
+  assert(s[3].op == ZIRAN_ASM_STOS && s[3].condition && s[3].width == 32);
+  assert(s[4].op == ZIRAN_ASM_LODS && !s[4].condition && s[4].width == 64);
+  return 1;
+}
+
 int main(void) {
+  const char *str = "global main\nmain: std\nrep movsb\ncld\nrep stosd\nlodsq\nret\n";
+  ZiranAsmUnit string_unit = {8, NULL, strings};
+  assert(!ziran_asm_unit_x86_64(str, strlen(str), 1, &string_unit, NULL, 0));
+  string_unit.version = 9;
+  assert(ziran_asm_unit_x86_64(str, strlen(str), 1, &string_unit, NULL, 0));
   const char *ops8 = "global main\nmain: lock inc qword [rsp-8]\nlock xadd "
                      "[rax],eax\nxchg ecx,[rcx]\nxchg al,ah\nret\n";
   ZiranAsmUnit exchanged = {7, NULL, exchanges};

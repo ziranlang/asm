@@ -239,6 +239,8 @@ static int flow_exchange(Assembler *a, Operand d, Operand s, int add) {
   return same || flow_copy_reg(a, s.reg, ZIRAN_ASM_SAVED, width);
 }
 
+static int vector_register(Operand r);
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal) {
@@ -249,6 +251,31 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 9) {
+      if (!n && (!strcmp(op, "cld") || !strcmp(op, "std"))) {
+        return flow_step(
+            a, (ZiranAsmStep64){.op = ZIRAN_ASM_DIRECTION, .operand = *op == 's'});
+      }
+      /* Do not classify scalar SIMD MOVSD as a string instruction. */
+      const char *name = !strncmp(op, "rep ", 4) ? op + 4 : op;
+      if (strlen(name) == 5 && strchr("bwldq", name[4]) &&
+          (!strncmp(name, "movs", 4) || !strncmp(name, "stos", 4) ||
+           !strncmp(name, "lods", 4)) &&
+          !vector_register(v[0]) && !vector_register(v[1])) {
+        unsigned code = *name == 'm'   ? ZIRAN_ASM_MOVS
+                        : *name == 's' ? ZIRAN_ASM_STOS
+                                       : ZIRAN_ASM_LODS;
+        unsigned bits = name[4] == 'b'   ? 8
+                        : name[4] == 'w' ? 16
+                        : name[4] == 'q' ? 64
+                                         : 32;
+        unsigned address = v[0].address == 32 || v[1].address == 32 ? 32 : 64;
+        return flow_step(a, (ZiranAsmStep64){.op = code,
+                                             .operand = address,
+                                             .condition = name != op,
+                                             .width = bits});
+      }
+    }
     if (p->flow->unit && p->flow->unit->version >= 8 && n == 2 &&
         (!strcmp(op, "xchg") || !strcmp(op, "xadd"))) {
       return flow_exchange(a, v[0], v[1], !strcmp(op, "xadd"));
