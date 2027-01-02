@@ -397,6 +397,13 @@ enum { ZIRAN_ARM_KEEP, ZIRAN_ARM_INC, ZIRAN_ARM_INV, ZIRAN_ARM_NEG };
  * The layout of unmodified operands and conditional selects is unchanged. */
 enum { ZIRAN_ARM_COUNT_REG = 256 };
 
+/* Unit v29. AArch64 extends the low 8, 16, 32 or 64 bits before shifting
+ * left by the high operand word (0..4). Keep the signed group in width order. */
+enum {
+  ZIRAN_ARM_UXTB = 128, ZIRAN_ARM_UXTH, ZIRAN_ARM_UXTW, ZIRAN_ARM_UXTX,
+  ZIRAN_ARM_SXTB, ZIRAN_ARM_SXTH, ZIRAN_ARM_SXTW, ZIRAN_ARM_SXTX
+};
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

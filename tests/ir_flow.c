@@ -3,6 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 
+static int arm_extended(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == 2 && bits == 64 && rows->op == ZIRAN_ASM_ADD);
+  assert(rows->transform == ZIRAN_ARM_SXTW && (uint32_t)rows->operand == 2);
+  assert((rows->operand >> 32) == 4 && rows->width == 64);
+  return 1;
+}
+
 static int arm_modified(void *context, const ZiranArmStep *rows, size_t n,
                         unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -799,7 +808,24 @@ int main(void) {
     assert(ziran_asm_direct_file(modified, strlen(modified), 0, &input, &shifted,
                                  arm_modified, problem, sizeof problem));
     assert(received == 1);
-    const char *invalid[] = {"add w0,w1,w2,lsl #32\nret\n",
+    const char *extended = "main: add x0,x1,w2,sxtw #4\nret\n";
+    assert(!ziran_asm_direct_file(extended, strlen(extended), 0, &input, &shifted,
+                                  arm_extended, problem, sizeof problem));
+    shifted.version = 29;
+    if (i >= 3) {
+      assert(ziran_asm_direct_file(extended, strlen(extended), 0, &input, &shifted,
+                                   arm_extended, problem, sizeof problem));
+      assert(received == 2);
+    }
+    const char *invalid[] = {"add x0,x1,x2,sxtw\nret\n",
+                             "sub x0,x1,w2,uxtx\nret\n",
+                             "add x0,x1,w2,sxth #5\nret\n",
+                             "add x0,x1,w2,uxt\nret\n",
+                             "and x0,x1,w2,uxtw\nret\n",
+                             "mov x0,w1,uxtw\nret\n",
+                             "sxtw w0,w1\nret\n",
+                             "uxtb x30,w1\nret\n",
+                             "add w0,w1,w2,lsl #32\nret\n",
                              "add x0,x1,x2,ror #1\nret\n",
                              "add r0,r1,r2,lsl sp\nbx lr\n",
                              "add x0,x1,#1,lsl #3\nret\n",

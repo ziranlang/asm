@@ -146,6 +146,33 @@ static int arm_ir_modifier(ZiranArmStep *r, char **v, int n, int wide) {
   return 1;
 }
 
+/* Byte, halfword and word extensions read Wm even for a 64-bit result. */
+static int arm_ir_extend(ZiranArmStep *r, const char *name, const char *source) {
+  if ((*name != 's' && *name != 'u') || strncmp(name + 1, "xt", 2) || !name[3]) {
+    return 0;
+  }
+  const char *sizes = "bhwx";
+  const char *size = strchr(sizes, name[3]);
+  uint64_t amount = 0;
+  int standalone = r->op == ZIRAN_ASM_MOV;
+  if (!size || (name[4] && (standalone || !a64_num(name + 4, &amount) || amount > 4))) {
+    return 0;
+  }
+  if (standalone) {
+    if (name[3] == 'x' || (name[3] == 'w' && r->width != 64) ||
+        (!a64_gpr(source, 32) && !a64_gpr(source, r->width))) {
+      return 0;
+    }
+  } else if ((r->op != ZIRAN_ASM_ADD && r->op != ZIRAN_ASM_SUB &&
+              r->op != ZIRAN_ASM_CMP) ||
+             !a64_gpr(source, name[3] == 'x' ? r->width : 32)) {
+    return 0;
+  }
+  r->transform = (*name == 's' ? ZIRAN_ARM_SXTB : ZIRAN_ARM_UXTB) + (size - sizes);
+  r->operand = (amount << 32) | (unsigned)a64_reg(source);
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
                        unsigned version) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
@@ -155,6 +182,16 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     return 1;
   }
   r->predicate = ZIRAN_ARM_ALWAYS;
+  if (wide && version >= 29 && n == 2 && a32_in("sxtb sxth sxtw uxtb uxth uxtw", op)) {
+    int dst = a64_reg(v[0]);
+    if (dst < 0 || dst == 30 || dst == 31) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_MOV;
+    r->dst = dst;
+    r->width = a64_word_reg(v[0]) ? 32 : 64;
+    return arm_ir_extend(r, op, v[1]);
+  }
   if (wide && a32_in("cset csetm csel csinc csinv csneg cinc cinv cneg", op)) {
     return arm_ir_select(r, op, v, n);
   }
@@ -248,6 +285,10 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   n = operands;
   r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
   for (int i = 0; i < n; i++) {
+    if (wide && modified && version >= 29 && i == n - 1 && !mov &&
+        (!strncmp(v[n], "sxt", 3) || !strncmp(v[n], "uxt", 3))) {
+      return arm_ir_extend(r, v[n], v[i]);
+    }
     int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
     if (reg < 0) {
       if (i != n - 1 || r->op == ZIRAN_ASM_IMUL || *v[i] == '=') {
@@ -432,7 +473,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 28) {
+  if (!unit || unit->version > 29) {
     return 0;
   }
   if (error && capacity) {
