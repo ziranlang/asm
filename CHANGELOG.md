@@ -1,7 +1,7 @@
 # Changelog
 
 ## [Unreleased]
-- Direct NASM builds accept guarded calls and jumps to optional functions when the provider is absent.
+- Direct x86 builds support getchar and putchar imports. Direct NASM builds accept guarded calls and jumps to optional functions when the provider is absent.
 - Direct ZX builds support ARM32 halfword packing, parallel byte extensions and AArch64 conditional comparisons.
 - Direct NASM builds parse relative loads, sized memory operations, extending moves and shifts faster.
 - Speed up compilation and reduce peak memory and ZX size for large GNU and NASM programs by sharing operations and packing operands, jump tables and initialized bytes.

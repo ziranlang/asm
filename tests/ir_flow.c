@@ -751,6 +751,33 @@ static void check_weak_branches(void) {
   assert(emitted == 1);
 }
 
+static int console_calls(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  (void)count;
+  ++*(int *)ctx;
+  assert(n > 9 && s[n - 4].op == ZIRAN_ASM_GETCHAR);
+  assert(s[n - 3].op == ZIRAN_ASM_RETURN && s[n - 2].op == ZIRAN_ASM_PUTCHAR);
+  assert(s[n - 1].op == ZIRAN_ASM_RETURN);
+  assert(s[1].operand == n - 4 && s[2].operand == n - 4 && s[3].operand == n - 2);
+  assert(s[4].op == ZIRAN_ASM_TARGET && s[5].op == ZIRAN_ASM_JUMP);
+  assert(s[5].operand == 7 && s[6].op == ZIRAN_ASM_ABORT);
+  return 1;
+}
+
+static void check_console_calls(void) {
+  const char *source = "global main\nextern getchar, putchar\nmain: call getchar\n"
+                       "call getchar\ncall putchar\njmp rax\n";
+  ZiranNasmSource input = {source, strlen(source), NULL};
+  int emitted = 0;
+  ZiranAsmUnit unit = {41, &emitted, console_calls};
+  char error[256];
+  assert(!ziran_asm_unit_nasm(&input, 1, &unit, error, sizeof error));
+  unit.version = 42;
+  assert(ziran_asm_unit_nasm(&input, 1, &unit, error, sizeof error));
+  assert(emitted == 1);
+}
+
 static void check_named_calls(void) {
   const char *a =
       "global main\nextern helper\nmain: call .local\ncall helper\n"
@@ -1403,6 +1430,7 @@ int main(void) {
   check_link();
   check_local_jumps();
   check_weak_branches();
+  check_console_calls();
   check_named_calls();
   check_relative_loads();
   check_measured_text();

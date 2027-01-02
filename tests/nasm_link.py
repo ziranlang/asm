@@ -78,7 +78,7 @@ def files(work, texts):
     return paths
 
 
-def compare(api, work, name, texts, expected):
+def compare(api, work, name, texts, expected, stdin=b''):
     paths = files(work, texts)
     objects = []
     for path in paths:
@@ -87,7 +87,7 @@ def compare(api, work, name, texts, expected):
         objects.append(obj)
     ref = work / 'reference'
     check('cc', '-no-pie', '-Wl,-z,noexecstack', *objects, '-o', ref)
-    native = run(ref)
+    native = run(ref, input=stdin)
     assert (native.returncode, native.stderr) == (expected, b''), (name, native)
     for order in (paths, paths[::-1]):
         source = work / 'program.c'
@@ -98,7 +98,7 @@ def compare(api, work, name, texts, expected):
             check(SDK / 'build/ziran-compile', 'build', *inputs, '--target', 'zx',
                   '-o', image, direct=direct)
             check(SDK / 'spec/zx-spec/build/zx01-check', image)
-            actual = run(SDK / 'build/ziran-run', image)
+            actual = run(SDK / 'build/ziran-run', image, input=stdin)
             assert (actual.returncode, actual.stdout, actual.stderr) == (
                 native.returncode, native.stdout, b''), (name, direct, actual)
     print(name, 'matched NASM in both orders:', native.returncode)

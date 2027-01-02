@@ -136,7 +136,11 @@ enum {
   ZIRAN_ASM_RCL,
   ZIRAN_ASM_RCR,
   ZIRAN_ASM_PRODUCT, /* Unit v22. Like DIV, reg names the explicit input. */
-  ZIRAN_ASM_YMM
+  ZIRAN_ASM_YMM,
+  /* Unit v42. Console imports return an unsigned int in EAX. PUTCHAR
+   * consumes the low byte of EDI. Both use ordinary guest returns. */
+  ZIRAN_ASM_GETCHAR,
+  ZIRAN_ASM_PUTCHAR
 };
 
 /* Unit v17 dispatch compares the full saved target with a zero-extended

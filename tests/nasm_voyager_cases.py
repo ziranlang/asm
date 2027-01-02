@@ -51,6 +51,34 @@ present_weak: dd 2
         self.assertEqual([s for s in audit['issues'] if 'unresolved extern' in s],
                          [f'{consumer}: unresolved extern required'])
 
+    def test_console(self):
+        caller = """
+extern getchar, putchar
+global main
+main:
+    sub rsp, 8
+    call getchar
+    mov edi, eax
+    call putchar
+    cmp eax, 255
+    jne .bad
+    call getchar
+    cmp eax, -1
+    jne .bad
+    mov edi, 298
+    add rsp, 8
+    jmp putchar
+.bad:
+    add rsp, 8
+    xor eax, eax
+    ret
+"""
+        compare(self.api, self.work, 'console bytes and EOF',
+                [caller, 'extern putchar\n'], 42, stdin=b'\xff')
+        compare(self.api, self.work, 'local console override',
+                ['global main\nextern putchar\nmain: jmp putchar\n',
+                 'global putchar\nputchar: mov eax, 37\nret\n'], 37)
+
     def test_bindings(self):
         weak = 'extern item:weak\nglobal main\nmain: mov eax, [rel item]\nret\n'
         provider = 'global item\nsection .data\nitem: dd 37\n'

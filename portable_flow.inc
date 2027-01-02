@@ -801,7 +801,16 @@ static int flow_finish(Assembler *a) {
       p->steps[count++] = step;
     }
   }
-  int weak_trap = 0;
+  /* Place the dispatcher before private import stubs. Neither the guard
+   * nor the stubs are valid named guest instruction addresses. */
+  p->used = count;
+  if (p->indirect &&
+      (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT}) ||
+       !flow_targets(a, labels, count))) {
+    free(labels);
+    return 0;
+  }
+  uint32_t console[2] = {0};
   for (uint32_t i = 0; i < count; i++) {
     ZiranAsmStep64 *step = p->steps + i;
     if (step->op == ZIRAN_ASM_CALL && i + 1 == count) {
@@ -817,12 +826,30 @@ static int flow_finish(Assembler *a) {
       uint32_t target = labels[step->operand];
       /* An absent weak function has address zero. Only trap if control
        * reaches it, sharing the guard before the indirect dispatcher. */
-      if (!target && step->operand && a->nasm && p->flow->unit &&
-          p->flow->unit->version >= 11) {
+      if (!target && step->operand && p->flow->unit) {
         const ziran_elf_symbol *symbol = &a->symbols[step->operand - 1];
-        if (!symbol->section && symbol->bind == 2) {
-          weak_trap = 1;
-          step->operand = count;
+        unsigned version = p->flow->unit->version;
+        int weak = a->nasm && symbol->bind == 2;
+        int output = !strcmp(symbol->name, "putchar");
+        if (!symbol->section && (weak ? version >= 11
+                                     : version >= 42 &&
+                                           (output || !strcmp(symbol->name, "getchar")))) {
+          if (p->used == count &&
+              !flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT})) {
+            free(labels);
+            return 0;
+          }
+          if (!weak && !console[output]) {
+            console[output] = p->used;
+            unsigned op = output ? ZIRAN_ASM_PUTCHAR : ZIRAN_ASM_GETCHAR;
+            if (!flow_step(a, (ZiranAsmStep64){.op = op, .width = 64}) ||
+                !flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN})) {
+              free(labels);
+              return 0;
+            }
+          }
+          /* flow_step may have moved the array. */
+          p->steps[i].operand = weak ? count : console[output];
           continue;
         }
       }
@@ -833,15 +860,7 @@ static int flow_finish(Assembler *a) {
       step->operand = target - 1;
     }
   }
-  if (p->indirect || weak_trap) {
-    p->used = count;
-    if (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT}) ||
-        (p->indirect && !flow_targets(a, labels, count))) {
-      free(labels);
-      return 0;
-    }
-    count = p->used;
-  }
+  count = p->used;
   free(labels);
   if (!count) {
     return 0;

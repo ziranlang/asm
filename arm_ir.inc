@@ -903,7 +903,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 41) {
+  if (!unit || unit->version > 42) {
     return 0;
   }
   if (error && capacity) {
