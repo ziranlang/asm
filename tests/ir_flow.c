@@ -4,6 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_division(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u) && rows[0].op == ZIRAN_ASM_DIV);
+  assert(rows[0].dst == 0 && rows[0].left == 1 && rows[0].operand == 2);
+  assert(rows[0].width == bits && rows[0].flags == ZIRAN_ARM_SIGNED_DIV);
+  assert(rows[0].predicate == (bits == 32 ? 1 : ZIRAN_ARM_ALWAYS));
+  assert(rows[1].op == ZIRAN_ASM_DIV && !rows[1].flags && rows[1].width == 32);
+  return 1;
+}
+
 static int arm_inverted(void *context, const ZiranArmStep *rows, size_t n,
                         unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -928,7 +939,23 @@ int main(void) {
                                    arm_inverted, problem, sizeof problem));
       assert(received == 4);
     }
-    const char *invalid[] = {"bic x0,x1,#5\nret\n",
+    const char *division = i < 3 ? "main: sdivne r0,r1,r2\nudiv r0,r0,r1\nbx lr\n"
+                                 : "main: sdiv x0,x1,x2\nudiv w0,w0,w1\nret\n";
+    shifted.version = 31;
+    received = 0;
+    assert(!ziran_asm_direct_file(division, strlen(division), 0, &input, &shifted,
+                                  arm_division, problem, sizeof problem));
+    shifted.version = 32;
+    assert(ziran_asm_direct_file(division, strlen(division), 0, &input, &shifted,
+                                 arm_division, problem, sizeof problem));
+    assert(received == 1);
+    const char *invalid[] = {"udiv x0,x1,w2\nret\n",
+                             "sdiv x30,x1,x2\nret\n",
+                             "sdiv x0,x1,#2\nret\n",
+                             "udiv r0,r1,r2,lsl #1\nbx lr\n",
+                             "sdiv r0,r1,sp\nbx lr\n",
+                             "udiv r0,r1,#2\nbx lr\n",
+                             "bic x0,x1,#5\nret\n",
                              "mvn x0,w1\nret\n",
                              "orn x0,x1,x2,ror #64\nret\n",
                              "tst x0,w1\nret\n",

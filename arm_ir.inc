@@ -247,6 +247,29 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
   }
 
+  if (version >= 32 && a32_in("sdiv udiv", op)) {
+    if (n != 3) {
+      return 0;
+    }
+    r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
+    int regs[3];
+    for (int i = 0; i < 3; i++) {
+      int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
+      if (reg < 0 || (wide ? reg == 31 || (!i && reg == 30) ||
+                                 a64_word_reg(v[i]) != (r->width == 32)
+                           : reg >= 13)) {
+        return 0;
+      }
+      regs[i] = reg;
+    }
+    r->op = ZIRAN_ASM_DIV;
+    r->flags = *op == 's' ? ZIRAN_ARM_SIGNED_DIV : 0;
+    r->dst = regs[0];
+    r->left = regs[1];
+    r->operand = regs[2];
+    return 1;
+  }
+
   if (a32_in("lsl lsr asr ror", op) ||
       (wide ? a32_in("lslv lsrv asrv rorv", op) : !strcmp(op, "asl"))) {
     return arm_ir_shift(r, op, v, n, wide);
@@ -483,7 +506,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 31) {
+  if (!unit || unit->version > 32) {
     return 0;
   }
   if (error && capacity) {
