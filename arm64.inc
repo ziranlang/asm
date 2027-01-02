@@ -2225,7 +2225,9 @@ static int a64_directive(a64_unit *u, char *op, char **v, int n) {
   return 1;
 }
 
-static int a64_line(a64_unit *u, char *s) {
+typedef int (*a64_reader)(a64_unit *, void *, char *, char **, int);
+
+static int a64_line(a64_unit *u, char *s, a64_reader read, void *context) {
   s += strspn(s, " \t\r");
   char *p = s + strcspn(s, " \t\r:");
   if (*p == ':') {
@@ -2239,7 +2241,7 @@ static int a64_line(a64_unit *u, char *s) {
       }
       u->labels[u->count++] = (a64_label){.name = s, .pc = u->data ? u->bytes : u->pc,
           .line = u->line, .data = u->data, .file = u->file, .section = u->section,
-          .alignment = u->sections[u->section].last_align};
+          .alignment = read ? 0 : u->sections[u->section].last_align};
     }
     s = p + strspn(p, " \t\r");
   }
@@ -2251,6 +2253,9 @@ static int a64_line(a64_unit *u, char *s) {
     *p++ = 0;
   }
   snprintf(u->token, sizeof u->token, "%.63s", s);
+  if (read && *s == '.') {
+    return read(u, context, s, NULL, 0);
+  }
   if (a64_is(s, ".ascii .asciz .string")) {
     if (!u->data) {
       return 0;
@@ -2340,7 +2345,11 @@ static int a64_line(a64_unit *u, char *s) {
   for (char *c = s; *c; ++c) {
     *c = (char)tolower((unsigned char)*c);
   }
-  if (!u->pass) {
+  if (read) {
+    if (!read(u, context, s, v, n)) {
+      return 0;
+    }
+  } else if (!u->pass) {
     u->exclusive |= a64_exclusive(s);
   } else {
     a64_text_at(u, u->pc, 4);
@@ -2351,6 +2360,64 @@ static int a64_line(a64_unit *u, char *s) {
   }
   u->pc += 4;
   return !u->failed;
+}
+
+static int a64_scan(a64_unit *u, const char *source, size_t length, char *text,
+                    a64_reader read, void *context) {
+  u->line = 0;
+  u->physical = 1;
+  u->file = 0;
+  u->section = UINT32_MAX;
+  u->first_section = u->nsections = 0;
+  if (!read && !a64_select_section(u, ".text", NULL, NULL, 0)) {
+    return 0;
+  }
+  u->data = 0;
+  u->bytes = 4096;
+  u->pc = a64_text_base;
+  char *start = text + u->pass * (length + 1), *q = start;
+  int comment = 0, quoted = 0, escaped = 0;
+  for (size_t i = 0; i <= length; i++) {
+    char c = i == length ? '\n' : source[i];
+    if (c == '\n') {
+      comment = 0;
+    }
+    if (comment) {
+      continue;
+    }
+    if (quoted) {
+      if (c == '\n') {
+        return 0;
+      }
+      if (!escaped && c == '"') {
+        quoted = 0;
+      }
+      escaped = !escaped && c == '\\';
+      *q++ = c;
+      continue;
+    }
+    if (c == '"') {
+      quoted = 1;
+    }
+    if (c == '/' && i + 1 < length && source[i + 1] == '/') {
+      comment = 1;
+      continue;
+    }
+    if (c == '\n' || c == ';') {
+      *q++ = 0;
+      u->line++;
+      if (!a64_line(u, start, read, context)) {
+        return 0;
+      }
+      if (c == '\n' && i < length) {
+        u->physical++;
+      }
+      start = q;
+    } else {
+      *q++ = c;
+    }
+  }
+  return 1;
 }
 
 ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
@@ -2417,58 +2484,8 @@ ZIRAN_ASM_API int ziran_asm_lower_aarch64(const char *source, size_t length,
       }
       a64_emit(u, "goto init;");
     }
-    u->line = 0;
-    u->physical = 1;
-    u->file = 0;
-    u->section = UINT32_MAX;
-    u->first_section = u->nsections = 0;
-    if (!a64_select_section(u, ".text", NULL, NULL, 0)) {
+    if (!a64_scan(u, source, length, text, NULL, NULL)) {
       goto done;
-    }
-    u->data = 0;
-    u->bytes = 4096;
-    u->pc = a64_text_base;
-    char *start = text + u->pass * (length + 1), *q = start;
-    int comment = 0, quoted = 0, escaped = 0;
-    for (size_t i = 0; i <= length; i++) {
-      char c = i == length ? '\n' : source[i];
-      if (c == '\n') {
-        comment = 0;
-      }
-      if (comment) {
-        continue;
-      }
-      if (quoted) {
-        if (c == '\n') {
-          goto done;
-        }
-        if (!escaped && c == '"') {
-          quoted = 0;
-        }
-        escaped = !escaped && c == '\\';
-        *q++ = c;
-        continue;
-      }
-      if (c == '"') {
-        quoted = 1;
-      }
-      if (c == '/' && i + 1 < length && source[i + 1] == '/') {
-        comment = 1;
-        continue;
-      }
-      if (c == '\n' || c == ';') {
-        *q++ = 0;
-        u->line++;
-        if (!a64_line(u, start)) {
-          goto done;
-        }
-        if (c == '\n' && i < length) {
-          u->physical++;
-        }
-        start = q;
-      } else {
-        *q++ = c;
-      }
     }
     if (u->desc_stage || !a64_stack_closed(u)) {
       goto done;

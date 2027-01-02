@@ -2068,6 +2068,29 @@ static int a32_generate(a32_state *s) {
 
 #undef A32_OUT
 
+static int a32_read(a32_state *s, const char *source, size_t length, char **src) {
+  if (!source || !length || length > 4194304 || memchr(source, 0, length)) {
+    return 0;
+  }
+  *src = malloc(length + 1);
+  s->lines = calloc(length < 16384 ? length : 16384, sizeof *s->lines);
+  if (!*src || !s->lines) {
+    return 0;
+  }
+  memcpy(*src, source, length);
+  (*src)[length] = 0;
+  return a32_parse(s, *src) && a32_bind_units(s);
+}
+
+static void a32_dispose(a32_state *s, char *src) {
+  free(src);
+  free(s->bindings);
+  free(s->stack.frames);
+  free(s->sections);
+  free(s->order);
+  free(s->lines);
+}
+
 ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **program,
                                       char *error, size_t capacity) {
   a32_state s = {0};
@@ -2079,15 +2102,7 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
   if (error && capacity) {
     *error = 0;
   }
-  if (program && source && length && length <= 4194304 && !memchr(source, 0, length)) {
-    src = malloc(length + 1);
-    s.lines = calloc(length < 16384 ? length : 16384, sizeof *s.lines);
-    if (src && s.lines) {
-      memcpy(src, source, length);
-      src[length] = 0;
-      ok = a32_parse(&s, src) && a32_bind_units(&s) && a32_generate(&s);
-    }
-  }
+  ok = program && a32_read(&s, source, length, &src) && a32_generate(&s);
   if (ok) {
     *program = s.out;
   } else {
@@ -2097,12 +2112,7 @@ ZIRAN_ASM_API int ziran_asm_lower_arm(const char *source, size_t length, char **
                s.index < s.count ? s.lines[s.index].line : 0);
     }
   }
-  free(src);
-  free(s.bindings);
-  free(s.stack.frames);
-  free(s.sections);
-  free(s.order);
-  free(s.lines);
+  a32_dispose(&s, src);
   return ok;
 }
 #endif

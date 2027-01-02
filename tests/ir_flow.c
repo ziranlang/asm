@@ -3,6 +3,18 @@
 #include <stdio.h>
 #include <string.h>
 
+static int arm_stream(void *context, const ZiranArmStep *rows, size_t n,
+                      unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(entry == 1 && n == (bits == 64 ? 6 : 7));
+  assert(rows[1].op == ZIRAN_ASM_MOV && rows[1].operand == 8 && rows[1].width == bits);
+  assert(rows[2].op == ZIRAN_ASM_SUB && rows[2].immediate && rows[2].operand == 1);
+  assert(rows[3].op == ZIRAN_ASM_CMP && rows[3].line == 4);
+  assert(rows[4].op == ZIRAN_ASM_JUMP && rows[4].predicate == 1 && rows[4].operand == 2);
+  assert(rows[5].op == ZIRAN_ASM_RETURN);
+  return 1;
+}
+
 static int accept(void *ctx, const ZiranAsmStep *s, size_t n) {
   ++*(int *)ctx;
   assert(n == 7 && s[0].op == ZIRAN_ASM_MOV && s[0].immediate && s[0].operand == 3);
@@ -657,6 +669,26 @@ int main(void) {
     }
   }
   assert(units == 2);
+  const char *arm32 =
+      "bx lr\nmain: mov r0,#8\n1: sub r0,r0,#1\ncmp r0,#0\nbne 1b\nbx lr\n";
+  const char *arm64 =
+      "ret\nmain: mov x0,#8\n1: sub x0,x0,#1\ncmp x0,#0\nb.ne 1b\nret\n";
+  int callbacks = 0;
+  ZiranAsmUnit target = {27, &callbacks, NULL};
+  for (int i = 0; i < 5; ++i) {
+    ZiranAsmIncludes input = {.path = paths[i]};
+    const char *src = i < 3 ? arm32 : arm64;
+    assert(ziran_asm_direct_file(src, strlen(src), 0, &input, &target, arm_stream,
+                                 problem, sizeof problem));
+    const char *invalid[] = {"b unknown\n", "mov w0,x1\nret\n", "mov r14,#0\nbx lr\n",
+                             "mov x30,#0\nret\n", ".data\n.word 1\n"};
+    for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++) {
+      assert(!ziran_asm_direct_file(invalid[j], strlen(invalid[j]), 0, &input, &target,
+                                    arm_stream, problem, sizeof problem));
+      assert(strstr(problem, i < 3 ? "ARM32" : "AArch64"));
+    }
+    assert(callbacks == i + 1);
+  }
   const char *unknown = ".text\n.globl main\nmain: movl absent(%rip),%eax\nret\n";
   assert(!ziran_asm_unit_x86_64(unknown, strlen(unknown), 0, &unit, problem,
                                 sizeof problem));

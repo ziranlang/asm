@@ -2064,4 +2064,5 @@ ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int int
                      includes, &(AsmSink){.wide = &wide, .unit = unit});
 }
 
+#include "arm_ir.inc"
 #include "nasm_link.inc"

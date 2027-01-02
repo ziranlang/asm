@@ -388,6 +388,22 @@ typedef struct {
               size_t sections);
 } ZiranAsmUnit;
 
+/* Register-only ARM stream. Branch targets and entry are row indices.
+ * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always (0..10).
+ * Register 32 reads as zero. The stream is borrowed for one call. */
+typedef struct {
+  uint64_t operand;
+  uint32_t line;
+  unsigned char op, width, dst, left, immediate, predicate;
+} ZiranArmStep;
+
+typedef int (*ZiranArmEmit)(void *, const ZiranArmStep *, size_t count,
+                            unsigned entry, unsigned bits);
+ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int intel,
+                                        const ZiranAsmIncludes *includes,
+                                        const ZiranAsmUnit *unit, ZiranArmEmit arm,
+                                        char *error, size_t capacity);
+
 /* Direct single-source lowering uses the same architecture selection and
  * include origins as lower_file. Unsupported architectures fail before emit. */
 ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int intel,
