@@ -437,31 +437,76 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length) {
   return 1;
 }
 
-/* Folded register/immediate pairs require no relocations. Reuse the scalar
- * encoder for the exact size and validity of the immediate at this width. */
+/* Recognize a single 64-bit base with an optional folded decimal offset.
+ * Leave symbols, scale factors and address-size overrides to as_intel_mem.
+ * A miss must preserve the statement and cannot create a symbol or fixup. */
+static int nasm_base_operand(char *text, Operand *v) {
+  char *base = (char *)gas_space(text + 1);
+  char *end = (char *)nasm_token(base);
+  char saved = *end;
+  *end = 0;
+  int reg = as_address_reg(base, v);
+  *end = saved;
+  if (reg < 0 || reg >= 16 || v->address != 64) {
+    return 0;
+  }
+  v->kind = MEM;
+  v->base = reg;
+  const char *p = gas_space(end);
+  if (*p == '+' || *p == '-') {
+    int negative = *p == '-';
+    p = gas_space(p + 1);
+    if (*p < '0' || *p > '9' || (*p == '0' && isdigit((unsigned char)p[1]))) {
+      return 0;
+    }
+    int64_t value = 0;
+    do {
+      value = value * 10 + (*p++ - '0');
+      if (value > INT32_MAX) {
+        return 0;
+      }
+    } while (*p >= '0' && *p <= '9');
+    v->value = negative ? -value : value;
+    p = gas_space(p);
+  }
+  return *p == ']' && !p[1];
+}
+
+/* Folded integer pairs require no relocations. Reuse the scalar encoder for
+ * exact instruction sizing, register restrictions and immediate validity. */
 static int nasm_integer_pair(Assembler *a, char *line) {
   char *end = (char *)nasm_token(line);
   if (*end != ' ') {
     return -1;
   }
-  char *reg = end + 1, *comma = (char *)nasm_token(reg);
-  if (*comma != ',') {
+  char *left = end + 1, *comma = strchr(left, ',');
+  if (!comma) {
     return -1;
   }
-  const char *value = gas_space(comma + 1);
-  if (!isdigit((unsigned char)*value) && *value != '-') {
-    return -1;
-  }
+  char *right = (char *)gas_space(comma + 1);
   *end = *comma = 0;
   int digit = x86_alu_digit(line);
   Operand v[2] = {as_empty(), as_empty()};
-  if (digit < 0 || !as_register(reg, v) || v[0].kind != REG ||
-      !asm_eval(value, &v[1].value)) {
+  int valid = digit >= 0 || (*right == '[' && !strcmp(line, "lea"));
+  if (valid && *left == '[') {
+    valid = as_register(right, v + 1) && v[1].kind == REG && nasm_base_operand(left, v);
+  } else if (valid && as_register(left, v) && v[0].kind == REG) {
+    if (*right == '[') {
+      valid = nasm_base_operand(right, v + 1);
+    } else if (isdigit((unsigned char)*right) || *right == '-') {
+      valid = asm_eval(right, &v[1].value);
+      v[1].kind = IMM;
+    } else {
+      valid = as_register(right, v + 1) && v[1].kind == REG;
+    }
+  } else {
+    valid = 0;
+  }
+  if (!valid) {
     *end = ' ';
     *comma = ',';
     return -1;
   }
-  v[1].kind = IMM;
   unsigned char bytes[16];
   X86Output out = {bytes, 0, -1, -1, 64, 64, 1};
   if (!x86_scalar(&out, line, v[0], v[1], as_empty(), digit)) {
@@ -504,7 +549,7 @@ static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   char original[32];
   memcpy(original, line, length);
   size_t start = as_here(a), first = p->used, relocations = a->nrel;
-  int pair = isdigit((unsigned char)line[length - 1]) ? nasm_integer_pair(a, line) : -1;
+  int pair = nasm_integer_pair(a, line);
   if (!(pair < 0 ? as_statement(a, line) : pair)) {
     return 0;
   }

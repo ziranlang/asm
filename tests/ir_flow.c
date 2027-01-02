@@ -535,6 +535,48 @@ static void check_integer_pairs(void) {
   assert(emitted == 1);
 }
 
+static int base_pairs(void *context, const ZiranAsmStep64 *s, size_t n,
+                      const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)context;
+  assert(count == 2 && n > 15 && (n & 1));
+  assert(sections[0].size == 4 && sections[1].size == 4);
+  assert(!memcmp(sections[0].bytes, sections[1].bytes, 4));
+  for (size_t i = 1; i <= n / 2; ++i) {
+    const ZiranAsmStep64 *other = s + i + n / 2;
+    assert(s[i].op == other->op && s[i].reg == other->reg &&
+           s[i].width == other->width && s[i].condition == other->condition &&
+           s[i].operand == other->operand);
+  }
+  return 1;
+}
+
+static void check_base_pairs(void) {
+  /* Case distinguishes direct pairs from general parsing in the pattern table. */
+  const char *a = "global main\nmain: mov r8, [rsp + 128]\nmov [rbp - 128], r8w\n"
+                  "lea r10, [r13]\nadd [r12 + 8], al\ncmp ah, [rbx]\nxor eax, ecx\n"
+                  "mov eax, [rcx + rdx*4]\nmov [esp + 12], eax\n.done: ret\n"
+                  "section .data\ndd main.done-main\n";
+  const char *b = "helper: MOV r8, [rsp + 128]\nMOV [rbp - 128], r8w\n"
+                  "LEA r10, [r13]\nADD [r12 + 8], al\nCMP ah, [rbx]\nXOR eax, ecx\n"
+                  "MOV eax, [rcx + rdx*4]\nMOV [esp + 12], eax\n.done: ret\n"
+                  "section .rodata\ndd helper.done-helper\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {38, &emitted, base_pairs};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  const char *bad[] = {"global main\nmain: mov ah,[r12]\nret\n",
+                       "global main\nmain: mov eax,[rsp + 2147483648]\nret\n",
+                       "global main\nmain: mov eax,[rsp + 1]junk\nret\n",
+                       "global main\nmain: add rax,ebx\nret\n"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+    assert(strstr(error, "expanded line"));
+  }
+  assert(emitted == 1);
+}
+
 static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
                        const ZiranAsmSection *sections, size_t count) {
   ++*(int *)context;
@@ -1212,6 +1254,7 @@ int main(void) {
   check_patterns(1);
   check_pattern_bindings();
   check_integer_pairs();
+  check_base_pairs();
   check_linked_pool();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "
