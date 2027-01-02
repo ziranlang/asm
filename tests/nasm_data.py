@@ -140,6 +140,11 @@ with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
     expected = sections(reference(work, source))
     actual = sections(obj)
     assert actual == expected, (actual, expected)
+    long_name = b'v' * 65
+    constants = (b'section .data\nv equ 11\nV equ 13\n' + long_name + b' equ 17\n'
+                 b'anchor:\n.local equ 19\ndd v, V, ' + long_name + b', .local, anchor.local\n'
+                 b'end_label:\ndd end_label - anchor, $ - $$\n')
+    assert sections(assemble(exe, constants)) == sections(reference(work, constants))
     for count in (255, 256, 257):
         row = b','.join(f'0x{i % 256:02X}'.encode() for i in range(count))
         data = (b'section .data\nbytes: db ' + row + b'\n'

@@ -48,6 +48,7 @@ typedef struct {
   size_t total;
   unsigned section, stack[ASM_NEST], depth;
   AsmNames names;
+  uint64_t equ_lengths[32];
   ziran_elf_symbol *symbols;
   ziran_elf_reloc *relocs;
   size_t nsym, nrel, symcap, relcap;

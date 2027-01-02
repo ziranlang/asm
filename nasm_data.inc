@@ -100,12 +100,21 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
       p = end;
       continue;
     }
+    /* Only an EQU can replace a lone identifier. Filter common register and
+     * mnemonic misses by first byte and length. Qualified local references
+     * and label differences always need the full symbol lookup. Keep the
+     * filter across units for imported constants. Collisions only cost a probe. */
+    const char *minus = gas_space(end);
+    if (*minus != '-' && *p != '.' &&
+        !(a->equ_lengths[*p & 31] & (UINT64_C(1) << ((end - p) & 63)))) {
+      p = end;
+      continue;
+    }
     const ziran_elf_symbol *sym = nasm_known(a, p, (size_t)(end - p));
     int64_t value;
     if (sym && sym->section == 0xfff1) {
       value = (int64_t)sym->value;
     } else {
-      const char *minus = gas_space(end);
       if (*minus != '-' || (!sym && !gas_equal(p, end - p, "$"))) {
         p = end;
         continue;
@@ -383,6 +392,8 @@ static int nasm_data_statement(Assembler *a, char *line) {
     if (!id || a->symbols[id - 1].section) {
       return as_fail(a, "duplicate or invalid NASM equ");
     }
+    const char *name = a->symbols[id - 1].name;
+    a->equ_lengths[*name & 31] |= UINT64_C(1) << (strlen(name) & 63);
     a->symbols[id - 1].section = 0xfff1;
     a->symbols[id - 1].value = (uint64_t)value;
     return 1;
