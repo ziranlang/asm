@@ -4,6 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_carry(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                     unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u));
+  assert(rows[0].op == ZIRAN_ASM_ADD && rows[0].width == bits &&
+         rows[0].predicate == (bits == 32 ? 1 : ZIRAN_ARM_ALWAYS) &&
+         rows[0].flags == (ZIRAN_ARM_CARRY_IN | ZIRAN_ARM_SET_FLAGS));
+  assert(rows[1].op == ZIRAN_ASM_SUB && rows[1].width == 32);
+  if (bits == 32) {
+    assert(rows[1].flags == (ZIRAN_ARM_CARRY_IN | ZIRAN_ARM_REVERSE));
+    assert(rows[1].transform == ZIRAN_ASM_SHL && rows[1].left == 1);
+  } else {
+    assert(rows[1].flags == ZIRAN_ARM_CARRY_IN && rows[1].left == 32);
+  }
+  return 1;
+}
+
 static int arm_shift_flags(void *context, const ZiranArmStep *rows, size_t n,
                            unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -1204,7 +1221,23 @@ int main(void) {
                                    arm_shift_flags, problem, sizeof problem));
       assert(received == 6);
     }
-    const char *invalid[] = {"rrxs r0,r1,#2\nbx lr\n",
+    const char *carry = i < 3 ? "main: adcsne r0,r1,r2\nrsc r0,r1,r2,lsl #1\nbx lr\n"
+                              : "main: adcs x0,x1,x2\nngc w0,w1\nret\n";
+    shifted.version = 37;
+    received = 0;
+    assert(!ziran_asm_direct_file(carry, strlen(carry), 0, &input, &shifted, arm_carry,
+                                  problem, sizeof problem));
+    shifted.version = 38;
+    assert(ziran_asm_direct_file(carry, strlen(carry), 0, &input, &shifted, arm_carry,
+                                 problem, sizeof problem));
+    assert(received == 1);
+    const char *invalid[] = {"adc x0,x1,#1\nret\n",
+                             "adcs w0,w1,w2,lsl #1\nret\n",
+                             "sbcs x0,x1,w2\nret\n",
+                             "ngcs x30,x1\nret\n",
+                             "neg x0,w1,sxtw\nret\n",
+                             "rsc r0,sp,r1\nbx lr\n",
+                             "rrxs r0,r1,#2\nbx lr\n",
                              "lsls r0,r1,#32\nbx lr\n",
                              "rors r0,r1,sp\nbx lr\n",
                              "ands r0,r1,#4,rrx\nbx lr\n",

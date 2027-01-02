@@ -458,6 +458,10 @@ enum { ZIRAN_ARM_ROTATED_IMMEDIATE = 2 };
  * Zero counts preserve carry. RRX shifts once with incoming carry in bit 31. */
 enum { ZIRAN_ARM_RRX = 149 };
 
+/* Unit v38. ADD/SUB consume C when requested. Reverse SUB exchanges the
+ * operands after shifting. SUB with carry subtracts an extra (1 - C). */
+enum { ZIRAN_ARM_CARRY_IN = 4, ZIRAN_ARM_REVERSE = 8 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

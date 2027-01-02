@@ -324,7 +324,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     *error = 0;
   }
   if ((!program && !unit) ||
-      (unit && ((!unit->version || unit->version > 37) || (!unit->emit && !edit))) ||
+      (unit && ((!unit->version || unit->version > 38) || (!unit->emit && !edit))) ||
       !sources || !count || count > ASM_LIMIT / sizeof *sources) {
     if (error && capacity) {
       snprintf(error, capacity, "invalid NASM source list");

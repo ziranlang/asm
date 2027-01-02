@@ -2094,7 +2094,7 @@ ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int int
     }
     return 0;
   }
-  if (!unit || (!unit->version || unit->version > 37) || !unit->emit) {
+  if (!unit || (!unit->version || unit->version > 38) || !unit->emit) {
     return 0;
   }
   /* File inputs keep NASM declaration checks and the same entry jump for

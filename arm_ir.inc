@@ -548,7 +548,17 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   int test = wide && version >= 30 && !strcmp(op, "tst");
   int logical = test || (wide && version >= 30 && !strcmp(op, "ands"));
   r->flags = logical || cmn || a32_in("cmp adds subs", op);
-  if (invert) {
+  int carry =
+      version >= 38 && (a32_in("adc adcs sbc sbcs", op) ||
+                        (wide ? a32_in("ngc ngcs", op) : a32_in("rsc rscs", op)));
+  int reverse = version >= 38 && !wide && a32_in("rsc rscs rsb rsbs", op);
+  int negate =
+      version >= 38 && (a32_in("neg negs", op) || (wide && a32_in("ngc ngcs", op)));
+  if (carry || reverse || negate) {
+    r->flags = (carry ? ZIRAN_ARM_CARRY_IN : 0) | (reverse ? ZIRAN_ARM_REVERSE : 0) |
+               (op[3] ? ZIRAN_ARM_SET_FLAGS : 0);
+    op = *op == 'a' ? "add" : "sub";
+  } else if (invert) {
     r->flags = ZIRAN_ARM_INVERT_RIGHT | (!strcmp(op, "bics") ? ZIRAN_ARM_SET_FLAGS : 0);
     op = *op == 'm' ? "mov" : *op == 'o' ? "orr" : *op == 'e' ? "eor" : "and";
   } else if (cmn || !strcmp(op, "adds")) {
@@ -570,7 +580,11 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   if (cmp) {
     r->dst = 32;
   }
-  int operands = mov || cmp ? 2 : 3;
+  int implicit = !wide && (carry || reverse) && n == 2;
+  int operands = mov || cmp || negate || implicit ? 2 : 3;
+  if (wide && carry && n != operands) {
+    return 0;
+  }
   int modified = n != operands;
   int rrx = !wide && version >= 37 && n == operands + 1 && !strcmp(v[operands], "rrx");
   if (modified && !rrx && (version < 28 || n != operands + (wide ? 1 : 2))) {
@@ -579,13 +593,14 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   n = operands;
   r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
   for (int i = 0; i < n; i++) {
-    if (wide && modified && version >= 29 && i == n - 1 && !mov &&
+    if (wide && modified && version >= 29 && i == n - 1 && !mov && !negate &&
         (!strncmp(v[n], "sxt", 3) || !strncmp(v[n], "uxt", 3))) {
       return arm_ir_extend(r, v[n], v[i]);
     }
     int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
     if (reg < 0) {
-      if ((wide && invert) || i != n - 1 || r->op == ZIRAN_ASM_IMUL || *v[i] == '=') {
+      if ((wide && (invert || carry || negate)) || i != n - 1 ||
+          r->op == ZIRAN_ASM_IMUL || *v[i] == '=') {
         return 0;
       }
       r->immediate = 1;
@@ -614,6 +629,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
         r->dst = reg;
       }
     }
+  }
+  if (negate || implicit) {
+    r->left = negate ? 32 : r->dst;
   }
   if (rrx) {
     r->transform = ZIRAN_ARM_RRX;
@@ -771,7 +789,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 37) {
+  if (!unit || unit->version > 38) {
     return 0;
   }
   if (error && capacity) {
