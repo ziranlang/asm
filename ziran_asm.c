@@ -993,6 +993,20 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 #include "arm64.inc"
 
 static int as_instruction(Assembler *a, char *op, char *args) {
+  /* A bare NASM local jump has one symbolic operand. Keep expressions,
+   * prefixes and decorated transfers on the general operand path. */
+  if (*op == 'j' && *args == '.' && a->nasm && a->intel && as_ident(args) &&
+      (!strcmp(op, "jmp") || x86_condition(op + 1) >= 0)) {
+    unsigned id = as_label(a, args, 0);
+    if (!id) {
+      return as_fail(a, "invalid operand");
+    }
+    Operand target = as_empty();
+    target.kind = IMM;
+    target.symbol = a->symbols[id - 1].name;
+    return as_relative(a, op, target, id, 0, 0, 0) &&
+           (!a->portable || lower_branch(a, op, target, id));
+  }
   int lock = !strcmp(op, "lock");
   if (lock) {
     op = args;

@@ -894,6 +894,9 @@ int main(void) {
   check(".text\n.globl main\nmain: movl $3,%eax\n.Lagain: subl $1,%eax\ncmpl "
         "$0,%eax\njne .Lagain\njmp .Ldone\n.Ldead: xorl %eax,%eax\n.Ldone: ret\n",
         0, 1);
+  check("global main\nmain: jmp .missing\n", 1, 0);
+  check("global main\nmain: jmp .end+1\n.end: ret\n", 1, 0);
+  check("global main\nmain: jne .end,eax\n.end: ret\n", 1, 0);
   check("global main\nmain: jmp missing\n", 1, 0);
   check("global main\nmain: mov eax,[rax]\nret\n", 1, 0);
   check("global main\nmain: call main\nret\n", 1, 0);
