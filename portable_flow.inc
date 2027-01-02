@@ -56,13 +56,10 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
                           .width = r.width});
 }
 
-static const char *const flow_names[] = {"mov", "add", "sub", "cmp",
-                                         "and", "or",  "xor", "test"};
-
 /* Keep address evaluation inside one instruction. For a memory destination
  * the source is read before the store, and the arithmetic cannot change
  * either address register. The consumer can therefore reuse the same address. */
-static int flow_compound(Assembler *a, const char *op, Operand d, Operand s,
+static int flow_compound(Assembler *a, const char *op, Operand d, Operand s, int code,
                          int carry) {
   int extend = !strcmp(op, "movzx") || !strcmp(op, "movsx") || !strcmp(op, "movsxd");
   int store = d.kind == MEM;
@@ -96,26 +93,24 @@ static int flow_compound(Assembler *a, const char *op, Operand d, Operand s,
        (r.width != (int)width || (unsigned)r.reg >= (width == 8 ? 20u : 16u)))) {
     return as_fail(a, "unsupported IR compound operand");
   }
-  for (unsigned i = 0; i < sizeof flow_names / sizeof *flow_names; ++i) {
-    if (strcmp(op, flow_names[i])) {
-      continue;
-    }
-    if (i != ZIRAN_ASM_MOV && !flow_memory(a, "mov", temp, m)) {
-      return 0;
-    }
-    ZiranAsmStep64 step = {.op = i,
-                           .condition = carry,
-                           .width = width,
-                           .reg = store ? ZIRAN_ASM_TEMP : d.reg,
-                           .operand = store ? s.reg : ZIRAN_ASM_TEMP};
-    if (s.kind == IMM) {
-      step.reg |= ZIRAN_ASM_IMMEDIATE;
-      step.operand = (uint64_t)s.value;
-    }
-    return flow_step(a, step) && (!store || i == ZIRAN_ASM_CMP || i == ZIRAN_ASM_TEST ||
-                                  flow_memory(a, "mov", m, temp));
+  if (code < 0) {
+    return as_fail(a, "unsupported IR compound operation");
   }
-  return as_fail(a, "unsupported IR compound operation");
+  if (code != ZIRAN_ASM_MOV && !flow_memory(a, "mov", temp, m)) {
+    return 0;
+  }
+  ZiranAsmStep64 step = {.op = code,
+                         .condition = carry,
+                         .width = width,
+                         .reg = store ? ZIRAN_ASM_TEMP : d.reg,
+                         .operand = store ? s.reg : ZIRAN_ASM_TEMP};
+  if (s.kind == IMM) {
+    step.reg |= ZIRAN_ASM_IMMEDIATE;
+    step.operand = (uint64_t)s.value;
+  }
+  return flow_step(a, step) &&
+         (!store || code == ZIRAN_ASM_CMP || code == ZIRAN_ASM_TEST ||
+          flow_memory(a, "mov", m, temp));
 }
 
 /* Normalize three-operand IMUL to a source move and a multiply. Only the
@@ -307,6 +302,29 @@ static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
 #include "portable_flow_ymm.inc"
 #include "portable_flow_x87.inc"
 
+static int flow_scalar(Assembler *a, Operand *v, unsigned code, int carry) {
+  Portable *p = a->portable;
+  int width = v[0].width;
+  unsigned limit = width == 8 ? 20 : 16;
+  int narrow = p->flow->wide || p->flow->flow->version >= 2;
+  int valid = width == 32 || (width == 64 && p->flow->wide) ||
+              (narrow && (width == 8 || width == 16));
+  if (v[0].kind != REG || (unsigned)v[0].reg >= limit || !valid || v[1].symbol ||
+      (v[1].kind != IMM &&
+       (v[1].kind != REG || v[1].width != width || (unsigned)v[1].reg >= limit))) {
+    return as_fail(a, "unsupported IR operands");
+  }
+  ZiranAsmStep64 step = {
+      .op = code, .reg = v[0].reg, .width = width, .condition = carry};
+  if (v[1].kind == IMM) {
+    step.reg |= ZIRAN_ASM_IMMEDIATE;
+    step.operand = (uint64_t)v[1].value;
+  } else {
+    step.operand = (unsigned)v[1].reg;
+  }
+  return flow_step(a, step);
+}
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   int v19 = p->flow->unit && p->flow->unit->version >= 19;
@@ -314,10 +332,30 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
-  int carry = 0;
-  if (v19 && n == 2 && (!strcmp(op, "adc") || !strcmp(op, "sbb"))) {
-    carry = ZIRAN_ASM_USE_CARRY;
-    op = *op == 'a' ? "add" : "sub";
+  /* Use the encoder's exact mnemonic classification before considering
+   * extensions. ADC and SBB share the ADD and SUB operations from v19. */
+  if (n == 2 && (v[0].kind == REG || v[0].kind == MEM) &&
+      (v[1].kind == REG || v[1].kind == IMM || v[1].kind == MEM)) {
+    int digit = x86_alu_digit(op);
+    int memory = v[0].kind == MEM || v[1].kind == MEM;
+    if (digit >= 0) {
+      static const unsigned char codes[] = {
+          ZIRAN_ASM_ADD, ZIRAN_ASM_OR,  ZIRAN_ASM_ADD, ZIRAN_ASM_SUB,  ZIRAN_ASM_AND,
+          ZIRAN_ASM_SUB, ZIRAN_ASM_XOR, ZIRAN_ASM_CMP, ZIRAN_ASM_TEST, ZIRAN_ASM_MOV};
+      int carry = digit == 2 || digit == 3 ? ZIRAN_ASM_USE_CARRY : 0;
+      if (carry && !v19) {
+        return as_fail(a, "unsupported IR instruction");
+      }
+      if (!memory) {
+        return flow_scalar(a, v, codes[digit], carry);
+      }
+      if (p->flow->wide && p->flow->wide->version >= 2 && p->flow->unit &&
+          p->flow->unit->version >= 2) {
+        return flow_compound(a, op, v[0], v[1], codes[digit], carry);
+      }
+    } else if (!memory && !strcmp(op, "movabs")) {
+      return flow_scalar(a, v, ZIRAN_ASM_MOV, 0);
+    }
   }
   if (v19 && !n && !strcmp(op, "cmc")) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CARRY, .operand = 2});
@@ -642,7 +680,7 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     if (p->flow->unit && p->flow->unit->version >= 2 && n == 2 &&
         (v[0].kind == MEM || v[1].kind == MEM || !strcmp(op, "movzx") ||
          !strcmp(op, "movsx") || !strcmp(op, "movsxd"))) {
-      return flow_compound(a, op, v[0], v[1], carry);
+      return flow_compound(a, op, v[0], v[1], -1, 0);
     }
     if (n == 2 && (v[0].kind == MEM || v[1].kind == MEM)) {
       return flow_memory(a, op, v[0], v[1]);
@@ -671,33 +709,6 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
       return flow_step(a, (ZiranAsmStep64){.op = push ? ZIRAN_ASM_PUSH : ZIRAN_ASM_POP,
                                            .reg = x.reg,
                                            .width = 64});
-    }
-  }
-  int width = n == 2 ? v[0].width : 0;
-  unsigned limit = width == 8 ? 20 : 16;
-  int narrow = p->flow->wide || p->flow->flow->version >= 2;
-  int valid = width == 32 || (width == 64 && p->flow->wide) ||
-              (narrow && (width == 8 || width == 16));
-  if (n != 2 || v[0].kind != REG || (unsigned)v[0].reg >= limit || !valid ||
-      v[1].symbol ||
-      (v[1].kind != IMM &&
-       (v[1].kind != REG || v[1].width != width || (unsigned)v[1].reg >= limit))) {
-    return as_fail(a, "unsupported IR operands");
-  }
-  if (!strcmp(op, "movabs")) {
-    op = "mov";
-  }
-  for (unsigned i = 0; i < sizeof flow_names / sizeof *flow_names; i++) {
-    if (!strcmp(op, flow_names[i])) {
-      ZiranAsmStep64 step = {
-          .op = i, .reg = v[0].reg, .width = width, .condition = carry};
-      if (v[1].kind == IMM) {
-        step.reg |= ZIRAN_ASM_IMMEDIATE;
-        step.operand = (uint64_t)v[1].value;
-      } else {
-        step.operand = (unsigned)v[1].reg;
-      }
-      return flow_step(a, step);
     }
   }
   return as_fail(a, "unsupported IR instruction");
