@@ -766,8 +766,8 @@ fail:
 /* Returns 1 with owned NUL-terminated source,
  * 0 with a cleared output. The caller can redefine __OUTPUT_FORMAT__. */
 static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t len,
-                               const ZiranAsmIncludes *includes, char **out,
-                               char *error, size_t capacity) {
+                               const ZiranAsmIncludes *includes, ZiranNasmRead read,
+                               char **out, char *error, size_t capacity) {
   NasmState s = {0};
   s.initial[0] = s.initial[':'] = s.initial['%'] = NASM_BOUNDARY;
   s.headers = headers;
@@ -781,14 +781,23 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
   if (out) {
     *out = NULL;
   }
-  if (!out || !text || len >= GAS_BYTES || memchr(text, 0, len)) {
+  if (!out || len >= GAS_BYTES || (!text && (!read || !includes || !includes->path))) {
     return nasm_fail(&s, "invalid NASM source", "");
   }
   char *input = malloc(len + 1);
   if (!input) {
     return nasm_fail(&s, "out of memory", "");
   }
-  memcpy(input, text, len);
+  if (text) {
+    memcpy(input, text, len);
+  } else if (!read(includes, input, len)) {
+    free(input);
+    return nasm_fail(&s, "cannot read NASM source", "");
+  }
+  if (memchr(input, 0, len)) {
+    free(input);
+    return nasm_fail(&s, "invalid NASM source", "");
+  }
   input[len] = 0;
   char *end = nasm_lines(input);
   int ok = end && gas_append(&s.output, "", 0) &&
@@ -817,7 +826,7 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
 static int nasm_expand_input(const char *text, size_t len,
                              const ZiranAsmIncludes *includes, char **out, char *error,
                              size_t capacity) {
-  return nasm_expand_headers(NULL, text, len, includes, out, error, capacity);
+  return nasm_expand_headers(NULL, text, len, includes, NULL, out, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_nasm_expand(const char *text, size_t len, char **out,

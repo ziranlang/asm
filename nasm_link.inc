@@ -234,6 +234,7 @@ enum { NASM_BATCH_FILES = 8, NASM_BATCH_TARGET = 128 * 1024 };
 typedef struct {
   const ZiranNasmSource *sources;
   Assembler *assembler;
+  ZiranNasmRead read;
   NasmHeaders *headers;
   AsmNames *globals;
   size_t first, end, limit, budget, failed;
@@ -253,7 +254,7 @@ static void nasm_prepare(void *context) {
     char **lines = &batch->lines[j];
     if (source->length > batch->budget ||
         !nasm_expand_headers(batch->headers, source->source, source->length,
-                             source->includes, lines, batch->detail,
+                             source->includes, batch->read, lines, batch->detail,
                              sizeof batch->detail)) {
       batch->failed = batch->end + 1;
       return;
@@ -304,7 +305,7 @@ static void nasm_release_batch(NasmBatch *batch) {
 
 static int nasm_link(const ZiranNasmSource *sources, size_t count, char **program,
                      const ZiranAsmUnit *unit, ZiranAsmEdit edit, ZiranAsmPair pair,
-                     void *host, char *error, size_t capacity) {
+                     void *host, ZiranNasmRead read, char *error, size_t capacity) {
   if (program) {
     *program = NULL;
   }
@@ -360,6 +361,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   NasmBatch *current = slots, *next = slots + 1;
   if (ok) {
     *current = (NasmBatch){.sources = sources,
+                           .read = read,
                            .headers = &headers,
                            .assembler = &a,
                            .globals = &globals,
@@ -371,6 +373,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     int more = !current->failed && current->end < count;
     if (more) {
       *next = (NasmBatch){.sources = sources,
+                          .read = read,
                           .headers = &headers,
                           .assembler = &a,
                           .globals = &globals,
@@ -456,20 +459,22 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
 
 ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
                                        char **program, char *error, size_t capacity) {
-  return nasm_link(sources, count, program, NULL, NULL, NULL, NULL, error, capacity);
+  return nasm_link(sources, count, program, NULL, NULL, NULL, NULL, NULL, error,
+                   capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
                                       const ZiranAsmUnit *unit, char *error,
                                       size_t capacity) {
-  return nasm_link(sources, count, NULL, unit, NULL, NULL, NULL, error, capacity);
+  return nasm_link(sources, count, NULL, unit, NULL, NULL, NULL, NULL, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_edit_nasm(const ZiranNasmSource *sources, size_t count,
                                       unsigned version, void *context,
                                       ZiranAsmEdit emit, char *error, size_t capacity) {
   ZiranAsmUnit unit = {version, context, NULL};
-  return nasm_link(sources, count, NULL, &unit, emit, NULL, NULL, error, capacity);
+  return nasm_link(sources, count, NULL, &unit, emit, NULL, NULL, NULL, error,
+                   capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_pipeline_nasm(const ZiranNasmSource *sources, size_t count,
@@ -477,5 +482,16 @@ ZIRAN_ASM_API int ziran_asm_pipeline_nasm(const ZiranNasmSource *sources, size_t
                                           ZiranAsmEdit emit, ZiranAsmPair pair,
                                           void *host, char *error, size_t capacity) {
   ZiranAsmUnit unit = {version, context, NULL};
-  return nasm_link(sources, count, NULL, &unit, emit, pair, host, error, capacity);
+  return nasm_link(sources, count, NULL, &unit, emit, pair, host, NULL, error,
+                   capacity);
+}
+
+ZIRAN_ASM_API int ziran_asm_stream_nasm(const ZiranNasmSource *sources, size_t count,
+                                        unsigned version, void *context,
+                                        ZiranAsmEdit emit, ZiranAsmPair pair,
+                                        void *host, ZiranNasmRead read, char *error,
+                                        size_t capacity) {
+  ZiranAsmUnit unit = {version, context, NULL};
+  return nasm_link(sources, count, NULL, &unit, emit, pair, host, read, error,
+                   capacity);
 }

@@ -477,4 +477,15 @@ ZIRAN_ASM_API int ziran_asm_pipeline_nasm(const ZiranNasmSource *sources, size_t
                                           ZiranAsmEdit emit, ZiranAsmPair pair,
                                           void *host, char *error, size_t capacity);
 
+/* As above, with optional reads during expansion for units with NULL source.
+ * Each such unit needs a path and a declared length. Return nonzero after
+ * filling exactly length bytes. The buffer is borrowed only for this call. */
+typedef int (*ZiranNasmRead)(const ZiranAsmIncludes *includes, char *bytes,
+                             size_t length);
+ZIRAN_ASM_API int ziran_asm_stream_nasm(const ZiranNasmSource *sources, size_t count,
+                                        unsigned version, void *context,
+                                        ZiranAsmEdit emit, ZiranAsmPair pair,
+                                        void *host, ZiranNasmRead read, char *error,
+                                        size_t capacity);
+
 #endif

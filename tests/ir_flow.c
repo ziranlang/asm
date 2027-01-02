@@ -237,6 +237,22 @@ static void expand_first(void *host, ZiranAsmTask consume, void *current,
   consume(current);
 }
 
+static int read_padding(const ZiranAsmIncludes *includes, char *bytes, size_t length) {
+  int *reads = includes->context;
+  assert(length == 12);
+  memcpy(bytes, "%define X 1\n", length);
+  ++*reads;
+  if (*reads == 12) {
+    if (!strcmp(includes->path, "fail")) {
+      return 0;
+    }
+    if (!strcmp(includes->path, "nul")) {
+      bytes[5] = 0;
+    }
+  }
+  return 1;
+}
+
 static void check_linked_pool(void) {
   const char *text =
       "global main\nmain: mov eax,':'\nmov ecx,[rel .msg]\nret\n.msg: db 'x:'\n"
@@ -282,6 +298,35 @@ static void check_linked_pool(void) {
                                     &pairs, error, sizeof error));
     assert(!strcmp(error, serial) && calls == 1);
     assert(strstr(error, i == 0 ? "source 12 " : i == 1 ? "source 10 " : "source 6 "));
+  }
+  int reads = 0;
+  ZiranAsmIncludes origin = {&reads, "unit", NULL};
+  for (unsigned i = 0; i < 18; ++i) {
+    inputs[i] = (ZiranNasmSource){NULL, 12, &origin};
+  }
+  calls = 0;
+  assert(!ziran_asm_pipeline_nasm(inputs, 19, 33, &calls, edit_pool, expand_first,
+                                  &pairs, error, sizeof error));
+  assert(ziran_asm_stream_nasm(inputs, 19, 33, &calls, edit_pool, expand_first, &pairs,
+                               read_padding, error, sizeof error));
+  assert(reads == 18 && calls == 1);
+  for (unsigned i = 0; i < 5; ++i) {
+    reads = 0;
+    origin.path = !i ? NULL : i == 2 ? "nul" : "fail";
+    inputs[0].length = i == 1 ? SIZE_MAX : 12;
+    if (i == 4) {
+      inputs[5] = (ZiranNasmSource){"broken\n", 7, NULL};
+    }
+    assert(!ziran_asm_stream_nasm(inputs, 19, 33, &calls, edit_pool, expand_first,
+                                  &pairs, read_padding, error, sizeof error));
+    assert(calls == 1 && reads == (i < 2 ? 0 : 12));
+    assert(strstr(error, i < 2 ? "source 1 " : i == 4 ? "source 6 " : "source 12 "));
+    if (i == 2) {
+      assert(strstr(error, "invalid NASM source"));
+    }
+    if (i == 3) {
+      assert(strstr(error, "cannot read NASM source"));
+    }
   }
 }
 
