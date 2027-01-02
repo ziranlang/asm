@@ -265,6 +265,16 @@ static int a32_packed_sum(a32_state *s, const char *op, char **a, int count) {
   return a32_emit(s, "r%d=t&4294967295u;", r[0]);
 }
 
+static unsigned a32_status_fields(const char *name) {
+  if (a32_in("apsr_nzcvqg APSR_nzcvqg APSR_NZCVQG", name)) {
+    return 3;
+  }
+  if (a32_in("apsr_nzcvq APSR_nzcvq APSR_NZCVQ", name)) {
+    return 1;
+  }
+  return a32_in("apsr_g APSR_g APSR_G", name) ? 2 : 0;
+}
+
 static int a32_status(a32_state *s, const char *op, char **a, int count) {
   if (count != 2) {
     return 0;
@@ -278,9 +288,8 @@ static int a32_status(a32_state *s, const char *op, char **a, int count) {
     return a32_in("apsr APSR", a[1]) &&
            a32_emit(s, "r%d=(n<<31)|(z<<30)|(c<<29)|(v<<28)|(q<<27)|(ge<<16);", r);
   }
-  int both = a32_in("apsr_nzcvqg APSR_nzcvqg APSR_NZCVQG", a[0]);
-  int nzcvq = both || a32_in("apsr_nzcvq APSR_nzcvq APSR_NZCVQ", a[0]);
-  int lanes = both || a32_in("apsr_g APSR_g APSR_G", a[0]);
+  unsigned fields = a32_status_fields(a[0]);
+  int nzcvq = fields & 1, lanes = fields & 2;
   if (nzcvq) {
     A32_OUT("x=r%d;n=x>>31;z=(x>>30)&1;c=(x>>29)&1;v=(x>>28)&1;q=(x>>27)&1;", r);
   }

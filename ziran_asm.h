@@ -487,6 +487,23 @@ enum { ZIRAN_ARM_PKHBT = 150, ZIRAN_ARM_PKHTB, ZIRAN_ARM_UXTB16, ZIRAN_ARM_SXTB1
  * extracting it. ADD_WORDS adds the two LONG destinations independently. */
 enum { ZIRAN_ARM_ROUND_HIGH = 154, ZIRAN_ARM_ADD_WORDS };
 
+/* Unit v44. Signed IMUL selects bottom/top halves of left and right.
+ * WB/WT use the whole left word and shift the product right by 16.
+ * Single-word accumulation sets sticky Q on signed overflow. MOV with
+ * MRS reads APSR into dst. MSR writes the selected fields from operand. */
+enum {
+  ZIRAN_ARM_MUL_BB = 156,
+  ZIRAN_ARM_MUL_BT,
+  ZIRAN_ARM_MUL_TB,
+  ZIRAN_ARM_MUL_TT,
+  ZIRAN_ARM_MUL_WB,
+  ZIRAN_ARM_MUL_WT,
+  ZIRAN_ARM_MRS,
+  ZIRAN_ARM_MSR_NZCVQ,
+  ZIRAN_ARM_MSR_G,
+  ZIRAN_ARM_MSR_NZCVQG
+};
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

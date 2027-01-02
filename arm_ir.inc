@@ -236,9 +236,12 @@ static int arm_ir_field(ZiranArmStep *r, const char *op, char **v, int n, int wi
 static int arm_ir_product(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
   int high = wide ? a32_in("umulh smulh", op) : !strncmp(op, "smm", 3);
   int words = !wide && !strcmp(op, "umaal");
-  int widen = !high && (*op == 's' || *op == 'u');
+  int half =
+      !wide && r->transform >= ZIRAN_ARM_MUL_BB && r->transform <= ZIRAN_ARM_MUL_WT;
+  int widen = half ? op[4] == 'l' : !high && (*op == 's' || *op == 'u');
   int pair = !wide && widen;
   int acc = wide   ? a32_in("madd msub smaddl umaddl smsubl umsubl", op)
+            : half ? op[2] == 'l'
             : high ? op[3] != 'u'
                    : words || !pair || op[3] == 'a';
   if (n != 3 + (pair || acc)) {
@@ -557,6 +560,30 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     return arm_ir_nz(r, op, v, n, thumb, version);
   }
 
+  if (!wide && version >= 44 && a32_in("mrs msr", op)) {
+    if (n != 2) {
+      return 0;
+    }
+    int read = !strcmp(op, "mrs"), reg = a32_reg(v[!read]);
+    unsigned fields = read ? 0 : a32_status_fields(v[0]);
+    if (reg < 0 || reg >= 13 || (read ? !a32_in("apsr APSR", v[1]) : !fields)) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_MOV;
+    r->width = 32;
+    r->dst = read ? reg : 32;
+    r->operand = read ? 32 : reg;
+    r->transform = ZIRAN_ARM_MRS + fields;
+    return 1;
+  }
+  if (!wide && version >= 44 && a32_in(A32_HALF_MULTIPLY, op)) {
+    const char *lanes = op + 4 + (op[4] == 'l');
+    r->transform = (lanes[0] == 'w'   ? ZIRAN_ARM_MUL_WB
+                    : lanes[0] == 't' ? ZIRAN_ARM_MUL_TB
+                                      : ZIRAN_ARM_MUL_BB) +
+                   (lanes[1] == 't');
+    return arm_ir_product(r, op, v, n, 0);
+  }
   if (!wide && version >= 43 && a32_in(A32_HIGH_MULTIPLY, op)) {
     return arm_ir_product(r, op, v, n, 0);
   }
@@ -914,7 +941,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 43) {
+  if (!unit || unit->version > 44) {
     return 0;
   }
   if (error && capacity) {

@@ -3,7 +3,7 @@
 ## [Unreleased]
 - Assembly builds evaluate integer expressions faster.
 - Direct x86 builds support getchar and putchar imports. Direct NASM builds accept guarded calls and jumps to optional functions when the provider is absent.
-- Direct ZX builds support ARM32 high-word multiplies, UMAAL, halfword packing, parallel byte extensions and AArch64 conditional comparisons.
+- Direct ZX builds support ARM32 high-word and signed halfword multiplies, APSR access, UMAAL, halfword packing, parallel byte extensions and AArch64 conditional comparisons.
 - Direct NASM builds look up repeated instructions faster, process larger source batches and skip diagnostic copies for repeated instructions, transfers and relative loads. Sized and indexed memory operations, extending moves and shifts compile faster.
 - Speed up compilation and reduce peak memory and ZX size for large GNU and NASM programs by sharing operations and packing operands, jump tables and initialized bytes.
 - Run ARM and Thumb soft-float arithmetic, comparisons and casts with ARM EABI helpers.
