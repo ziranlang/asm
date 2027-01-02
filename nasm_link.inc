@@ -12,6 +12,7 @@ typedef struct NasmDeclaration {
  * for repeated lookups against symbols from earlier translation units. */
 typedef struct {
   NasmDeclaration *head, *buckets[256];
+  size_t used;
   int dotted;
 } NasmDeclarations;
 
@@ -30,61 +31,49 @@ static NasmDeclaration **nasm_declaration_slot(NasmDeclarations *list,
 
 /* A global declaration may appear after a definition or reference. Collect
  * declarations first, leaving the remaining expanded lines in source order. */
-static const char *nasm_declarations(char *lines, NasmDeclarations *list) {
-  size_t used = 0;
-  for (char *line = lines; *line;) {
-    char *next = strchr(line, '\n');
-    if (next) {
-      *next = 0;
-    }
-    int exported = nasm_keyword(line, "global");
-    if (exported || nasm_keyword(line, "extern")) {
-      char *args = (char *)gas_space(line + 6);
-      if (!*args || args[strlen(args) - 1] == ',') {
-        return "empty NASM declaration";
-      }
-      while (*args) {
-        char *name = nasm_argument(&args);
-        int bind = name && !exported ? nasm_import_binding(name) : 1;
-        if (!bind || !name || !as_ident(name)) {
-          return "invalid NASM declaration";
-        }
-        if (strchr(name, '.')) {
-          list->dotted = 1;
-        }
-        NasmDeclaration **slot = nasm_declaration_slot(list, name);
-        NasmDeclaration *d = *slot;
-        if (d) {
-          if (d->exported != exported) {
-            return "conflicting global and extern declarations";
-          }
-          if (d->bind != bind) {
-            return "conflicting NASM extern bindings";
-          }
-          continue;
-        }
-        size_t size = sizeof *d + strlen(name) + 1;
-        if (size > ASM_LIMIT - used || !(d = malloc(size))) {
-          return "NASM declaration limit exceeded";
-        }
-        used += size;
-        d->next = list->head;
-        d->collision = NULL;
-        d->exported = exported;
-        d->defined = 0;
-        d->bind = bind;
-        strcpy(d->name, name);
-        *slot = list->head = d;
-      }
-      /* nasm_argument splits in place. Preserve the line boundary for the
-       * statement pass and keep line numbers accurate for diagnostics. */
-      memset(line, ' ', (size_t)(args - line));
-    }
-    if (!next) {
-      break;
-    }
-    line = next + 1;
+static const char *nasm_declaration(void *context, char *line) {
+  NasmDeclarations *list = context;
+  int exported = nasm_keyword(line, "global");
+  char *args = (char *)gas_space(line + 6);
+  if (!*args || args[strlen(args) - 1] == ',') {
+    return "empty NASM declaration";
   }
+  while (*args) {
+    char *name = nasm_argument(&args);
+    int bind = name && !exported ? nasm_import_binding(name) : 1;
+    if (!bind || !name || !as_ident(name)) {
+      return "invalid NASM declaration";
+    }
+    if (strchr(name, '.')) {
+      list->dotted = 1;
+    }
+    NasmDeclaration **slot = nasm_declaration_slot(list, name);
+    NasmDeclaration *d = *slot;
+    if (d) {
+      if (d->exported != exported) {
+        return "conflicting global and extern declarations";
+      }
+      if (d->bind != bind) {
+        return "conflicting NASM extern bindings";
+      }
+      continue;
+    }
+    size_t size = sizeof *d + strlen(name) + 1;
+    if (size > ASM_LIMIT - list->used || !(d = malloc(size))) {
+      return "NASM declaration limit exceeded";
+    }
+    list->used += size;
+    d->next = list->head;
+    d->collision = NULL;
+    d->exported = exported;
+    d->defined = 0;
+    d->bind = bind;
+    strcpy(d->name, name);
+    *slot = list->head = d;
+  }
+  /* nasm_argument splits in place. Preserve the line boundary for the
+   * statement pass and keep line numbers accurate for diagnostics. */
+  memset(line, ' ', (size_t)(args - line));
   return NULL;
 }
 
@@ -307,27 +296,27 @@ static void nasm_prepare(void *context) {
     size_t j = batch->end - batch->first;
     const ZiranNasmSource *source = batch->sources + batch->end;
     char **lines = &batch->lines[j];
+    NasmDeclarations *list = calloc(1, sizeof *list);
+    batch->declarations[j] = list;
+    NasmStatements statements = {.context = list, .declare = nasm_declaration};
+    if (!list) {
+      snprintf(batch->detail, sizeof batch->detail, "cannot allocate NASM declaration index");
+      batch->failed = batch->end + 1;
+      return;
+    }
     if (source->length > batch->budget ||
         !nasm_expand_headers(batch->headers, source->source, source->length,
-                             source->includes, batch->read, lines, batch->detail,
+                             source->includes, batch->read, &statements, lines, batch->detail,
                              sizeof batch->detail)) {
       batch->failed = batch->end + 1;
       return;
     }
-    size_t length = strlen(*lines);
+    size_t length = statements.length;
     batch->lengths[j] = length;
-    if (length > batch->budget) {
-      batch->failed = batch->end + 1;
-      return;
-    }
-    /* Only spellings and binding attributes are needed here. Resolve IDs
-     * on the ordered consumer after all preceding definitions are known. */
-    NasmDeclarations *list = calloc(1, sizeof *list);
-    batch->declarations[j] = list;
-    const char *error = list ? nasm_declarations(*lines, list)
-                             : "cannot allocate NASM declaration index";
-    if (error) {
-      snprintf(batch->detail, sizeof batch->detail, "%s", error);
+    if (length > batch->budget || statements.error) {
+      if (length <= batch->budget) {
+        snprintf(batch->detail, sizeof batch->detail, "%s", statements.error);
+      }
       batch->failed = batch->end + 1;
       return;
     }

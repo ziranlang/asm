@@ -1,7 +1,7 @@
 # Changelog
 
 ## [Unreleased]
-- Assembly builds skip unrelated tokens during NASM macro expansion, evaluate integer expressions faster and allocate symbol names in batches. Direct NASM builds skip redundant native relocations for calls and relative loads.
+- Assembly builds collect linked declarations during NASM macro expansion, skip unrelated tokens, evaluate integer expressions faster and allocate symbol names in batches. Direct NASM builds skip redundant native relocations for calls and relative loads.
 - Direct x86 builds use smaller dispatch tables for indirect calls and jumps. Ordered NASM v45 can pass large target sets to the compiler as sorted tables. Direct x86 builds support getchar and putchar imports. Direct NASM builds accept guarded calls and jumps to optional functions when the provider is absent.
 - Direct ZX builds support ARM32 high-word and signed halfword multiplies, APSR access, UMAAL, halfword packing, parallel byte extensions and AArch64 conditional comparisons.
 - Direct NASM builds look up repeated instructions faster, process larger source batches and skip diagnostic copies for repeated instructions, transfers and relative loads. Sized and indexed memory operations, extending moves and shifts compile faster.

@@ -620,6 +620,45 @@ static void check_pattern_bindings(void) {
   assert(emitted == 1);
 }
 
+static int expanded_imports(void *context, const ZiranAsmStep64 *s, size_t n,
+                            const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  ++*(int *)context;
+  assert(!count && n == 11);
+  const unsigned expected[] = {3, 42, 3, 7, 3};
+  for (unsigned i = 0; i < 5; ++i) {
+    const ZiranAsmStep64 *mov = s + 1 + 2 * i;
+    assert(mov->op == ZIRAN_ASM_MOV && mov->operand == expected[i]);
+    assert(mov->reg == (i % 2 ? ZIRAN_ASM_IMMEDIATE : 0));
+    assert(mov[1].op == ZIRAN_ASM_RETURN);
+  }
+  return 1;
+}
+
+static void check_expanded_imports(void) {
+  /* Collect late exports and macro-generated imports during expansion.
+   * Identical instructions must follow the current unit's bindings. */
+  const char *sources[] = {
+      "main:\nmov eax,ebx\nret\nebx equ 42\n%define EXPORT global\nEXPORT main,ebx\n",
+      "%macro use_symbol 1\nextern %1\n%endmacro\nuse: use_symbol ebx\nmov "
+      "eax,ebx\nret\n",
+      "plain:\nmov eax,ebx\nret\n", "ebx equ 7\nprivate_label:\nmov eax,ebx\nret\n",
+      "last:\nmov eax,ebx\nret\n"};
+  ZiranNasmSource inputs[5];
+  for (unsigned i = 0; i < 5; ++i) {
+    inputs[i] = (ZiranNasmSource){sources[i], strlen(sources[i]), NULL};
+  }
+  int emitted = 0;
+  ZiranAsmUnit unit = {33, &emitted, expanded_imports};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 5, &unit, error, sizeof error));
+  const char *bad = "extern bad,\n%if 1\n";
+  inputs[0] = (ZiranNasmSource){bad, strlen(bad), NULL};
+  assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+  assert(strstr(error, "missing %endif"));
+  assert(emitted == 1);
+}
+
 static int integer_pairs(void *context, const ZiranAsmStep64 *s, size_t n,
                          const ZiranAsmSection *sections, size_t count) {
   (void)sections;
@@ -1615,6 +1654,7 @@ int main(void) {
   check_patterns(0);
   check_patterns(1);
   check_pattern_bindings();
+  check_expanded_imports();
   check_integer_pairs();
   check_base_pairs();
   check_linked_pool();

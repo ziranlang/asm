@@ -32,7 +32,18 @@ typedef struct NasmDef {
 
 enum { NASM_DEFINE = 1, NASM_MACRO = 2, NASM_BOUNDARY = 4, NASM_STRING = 8, NASM_END = 16 };
 
+/* The ordered linker consumes counted, NUL-separated statements and
+ * collects declarations before any symbol resolution. Standalone expansion
+ * continues to return newline-separated text. */
 typedef struct {
+  size_t length;
+  void *context;
+  const char *(*declare)(void *, char *);
+  const char *error;
+} NasmStatements;
+
+typedef struct {
+  NasmStatements *statements;
   NasmDef *table[1024];
   unsigned char initial[256];
   GasBuffer output;
@@ -599,21 +610,40 @@ static inline int nasm_keyword(const char *p, const char *word) {
   return !*word && (!*p || *p == ' ');
 }
 
+static inline void nasm_finish_line(NasmState *s, size_t start) {
+  NasmStatements *list = s->statements;
+  if (!list) {
+    s->output.data[s->output.len - 1] = '\n';
+    return;
+  }
+  char *line = s->output.data + start;
+  if (!list->error && (nasm_keyword(line, "global") || nasm_keyword(line, "extern"))) {
+    /* Finish expansion even after a declaration error so later macro errors
+     * retain precedence, as when declarations were collected separately. */
+    list->error = list->declare(list->context, line);
+  }
+}
+
 static int nasm_statement(NasmState *s, char *line, unsigned depth) {
+  size_t start = s->output.len;
   char *name = (char *)gas_space(line);
   const char *q = nasm_token(name);
   if (*q == ':' && nasm_keyword(gas_space(q + 1), "equ")) {
     /* An EQU binds a constant, not a label at the current address. */
-    return gas_append(&s->output, name, (size_t)(q - name)) &&
-           gas_append(&s->output, " ", 1) &&
-           gas_append(&s->output, q + 1, strlen(q + 1)) &&
-           gas_append(&s->output, "\n", 1);
+    if (!gas_append(&s->output, name, (size_t)(q - name)) ||
+        !gas_append(&s->output, " ", 1) ||
+        !gas_append(&s->output, q + 1, strlen(q + 1) + 1)) {
+      return 0;
+    }
+    nasm_finish_line(s, start);
+    return 1;
   }
   if (*q == ':') {
     if (!gas_append(&s->output, name, (size_t)(q - name) + 1) ||
-        !gas_append(&s->output, "\n", 1)) {
+        !gas_append(&s->output, s->statements ? "" : "\n", 1)) {
       return 0;
     }
+    start = s->output.len;
     name = (char *)gas_space(q + 1);
     q = nasm_token(name);
   }
@@ -624,8 +654,11 @@ static int nasm_statement(NasmState *s, char *line, unsigned depth) {
                    ? *nasm_lookup(s, name, (size_t)(q - name), 1)
                    : NULL;
   if (!d || (*q && *q != ' ')) {
-    return gas_append(&s->output, name, strlen(name)) &&
-           gas_append(&s->output, "\n", 1);
+    if (!gas_append(&s->output, name, strlen(name) + 1)) {
+      return 0;
+    }
+    nasm_finish_line(s, start);
+    return 1;
   }
   NasmCall call = {0};
   call.serial = ++s->serial;
@@ -687,10 +720,11 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
       }
       if (!*p) {
         ++p;
+        size_t start = s->output.len;
         if (!gas_append(&s->output, line, p - line)) {
           goto fail;
         }
-        s->output.data[s->output.len - 1] = '\n';
+        nasm_finish_line(s, start);
         continue;
       }
     }
@@ -795,8 +829,10 @@ fail:
  * 0 with a cleared output. The caller can redefine __OUTPUT_FORMAT__. */
 static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t len,
                                const ZiranAsmIncludes *includes, ZiranNasmRead read,
-                               char **out, char *error, size_t capacity) {
+                               NasmStatements *statements, char **out, char *error,
+                               size_t capacity) {
   NasmState s = {0};
+  s.statements = statements;
   s.initial[0] = NASM_END;
   s.initial[':'] = s.initial['%'] = NASM_BOUNDARY;
   s.initial['\''] = s.initial['"'] = s.initial['`'] = NASM_STRING;
@@ -846,6 +882,9 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
   free(input);
   if (ok) {
     *out = s.output.data;
+    if (statements) {
+      statements->length = s.output.len;
+    }
   } else {
     free(s.output.data);
     nasm_fail(&s, end ? "NASM expansion failed" : "unterminated NASM string", "");
@@ -856,7 +895,7 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
 static int nasm_expand_input(const char *text, size_t len,
                              const ZiranAsmIncludes *includes, char **out, char *error,
                              size_t capacity) {
-  return nasm_expand_headers(NULL, text, len, includes, NULL, out, error, capacity);
+  return nasm_expand_headers(NULL, text, len, includes, NULL, NULL, out, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_nasm_expand(const char *text, size_t len, char **out,
