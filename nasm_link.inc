@@ -184,11 +184,11 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
 }
 
 static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t *budget,
-                            char *detail, size_t capacity) {
+                            NasmHeaders *headers, char *detail, size_t capacity) {
   char *lines = NULL;
   if (source->length > *budget ||
-      !nasm_expand_input(source->source, source->length, source->includes, &lines,
-                         detail, capacity)) {
+      !nasm_expand_headers(headers, source->source, source->length, source->includes,
+                           &lines, detail, capacity)) {
     return 0;
   }
   size_t length = strlen(lines);
@@ -240,9 +240,10 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     /* Resolve the entry after all late declarations and private labels. */
     ok = flow_step(&a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP, .condition = 16});
   }
+  NasmHeaders headers = {0};
   for (size_t i = 0; ok && i < count; ++i) {
     char detail[320] = {0};
-    ok = nasm_link_source(&a, &sources[i], &budget, detail, sizeof detail);
+    ok = nasm_link_source(&a, &sources[i], &budget, &headers, detail, sizeof detail);
     if (!ok && error && capacity) {
       const char *path = sources[i].includes ? sources[i].includes->path : NULL;
       snprintf(error, capacity, "source %zu (%s): %s", i + 1, path ? path : "memory",
@@ -250,6 +251,9 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
                : a.reason ? a.reason
                           : "source limit exceeded");
     }
+  }
+  for (size_t i = 0; i < headers.count; i++) {
+    free(headers.entries[i].lines);
   }
   for (size_t i = 0; ok && i < a.nsym; ++i) {
     const ziran_elf_symbol *sym = &a.symbols[i];

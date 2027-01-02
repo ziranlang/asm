@@ -203,6 +203,15 @@ helper:
 .done: ret
 '''
     compare(api, work, 'macro, include, local labels and data pointers', [caller, provider], 42)
+    # Identical outer headers must still resolve nested includes relative to
+    # each source and evaluate macros against the current unit's definitions.
+    for path in files(work, ['', '']):
+        (path.parent / 'shared.inc').write_text('%include "defs.inc"\n%define DELTA LOCAL\n')
+    compare(api, work, 'shared header with unit-specific includes and definitions', [
+        '%define LOCAL 3\n%include "shared.inc"\nglobal main\nextern addend\n'
+        'main: mov eax, DELTA\nbump\ncall addend\nret\n',
+        '%define LOCAL 4\n%include "shared.inc"\nglobal addend\n'
+        'addend: add eax, DELTA\nbump\nret\n'], 42)
     compare(api, work, 'mutual imports', [
         'global main, inc1\nextern other\nmain: call other\nret\ninc1: inc eax\nret\n',
         'extern inc1\nglobal other\nother: mov eax, 41\njmp inc1\n'], 42)

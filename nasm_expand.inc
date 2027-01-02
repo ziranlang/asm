@@ -9,6 +9,19 @@ typedef struct NasmInput {
   char text[];
 } NasmInput;
 
+/* A link owns up to four small normalized headers. Macro bodies borrow
+ * immutable lines until their unit finishes, so entries are never evicted.
+ * Always read the include and compare all bytes before reusing its lines. */
+typedef struct {
+  size_t length;
+  char *lines, *end;
+} NasmHeader;
+
+typedef struct {
+  NasmHeader entries[4];
+  size_t count;
+} NasmHeaders;
+
 typedef struct NasmDef {
   struct NasmDef *next;
   const char *body, *end;
@@ -24,6 +37,7 @@ typedef struct {
   const ZiranAsmIncludes *includes;
   const char *path;
   NasmInput *inputs;
+  NasmHeaders *headers;
   unsigned serial, steps;
   size_t allocated;
   char *error;
@@ -497,19 +511,48 @@ static int nasm_include(NasmState *s, char *arg, unsigned depth) {
   if (length >= GAS_BYTES - s->allocated || memchr(data, 0, length)) {
     return nasm_fail(s, "invalid or oversized NASM include", path);
   }
-  NasmInput *input = malloc(sizeof *input + length + 1);
-  if (!input) {
-    return nasm_fail(s, "out of memory", path);
-  }
   s->allocated += length + 1;
-  input->next = s->inputs;
-  s->inputs = input;
-  memcpy(input->text, data, length);
-  input->text[length] = 0;
+  NasmHeaders *headers = length <= 65536 ? s->headers : NULL;
+  char *lines = NULL, *stop = NULL;
+  if (headers) {
+    for (size_t i = 0; i < headers->count; i++) {
+      const NasmHeader *h = headers->entries + i;
+      if (h->length == length && !memcmp(h->lines + length + 1, data, length)) {
+        lines = h->lines;
+        stop = h->end;
+        break;
+      }
+    }
+  }
+  if (!lines) {
+    int share =
+        headers && headers->count < sizeof headers->entries / sizeof *headers->entries;
+    if (share) {
+      lines = malloc(2 * length + 1);
+      if (lines) {
+        memcpy(lines + length + 1, data, length);
+      }
+    } else {
+      NasmInput *input = malloc(sizeof *input + length + 1);
+      if (input) {
+        input->next = s->inputs;
+        s->inputs = input;
+        lines = input->text;
+      }
+    }
+    if (!lines) {
+      return nasm_fail(s, "out of memory", path);
+    }
+    memcpy(lines, data, length);
+    lines[length] = 0;
+    stop = nasm_lines(lines);
+    if (share) {
+      headers->entries[headers->count++] = (NasmHeader){length, lines, stop};
+    }
+  }
   const char *parent = s->path;
   s->path = path;
-  char *stop = nasm_lines(input->text);
-  int ok = stop && nasm_run(s, input->text, stop, NULL, depth + 1);
+  int ok = stop && nasm_run(s, lines, stop, NULL, depth + 1);
   s->path = parent;
   return ok || nasm_fail(s, "invalid NASM include", path);
 }
@@ -683,10 +726,11 @@ fail:
 
 /* Returns 1 with owned NUL-terminated source,
  * 0 with a cleared output. The caller can redefine __OUTPUT_FORMAT__. */
-static int nasm_expand_input(const char *text, size_t len,
-                             const ZiranAsmIncludes *includes, char **out, char *error,
-                             size_t capacity) {
+static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t len,
+                               const ZiranAsmIncludes *includes, char **out,
+                               char *error, size_t capacity) {
   NasmState s = {0};
+  s.headers = headers;
   s.includes = includes;
   s.path = includes ? includes->path : NULL;
   s.error = error;
@@ -728,6 +772,12 @@ static int nasm_expand_input(const char *text, size_t len,
     nasm_fail(&s, end ? "NASM expansion failed" : "unterminated NASM string", "");
   }
   return ok;
+}
+
+static int nasm_expand_input(const char *text, size_t len,
+                             const ZiranAsmIncludes *includes, char **out, char *error,
+                             size_t capacity) {
+  return nasm_expand_headers(NULL, text, len, includes, out, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_nasm_expand(const char *text, size_t len, char **out,
