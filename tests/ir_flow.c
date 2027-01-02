@@ -558,6 +558,7 @@ static void check_named_calls(void) {
   const char *bad[] = {"global main\nmain: call helper+1\nret\nhelper: ret\n",
                        "global main\nhelper equ 3\nmain: call helper\nret\n",
                        "global main\ncall equ 3\nmain: call helper\nret\nhelper: ret\n",
+                       "global main\nmain: call far\nret\nfar: ret\n",
                        "global main\nmain: call $123\nret\n$123: ret\n"};
   for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
     inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};

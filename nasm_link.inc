@@ -98,7 +98,7 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
         !nasm_maybe_equ(a, name, length - (name - line)) &&
         (!call || (!nasm_numeric_token(name) && !as_register(name, &reg) &&
                    !nasm_width(name, &reserve) && !nasm_keyword(name, "times") &&
-                   !nasm_keyword(name, "equ")))) {
+                   !nasm_keyword(name, "equ") && strcmp(name, "far")))) {
       *end = 0;
       if (call || !strcmp(line, "jmp") || x86_condition(line + 1) >= 0) {
         if (!as_named_branch(a, line, name)) {
