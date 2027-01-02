@@ -244,7 +244,27 @@ static int compare_exchange(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int syscalls(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                    const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(!count && n == 9);
+  assert(s[3].op == ZIRAN_ASM_SYSCALL && s[3].condition && s[3].reg == 2 &&
+         s[3].operand >> 32 == 1);
+  assert((uint32_t)s[3].operand == 0x8000000fu);
+  assert(!s[5].condition && s[5].reg == 255);
+  assert(!s[7].condition && s[8].op == ZIRAN_ASM_ABORT);
+  return 1;
+}
+
 int main(void) {
+  const char *sys =
+      "global main\nmain: mov eax,1\nmov edi,2\nmov r10,rcx\nsyscall\nmov "
+      "eax,39\n.join: syscall\nmov ah,0\nsyscall\nud2\n";
+  ZiranAsmUnit process = {10, NULL, syscalls};
+  assert(!ziran_asm_unit_x86_64(sys, strlen(sys), 1, &process, NULL, 0));
+  process.version = 11;
+  assert(ziran_asm_unit_x86_64(sys, strlen(sys), 1, &process, NULL, 0));
   const char *cmpx = "global main\nmain: clc\nstc\nlock cmpxchg [rax],ecx\nret\n";
   ZiranAsmUnit cas = {9, NULL, compare_exchange};
   assert(!ziran_asm_unit_x86_64(cmpx, strlen(cmpx), 1, &cas, NULL, 0));

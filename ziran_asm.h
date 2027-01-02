@@ -121,7 +121,9 @@ enum {
   ZIRAN_ASM_STOS,
   ZIRAN_ASM_LODS,
   ZIRAN_ASM_CARRY,
-  ZIRAN_ASM_WRITE_IF
+  ZIRAN_ASM_WRITE_IF,
+  ZIRAN_ASM_SYSCALL,
+  ZIRAN_ASM_ABORT
 };
 
 typedef struct {
@@ -189,6 +191,10 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit version 11 adds SYSCALL and terminal HLT/UD2 (ABORT). The low
+ * operand word is the guest return PC. When condition is one, the high
+ * word is a proven EAX value. reg is a proven console descriptor (0..2)
+ * or 255. Other arguments and dynamic numbers come from the guest GPRs. */
 /* Unit version 10 adds CLC/STC (operand 0/1) and CMPXCHG. WRITE_IF
  * preserves the entire register on a false predicate, even at width 32. */
 /* Unit version 9 adds direction changes (operand 0 forward, 1 backward)
@@ -199,6 +205,7 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * execute indivisibly, including for an implicit lock on memory XCHG.
  * No intervening step can branch or change the address registers. */
 enum { ZIRAN_ASM_SAVED = 21, ZIRAN_ASM_LOCKED = 1 };
+
 /* Unit version 7 adds conditional writes and unary integer operations.
  * CMOV and SET use the same condition numbers as conditional jumps. */
 /* Unit version 6 adds CPU queries and register bit tests. */

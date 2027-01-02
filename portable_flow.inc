@@ -265,11 +265,68 @@ static int flow_exchange(Assembler *a, Operand d, Operand s, const char *op) {
 }
 
 static int vector_register(Operand r);
+static uint64_t lower_text_address(uint64_t offset);
+
+/* Infer constants only within one straight-line sequence. Stop at every
+ * label and control transfer, and at implicit or partial register writes.
+ * This lets consumers select a provider without guessing across a join. */
+static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
+  for (size_t i = p->used; i;) {
+    const ZiranAsmStep64 *s = p->steps + --i;
+    if (s->op == FLOW_ADDRESS || s->op == ZIRAN_ASM_STORE || s->op == ZIRAN_ASM_CMP ||
+        s->op == ZIRAN_ASM_TEST) {
+      continue;
+    }
+    if (s->op > ZIRAN_ASM_TEST && s->op != ZIRAN_ASM_LOAD && s->op != ZIRAN_ASM_LEA) {
+      break;
+    }
+    unsigned d = s->reg & 31;
+    if (d >= ZIRAN_ASM_TEMP || (d & 15) != reg) {
+      continue;
+    }
+    if (s->width < 32) {
+      break;
+    }
+    if (s->op == ZIRAN_ASM_MOV && (s->reg & ZIRAN_ASM_IMMEDIATE) && !s->condition) {
+      *value = s->operand;
+      return 1;
+    }
+    if (s->op == ZIRAN_ASM_XOR && !(s->reg & ZIRAN_ASM_IMMEDIATE) &&
+        s->operand == reg) {
+      *value = 0;
+      return 1;
+    }
+    break;
+  }
+  return 0;
+}
 
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
-  if (!p->entry || p->terminal) {
+  if (!p->entry || p->terminal == 1) {
     return as_fail(a, "instruction outside IR block");
+  }
+  p->terminal = 0;
+  if (!n && p->flow->unit && p->flow->unit->version >= 11) {
+    if (!strcmp(op, "syscall")) {
+      uint32_t nr = 0, fd = 0;
+      int known = flow_known_word(p, 0, &nr);
+      int console = flow_known_word(p, 7, &fd) && fd < 3;
+      uint64_t pc = lower_text_address(as_here(a) + 2);
+      if (pc > UINT32_MAX) {
+        return as_fail(a, "IR syscall address out of range");
+      }
+      p->terminal = 2;
+      return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_SYSCALL,
+                                           .reg = console ? fd : 255,
+                                           .condition = known,
+                                           .width = 64,
+                                           .operand = ((uint64_t)nr << 32) | pc});
+    }
+    if (!strcmp(op, "hlt") || !strcmp(op, "ud2")) {
+      p->terminal = 1;
+      return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT});
+    }
   }
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
