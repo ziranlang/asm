@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- Direct ZX builds support ARM32 halfword packing, parallel byte extensions and AArch64 conditional comparisons.
 - Speed up compilation and reduce peak memory and ZX size for large GNU and NASM programs by sharing operations and packing operands, jump tables and initialized bytes.
 - Run ARM and Thumb soft-float arithmetic, comparisons and casts with ARM EABI helpers.
 - Read Linux directories from NASM and resume from full-width directory positions.
