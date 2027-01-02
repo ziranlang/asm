@@ -239,3 +239,11 @@ bounded diagnostic prefix copies, the next run measured 174.95, 183.72,
 175.83, 181.86 and 199.66 ms (median 181.86, 12.2% lower). Both produced
 271,364 steps and 110 sections. All 78 Voyager preprocessing inputs matched
 NASM for both elf64 and win64. This measures assembly through linking only.
+
+The production build with f533099 measured 1,032, 437, 394, 421 and 413 ms
+(median 421 ms, median peak 81,316 KiB). The SDK did not rebuild during
+warm-up or measurement. Each image was 1,979,264 bytes with digest prefix
+f209af3258037415. The independent checker counted 179 functions and 87,195
+instructions. Version, help, about, file and exports matched native Linux.
+The production path still uses generated C. The spread of these samples
+precludes attributing the full change from the 625 ms baseline to token lookup.
