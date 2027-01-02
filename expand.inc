@@ -126,15 +126,21 @@ static int gas_expr(const char **text, unsigned minimum, unsigned depth,
                {"^", 4},  {"!", 4},  {"*", 5},  {"/", 5},  {"%", 5}};
 
     p = gas_space(p);
+    /* Most operands end after one number. Match two-byte operators before
+     * their single-byte prefixes, without scanning unrelated strings. */
+    if (!*p || *p == ')') {
+      break;
+    }
     size_t i = 0;
-    while (i < sizeof ops / sizeof *ops && strncmp(p, ops[i].op, strlen(ops[i].op))) {
+    while (i < sizeof ops / sizeof *ops &&
+           (*p != ops[i].op[0] || (ops[i].op[1] && p[1] != ops[i].op[1]))) {
       ++i;
     }
     if (i == sizeof ops / sizeof *ops || ops[i].priority < minimum) {
       break;
     }
     const char *op = ops[i].op;
-    p += strlen(op);
+    p += op[1] ? 2 : 1;
     uint64_t b;
     if (!gas_expr(&p, ops[i].priority + 1, depth + 1, &b)) {
       return 0;
