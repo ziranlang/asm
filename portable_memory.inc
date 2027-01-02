@@ -67,7 +67,9 @@ static int lower_symbol_address(Assembler *a, ziran_elf_symbol s, uint64_t *addr
   } else if (a->nasm && s.section == 0xfff1) {
     /* A forward EQU can still be symbolic when its operand is emitted. */
     *address = s.value;
-  } else if (a->nasm && s.section == 1) {
+  } else if (s.section == 1 &&
+             (a->nasm || (a->portable->flow && a->portable->flow->unit &&
+                          a->portable->flow->unit->version >= 17))) {
     *address = lower_text_address(s.value);
   } else if (a->nasm && !s.section && s.bind == 2) {
     *address = 0;

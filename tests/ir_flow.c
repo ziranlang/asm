@@ -324,7 +324,27 @@ static int aligned_round(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int indirect(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                    const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 11 && !count);
+  assert(s[0].op == ZIRAN_ASM_MOV && s[0].operand > 0x80000000u);
+  assert(s[1].op == ZIRAN_ASM_TARGET && s[1].reg == 10);
+  assert(s[2].op == ZIRAN_ASM_CALL && s[2].operand == 6);
+  assert(s[6].condition == ZIRAN_ASM_TARGET_ABOVE && (uint32_t)s[6].operand == 9);
+  assert(s[9].condition == ZIRAN_ASM_TARGET_EQ &&
+         (s[9].operand >> 32) == s[0].operand && (uint32_t)s[9].operand == 4);
+  return 1;
+}
+
 int main(void) {
+  const char *entry =
+      "global main\nmain: lea r10,[rel dest]\ncall r10\nret\nalias:\ndest: ret\n";
+  ZiranAsmUnit indirect_unit = {16, NULL, indirect};
+  assert(!ziran_asm_unit_x86_64(entry, strlen(entry), 1, &indirect_unit, NULL, 0));
+  indirect_unit.version = 17;
+  assert(ziran_asm_unit_x86_64(entry, strlen(entry), 1, &indirect_unit, NULL, 0));
   const char *round = "global main\nmain: movdqa xmm0,[rsp]\ncvtsd2si "
                       "rax,xmm0\ncvtss2si edx,xmm1\nret\n";
   ZiranAsmUnit rounded = {15, NULL, aligned_round};

@@ -128,8 +128,13 @@ enum {
   ZIRAN_ASM_X87,
   /* Unit v14 adds the high sign word and ZIRAN_ASM_SIGNED on DIV. */
   ZIRAN_ASM_SIGN_HIGH,
-  ZIRAN_ASM_SCAN /* Unit v15, condition is one for reverse. */
+  ZIRAN_ASM_SCAN,  /* Unit v15, condition is one for reverse. */
+  ZIRAN_ASM_TARGET /* Unit v17 snapshots reg before the call pushes a token. */
 };
+
+/* Unit v17 dispatch compares the full saved target with a zero-extended
+ * guest text address in the high operand word. Low word is the step index. */
+enum { ZIRAN_ASM_TARGET_EQ = 20, ZIRAN_ASM_TARGET_ABOVE = 21 };
 
 typedef struct {
   uint32_t operand, line;

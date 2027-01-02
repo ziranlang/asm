@@ -310,6 +310,27 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
+  if (n == 1 && p->flow->unit && p->flow->unit->version >= 17 &&
+      (!strcmp(op, "jmp") || !strcmp(op, "call"))) {
+    Operand x = v[0];
+    if (x.kind == MEM) {
+      Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = 64};
+      if (!flow_memory(a, "mov", tmp, x)) {
+        return 0;
+      }
+      x = tmp;
+    } else if (x.kind != REG || x.width != 64 || (unsigned)x.reg >= 16) {
+      return as_fail(a, "unsupported indirect operand");
+    }
+    p->indirect = 1;
+    p->terminal = *op == 'j';
+    return flow_step(
+               a,
+               (ZiranAsmStep64){.op = ZIRAN_ASM_TARGET, .reg = x.reg, .width = 64}) &&
+           flow_step(
+               a, (ZiranAsmStep64){.op = p->terminal ? ZIRAN_ASM_JUMP : ZIRAN_ASM_CALL,
+                                   .condition = p->terminal ? 16 : 0});
+  }
   if (p->flow->unit && p->flow->unit->version >= 13 &&
       (*op == 'f' || !strcmp(op, "emms"))) {
     return flow_x87(a, op, v, n);
@@ -597,6 +618,8 @@ static int flow_unit(Assembler *a, uint32_t count) {
   return ok;
 }
 
+#include "portable_flow_targets.inc"
+
 static int flow_finish(Assembler *a) {
   Portable *p = a->portable;
   if (p->flow->unit && !lower_memory_layout(a)) {
@@ -621,7 +644,13 @@ static int flow_finish(Assembler *a) {
         disp |= UINT64_MAX << 32;
       }
       uint64_t at = base + disp;
-      if (at > INT32_MAX && at < UINT64_MAX - INT32_MAX) {
+      if (p->flow->unit->version >= 17 && step.op == ZIRAN_ASM_LEA && at > INT32_MAX &&
+          at <= UINT32_MAX && ziran_asm_base(step.operand) < 0 &&
+          ziran_asm_index(step.operand) < 0) {
+        step.op = ZIRAN_ASM_MOV;
+        step.reg |= ZIRAN_ASM_IMMEDIATE;
+        step.operand = at;
+      } else if (at > INT32_MAX && at < UINT64_MAX - INT32_MAX) {
         free(labels);
         return as_fail(a, "IR data displacement out of range");
       }
@@ -640,6 +669,11 @@ static int flow_finish(Assembler *a) {
       return as_fail(a, "missing IR call continuation");
     }
     if (step->op == ZIRAN_ASM_JUMP || step->op == ZIRAN_ASM_CALL) {
+      if (!step->operand && p->indirect && i &&
+          p->steps[i - 1].op == ZIRAN_ASM_TARGET) {
+        step->operand = count + 1;
+        continue;
+      }
       uint32_t target = labels[step->operand];
       if (!target || target > count) {
         free(labels);
@@ -647,6 +681,15 @@ static int flow_finish(Assembler *a) {
       }
       step->operand = target - 1;
     }
+  }
+  if (p->indirect) {
+    p->used = count;
+    if (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT}) ||
+        !flow_targets(a, labels, count)) {
+      free(labels);
+      return 0;
+    }
+    count = p->used;
   }
   free(labels);
   if (!count) {
