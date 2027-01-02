@@ -250,6 +250,9 @@ enum {
   ZIRAN_XMM_SHUFFLE,
   ZIRAN_XMM_EQ_BYTE,
   ZIRAN_XMM_BYTE_MASK,
+  /* Unit v16 marks aligned packed memory and nearest-even conversions. */
+  ZIRAN_XMM_ROUND_INT,
+  ZIRAN_XMM_ALIGNED = 64,
   ZIRAN_XMM_KIND = 63,
   ZIRAN_XMM_INT64 = 64,
   ZIRAN_XMM_GPR = 128

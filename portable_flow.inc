@@ -339,7 +339,8 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   if (n == 2 && p->flow->unit && p->flow->unit->version >= 12 &&
       (v[0].kind == XMM || v[1].kind == XMM || !strcmp(op, "cvttsd2si") ||
-       !strcmp(op, "cvttss2si"))) {
+       !strcmp(op, "cvttss2si") || !strcmp(op, "cvtsd2si") ||
+       !strcmp(op, "cvtss2si"))) {
     return flow_xmm(a, op, v[0], v[1], -1);
   }
   if (!n && p->flow->unit && p->flow->unit->version >= 11) {

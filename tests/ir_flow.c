@@ -313,7 +313,24 @@ static int scanner(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int aligned_round(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 4 && !count);
+  assert(s[0].condition == (ZIRAN_XMM_LOAD | ZIRAN_XMM_ALIGNED));
+  assert(s[1].condition == (ZIRAN_XMM_ROUND_INT | ZIRAN_XMM_INT64));
+  assert(s[2].condition == ZIRAN_XMM_ROUND_INT);
+  return 1;
+}
+
 int main(void) {
+  const char *round = "global main\nmain: movdqa xmm0,[rsp]\ncvtsd2si "
+                      "rax,xmm0\ncvtss2si edx,xmm1\nret\n";
+  ZiranAsmUnit rounded = {15, NULL, aligned_round};
+  assert(!ziran_asm_unit_x86_64(round, strlen(round), 1, &rounded, NULL, 0));
+  rounded.version = 16;
+  assert(ziran_asm_unit_x86_64(round, strlen(round), 1, &rounded, NULL, 0));
   const char *scan = "global main\nmain: pshufd xmm1,xmm1,27\nmovdqu "
                      "xmm0,[rdi+rax]\npcmpeqb xmm0,xmm1\npmovmskb r9d,xmm0\nbsf "
                      "r9d,r9d\nbsr eax,r9d\nmovdqu [rdi],xmm0\nret\n";

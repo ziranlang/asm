@@ -1,4 +1,5 @@
-static int flow_packed_memory(Assembler *a, Operand m, int reg, int store) {
+static int flow_packed_memory(Assembler *a, Operand m, int reg, int store,
+                              int aligned) {
   Operand temp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = 64};
   if (!flow_memory(a, "mov", store ? m : temp, store ? temp : m)) {
     return 0;
@@ -6,6 +7,9 @@ static int flow_packed_memory(Assembler *a, Operand m, int reg, int store) {
   ZiranAsmStep64 *step = a->portable->steps + a->portable->used - 1;
   step->op = ZIRAN_ASM_XMM;
   step->condition = store ? ZIRAN_XMM_STORE : ZIRAN_XMM_LOAD;
+  if (aligned && a->portable->flow->unit->version >= 16) {
+    step->condition |= ZIRAN_XMM_ALIGNED;
+  }
   step->width = 128;
   step->reg = reg;
   return 1;
@@ -43,6 +47,8 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
              {"orps", ZIRAN_XMM_OR, 128},
              {"cvtsi2sd", ZIRAN_XMM_FROM_INT, 64},
              {"cvtsi2ss", ZIRAN_XMM_FROM_INT, 32},
+             {"cvtsd2si", ZIRAN_XMM_ROUND_INT, 64},
+             {"cvtss2si", ZIRAN_XMM_ROUND_INT, 32},
              {"cvttsd2si", ZIRAN_XMM_TRUNC, 64},
              {"cvttss2si", ZIRAN_XMM_TRUNC, 32},
              {"cvtsd2ss", ZIRAN_XMM_CONVERT, 32},
@@ -81,6 +87,8 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     return as_fail(a, "unsupported IR vector form");
   }
   if (bits == 128) {
+    int aligned =
+        !strcmp(op, "movdqa") || !strcmp(op, "movaps") || !strcmp(op, "movapd");
     int extended = a->portable->flow->unit->version >= 15;
     if (!extended && (kind >= ZIRAN_XMM_LOAD || d.kind != XMM || s.kind != XMM)) {
       return as_fail(a, "unsupported packed IR form");
@@ -94,7 +102,7 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
                                            .condition = kind});
     }
     if (kind == ZIRAN_XMM_COPY && d.kind == MEM && s.kind == XMM) {
-      return flow_packed_memory(a, d, s.reg, 1);
+      return flow_packed_memory(a, d, s.reg, 1, aligned);
     }
     if (d.kind != XMM || (s.kind != XMM && s.kind != MEM) ||
         kind == ZIRAN_XMM_BYTE_MASK || (kind == ZIRAN_XMM_SHUFFLE && shuffle < 0)) {
@@ -102,9 +110,9 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     }
     if (s.kind == MEM) {
       if (kind == ZIRAN_XMM_COPY) {
-        return flow_packed_memory(a, s, d.reg, 0);
+        return flow_packed_memory(a, s, d.reg, 0, aligned);
       }
-      if (!flow_packed_memory(a, s, 16, 0)) {
+      if (!flow_packed_memory(a, s, 16, 0, 1)) {
         return 0;
       }
       s.reg = 16;
@@ -132,7 +140,11 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
   unsigned input = kind == ZIRAN_XMM_CONVERT    ? 96 - bits
                    : kind == ZIRAN_XMM_FROM_INT ? (unsigned)s.width
                                                 : bits;
-  unsigned integer = kind == ZIRAN_XMM_TRUNC ? (unsigned)d.width : input;
+  if (kind == ZIRAN_XMM_ROUND_INT && a->portable->flow->unit->version < 16) {
+    return as_fail(a, "unsupported IR rounded conversion");
+  }
+  int to_int = kind == ZIRAN_XMM_TRUNC || kind == ZIRAN_XMM_ROUND_INT;
+  unsigned integer = to_int ? (unsigned)d.width : input;
   if (bits != 128 && (integer != 32 && integer != 64)) {
     return as_fail(a, "unsupported IR scalar width");
   }
@@ -144,15 +156,13 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     s = temp;
   }
   Operand target = store ? temp : d;
-  if ((target.kind == REG) != (kind == ZIRAN_XMM_EXTRACT || kind == ZIRAN_XMM_TRUNC) ||
+  if ((target.kind == REG) != (kind == ZIRAN_XMM_EXTRACT || to_int) ||
       (target.kind != REG && target.kind != XMM) || (s.kind != REG && s.kind != XMM)) {
     return as_fail(a, "unsupported IR scalar operands");
   }
   unsigned variant =
       kind | (s.kind == REG ? ZIRAN_XMM_GPR : 0) |
-      ((kind == ZIRAN_XMM_TRUNC || kind == ZIRAN_XMM_FROM_INT) && integer == 64
-           ? ZIRAN_XMM_INT64
-           : 0);
+      ((to_int || kind == ZIRAN_XMM_FROM_INT) && integer == 64 ? ZIRAN_XMM_INT64 : 0);
   if (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_XMM,
                                      .reg = target.reg,
                                      .operand = s.reg,
