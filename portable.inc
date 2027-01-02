@@ -5,6 +5,8 @@
 
 typedef struct Portable {
   GasBuffer code;
+  const ZiranAsmIr *ir;
+  uint32_t registers[16];
   size_t text_end;
   unsigned entry, calls;
   int compact, terminal, stack, vectors, floating, division, memory, indirect;
@@ -91,6 +93,19 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
 }
 
 static int lower_label(Assembler *a, unsigned id) {
+  Portable *p = a->portable;
+  if (p->ir) {
+    if (p->entry || strcmp(a->symbols[id - 1].name, "main")) {
+      return as_fail(a, "expected a single main label in scalar IR");
+    }
+    p->entry = id;
+    uint32_t zero = p->ir->constant_i32(p->ir->context, 0);
+    for (unsigned i = 0; i < 16; ++i) {
+      p->registers[i] = zero;
+    }
+    p->registers[4] = p->ir->constant_i32(p->ir->context, 32768);
+    return zero != UINT32_MAX && p->registers[4] != UINT32_MAX;
+  }
   return lower_emit(a, "L%u:;\n\f", id);
 }
 
@@ -98,6 +113,9 @@ static int lower_label(Assembler *a, unsigned id) {
 enum { ZX_BRANCH_TARGET = 0x20000, ZX_CALL_TARGET };
 
 static int lower_branch(Assembler *a, const char *op, Operand target) {
+  if (a->portable->ir) {
+    return as_fail(a, "unsupported scalar IR branch");
+  }
   if (!target.symbol || target.value || target.width == 16) {
     return as_fail(a, "ZX branches require a local label without an offset");
   }
@@ -535,8 +553,44 @@ static int lower_instruction(Assembler *a, const char *op, Operand *v, int n) {
   return lower_arithmetic(a, op, d, n);
 }
 
+/* All reads in this slice are 32-bit. Upper halves and flags are dead
+ * because instructions that can observe them are rejected at this entry. */
+static int lower_scalar_ir(Assembler *a, const char *op, Operand *v, int n) {
+  Portable *p = a->portable;
+  const ZiranAsmIr *ir = p->ir;
+  if (!p->entry || p->terminal) {
+    return as_fail(a, "instruction outside scalar IR main");
+  }
+  if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
+    p->terminal = 1;
+    return ir->return_i32(ir->context, p->registers[0]);
+  }
+  Operand d = v[0], s = v[1];
+  if (n != 2 || d.kind != REG || d.width != 32 || (unsigned)d.reg >= 16 || s.symbol ||
+      (s.kind != IMM && (s.kind != REG || s.width != 32 || (unsigned)s.reg >= 16))) {
+    return as_fail(a, "unsupported scalar IR operands");
+  }
+  uint32_t value = s.kind == IMM ? ir->constant_i32(ir->context, (uint32_t)s.value)
+                                 : p->registers[s.reg];
+  if (value == UINT32_MAX) {
+    return 0;
+  }
+  if (!strcmp(op, "add")) {
+    value = ir->add_i32(ir->context, p->registers[d.reg], value);
+  } else if (!strcmp(op, "sub")) {
+    value = ir->sub_i32(ir->context, p->registers[d.reg], value);
+  } else if (strcmp(op, "mov")) {
+    return as_fail(a, "unsupported scalar IR operation");
+  }
+  p->registers[d.reg] = value;
+  return value != UINT32_MAX;
+}
+
 /* Memory XCHG always locks, with or without an explicit prefix. */
 static int lower_prefixed(Assembler *a, const char *op, Operand *v, int n, int lock) {
+  if (a->portable->ir) {
+    return !lock && lower_scalar_ir(a, op, v, n);
+  }
   if (!lock &&
       !(n == 2 && !strcmp(op, "xchg") && (v[0].kind == MEM || v[1].kind == MEM))) {
     return lower_instruction(a, op, v, n);

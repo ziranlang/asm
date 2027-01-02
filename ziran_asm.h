@@ -2,6 +2,7 @@
 #define ZIRAN_ASM_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifndef ZIRAN_ASM_API
 #define ZIRAN_ASM_API
@@ -61,5 +62,21 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
  * returned string with free(). Unsupported instructions fail during parsing. */
 ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,
                                          char **program, char *error, size_t capacity);
+
+/* Direct scalar producer. The caller opens a parameterless i32 function
+ * and discards it on error. Handles belong to that function. UINT32_MAX
+ * signals a failed definition. No generated source is returned or parsed.
+ * Currently accepts one main with 32-bit mov/add/sub and ret. */
+typedef struct {
+  void *context;
+  uint32_t (*constant_i32)(void *, uint32_t bits);
+  uint32_t (*add_i32)(void *, uint32_t left, uint32_t right);
+  uint32_t (*sub_i32)(void *, uint32_t left, uint32_t right);
+  int (*return_i32)(void *, uint32_t value);
+} ZiranAsmIr;
+
+ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int intel,
+                                      const ZiranAsmIr *ir, char *error,
+                                      size_t capacity);
 
 #endif

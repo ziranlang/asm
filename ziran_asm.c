@@ -1837,14 +1837,15 @@ static int nasm_prologue(const char *source, size_t length) {
 
 static int as_assemble(const char *source, size_t length, unsigned char **object,
                        size_t *size, char *error, size_t capacity, int coff,
-                       char **program, int intel, const ZiranAsmIncludes *includes) {
+                       char **program, int intel, const ZiranAsmIncludes *includes,
+                       const ZiranAsmIr *ir) {
   if (object) {
     *object = NULL;
   }
   if (size) {
     *size = 0;
   }
-  if (!program && (!object || !size)) {
+  if (!ir && !program && (!object || !size)) {
     if (error && capacity) {
       snprintf(error, capacity, "missing object output");
     }
@@ -1873,7 +1874,8 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   unsigned line = 0;
   int ok = a.section != 0;
   Portable portable = {0};
-  if (ok && program) {
+  if (ok && (program || ir)) {
+    portable.ir = ir;
     a.portable = &portable;
   }
   NasmLiteralCursor cursor = {0};
@@ -1900,7 +1902,11 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   if (ok && program) {
     ok = lower_finish(&a, program, 0);
   }
-  if (ok && !program) {
+  if (ok && ir) {
+    ok = (portable.entry && portable.terminal && !portable.code.len) ||
+         as_fail(&a, "incomplete scalar IR main");
+  }
+  if (ok && !program && !ir) {
     ziran_elf_object model = {a.sections.items, a.sections.count, a.symbols, a.nsym,
                               a.relocs,         a.nrel,           0};
     ok = coff ? as_coff_write(&model, object, size, error, capacity)
@@ -1926,13 +1932,15 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
 ZIRAN_ASM_API int ziran_asm_x86_64(const char *source, size_t length,
                                    unsigned char **object, size_t *size, char *error,
                                    size_t capacity) {
-  return as_assemble(source, length, object, size, error, capacity, 0, NULL, 0, NULL);
+  return as_assemble(source, length, object, size, error, capacity, 0, NULL, 0, NULL,
+                     NULL);
 }
 
 ZIRAN_ASM_API int ziran_asm_coff_x86_64(const char *source, size_t length,
                                         unsigned char **object, size_t *size,
                                         char *error, size_t capacity) {
-  return as_assemble(source, length, object, size, error, capacity, 1, NULL, 0, NULL);
+  return as_assemble(source, length, object, size, error, capacity, 1, NULL, 0, NULL,
+                     NULL);
 }
 
 ZIRAN_ASM_API int ziran_asm_lower_x86_64(const char *source, size_t length, int intel,
@@ -1963,7 +1971,17 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
     }
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, program, intel,
-                     includes);
+                     includes, NULL);
+}
+
+ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int intel,
+                                      const ZiranAsmIr *ir, char *error,
+                                      size_t capacity) {
+  if (!ir || !ir->constant_i32 || !ir->add_i32 || !ir->sub_i32 || !ir->return_i32) {
+    return 0;
+  }
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
+                     ir);
 }
 
 #include "nasm_link.inc"
