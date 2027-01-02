@@ -52,3 +52,32 @@ time 17.48 ms, previously 16.51 ms. With `--headless --text voyager://about`
 the median was 49.03 ms, previously 45.90 ms. Each sample used a temporary
 home and XDG directories with captured output. These small, separately timed
 samples include process startup and exit and do not establish rendering speed.
+
+## Shared SSA builder and assembly fragment processing
+
+Voyager `cedf349` used the same 63 Linux sources. The initial assembly
+revision was `9e60db7`. The final batches used `9494a8d` with compiler
+changes through `7f7525d0`. Other SDK development continued during these
+measurements, including C99 alignment changes. The script excludes batches
+that rebuilt the compiler during measurement. Busy-host variation and other
+SDK changes prevent isolating the speedup of any individual commit.
+
+| Batch | Elapsed milliseconds | Largest process peak in KiB |
+| --- | --- | --- |
+| Before | 625, 626, 625, 622, 614 | 80296, 80204, 79476, 79792, 79652 |
+| After 1 | 589, 531, 506, 555, 534 | 80460, 79852, 78652, 77712, 76512 |
+| After 2 | 546, 525, 522, 519, 533 | 76096, 77332, 77264, 76056, 77472 |
+| After 3 | 759, 638, 665, 680, 711 | 78488, 77640, 78112, 79028, 76792 |
+
+The median of the three after-batch medians was 534 ms and 78,112 KiB.
+The initial batch medians were 625 ms and 79,792 KiB. The slowest final
+batch had a 680 ms median. The complete build remains above 62.5 ms.
+The production assembly path still uses generated C. The direct scalar
+producer is tested separately and contributed no speedup to this build.
+
+The image stayed at 1,976,920 bytes, 177 functions and 86,899 instructions.
+Its SHA-256 was `bb7747b2fb2e112b9dce04e646f7dfca75c1afaff0733ac564b154768886680f`.
+The independent image checker and Voyager Linux reference checks passed.
+Seven launches after warm-up with isolated home and XDG directories gave
+medians of 19.93 ms for `--version` and 49.26 ms for `--headless --text
+voyager://about`. No paired launch baseline was collected in this run.
