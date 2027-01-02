@@ -349,7 +349,7 @@ static size_t nasm_byte_row(const char *p, unsigned char *bytes, size_t limit) {
 /* A linked unit often repeats the same register and stack operations. Keep
  * indices into its append-only step array, never pointers across growth.
  * Only fully expanded, constant-folded instructions can be compared here. */
-enum { NASM_PATTERNS = 4096 };
+enum { NASM_PATTERNS = 8192 };
 
 typedef struct NasmPattern {
   uint32_t first;
