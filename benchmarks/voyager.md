@@ -148,3 +148,30 @@ passed the production Linux integration check after indexing. A separate
 compiler profile reported 434.4 ms of discovery self-time, 18.8 ms lexing,
 8.1 ms preprocessing, 18.4 ms parsing, 45.0 ms lowering C, 12.2 ms cleaning
 SSA and 15.0 ms verifying the image.
+
+## NASM expansion and shared checkout variance
+
+In a six-run `-pg` probe of the 63 inputs before `099a853`, gprof counted
+24,163,800 token scans, 6,152,340 macro lookups and 31,881,252 buffer appends.
+The assembly module emitted 3,664,755 bytes of C per run. The next change
+batches unchanged text and skips impossible lookups. Preprocessing matched
+NASM for 78 files under both elf64 and win64. Full production measurements
+on the busy shared machine varied substantially.
+
+| Batch | Full builds in milliseconds | Largest process peak in KiB |
+| --- | --- | --- |
+| 1 | 1561, 1611, 1438, 1274, 1097 | 76448, 76952, 76436, 76416, 76068 |
+| 2 | 1044, 1561, 1227, 1687, 891 | 75732, 76436, 75560, 76388, 76472 |
+| 3 | 640, 698, 568, 838, 762 | 76944, 76488, 77248, 76424, 76104 |
+| 4 | 3298, 3583, 3524, 2608, 3507 | 75308, 75904, 74860, 75676, 75572 |
+| 5 | 582, 611, 575, 671, 663 | 79912, 80184, 79708, 80120, 79804 |
+
+Batches 1–3 retained `bb7747b2fb2e112b`. The SDK rebuilt during batch 4's
+warm-up. Batches 4 and 5 produced SHA-256
+`7a3cba3e9cd798f0ea1fcfa5c3bf6f4f49df5e7008eed95df2b1b77cb9ec4e25`.
+The exact reason for the digest change remains unresolved. Concurrent
+changes in the shared compiler prevent attribution. The new image retained
+1,976,920 bytes, 177 functions and 86,899 instructions and passed version,
+help, about, file and export comparisons with native Linux. Final medians
+were 611 ms wall, 611 ms child CPU and 79,912 KiB. The spread across all
+five batches prevents a reliable speedup claim against the 625 ms baseline.
