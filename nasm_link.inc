@@ -126,8 +126,17 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
     }
   }
   Portable *p = a->portable;
-  if (p->patterns && length && length <= sizeof p->patterns->text && a->section == 1 &&
-      a->intel && a->mode == 64 && p->entry) {
+  if (p->patterns && a->section == 1 && a->intel && a->mode == 64 && p->entry) {
+    if (length >= 14 && line[length - 1] == ']' &&
+        (!memcmp(line, "lea ", 4) || !memcmp(line, "mov ", 4))) {
+      int result = nasm_relative_load(a, line, length, 0);
+      if (result >= 0) {
+        return result;
+      }
+    }
+    if (!length || length > sizeof p->patterns->text) {
+      return nasm_data_statement(a, line);
+    }
     NasmPattern *slot = nasm_pattern(p, line, length);
     if (slot->scope == p->pattern_scope && slot->length == length &&
         !memcmp(line, slot->text, length)) {
@@ -145,6 +154,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
   ++a->portable->pattern_scope;
   size_t previous = a->nsym;
   as_names_clear(&a->names);
+  memset(a->equ_lengths, 0, sizeof a->equ_lengths);
   for (NasmDeclaration *d = list->head; d; d = d->next) {
     d->id = as_names_find(globals, a->symbols, NULL, 0, d->name, strlen(d->name));
     if (!d->id) {
@@ -158,6 +168,9 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
       if (d->exported) {
         snprintf(detail, capacity, "duplicate global: %s", d->name);
         return 0;
+      }
+      if (sym->section == 0xfff1) {
+        a->equ_lengths[*d->name & 31] |= UINT64_C(1) << (strlen(d->name) & 63);
       }
       d->defined = 1;
     }

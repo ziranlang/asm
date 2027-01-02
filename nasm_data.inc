@@ -111,8 +111,8 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
     }
     /* Only an EQU can replace a lone identifier. Filter common register and
      * mnemonic misses by first byte and length, including the scope of a
-     * local name. Differences always need the full symbol lookup. Keep the
-     * filter across units for imported constants. Collisions only cost a probe. */
+     * local name. Differences always need the full symbol lookup. The filter
+     * includes imported constants. Collisions only cost a probe. */
     const char *minus = gas_space(end);
     if (*minus != '-' && !nasm_maybe_equ(a, p, (size_t)(end - p))) {
       p = end;
@@ -390,9 +390,10 @@ static int nasm_replay(Assembler *a, const NasmPattern *slot) {
 }
 
 /* A register loaded from [rel name] needs the same symbol for the portable
- * address and native displacement. Bind it once after NASM constant folding.
+ * address and native displacement. Only bypass folding for plain identifiers
+ * with no possible EQU substitution, including the mnemonic and registers.
  * Return -1 without changing the input for other addressing forms. */
-static int nasm_relative_load(Assembler *a, char *line, size_t length) {
+static int nasm_relative_load(Assembler *a, char *line, size_t length, int folded) {
   char *reg = line + 4, *comma = (char *)nasm_token(reg);
   if (*comma != ',') {
     return -1;
@@ -402,6 +403,10 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length) {
     return -1;
   }
   char *name = address + 5, *close = line + length - 1;
+  if (!folded && (nasm_maybe_equ(a, line, 3) || nasm_maybe_equ(a, reg, comma - reg) ||
+                  nasm_maybe_equ(a, "rel", 3) || nasm_maybe_equ(a, name, close - name))) {
+    return -1;
+  }
   Operand d = as_empty(), m = as_empty();
   *comma = *close = 0;
   int valid = as_register(reg, &d) && d.kind == REG && d.width >= 32 &&
@@ -412,7 +417,7 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length) {
     *close = ']';
     return -1;
   }
-  unsigned id = as_label(a, name, 0);
+  unsigned id = as_intern(a, name, close - name, *name == '.' && name[1] != '.');
   if (!id) {
     return as_fail(a, "invalid operand");
   }
@@ -421,16 +426,13 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length) {
   m.base = 16;
   m.symbol = a->symbols[id - 1].name;
   const char *op = *line == 'l' ? "lea" : "mov";
-  unsigned char bytes[16];
-  X86Output out = {bytes, 0, -1, -1, 64, 64, 1};
-  if (!x86_scalar(&out, op, d, m, as_empty(), x86_alu_digit(op)) || out.disp < 0 ||
-      out.disp + 4 != out.n) {
-    return as_fail(a, "invalid relative load");
-  }
+  /* MOV and LEA with RIP-relative disp32 each have one opcode and a
+   * ModR/M byte. REX.W selects 64 bits and REX.R extends the destination. */
+  size_t disp = 2 + (d.width == 64 || d.reg >= 8);
   a->portable->terminal = 0;
   if (!flow_memory_bound(a, op, d, m, id) ||
-      !as_fix(a, id, RX_PC32, as_here(a) + out.disp, -4) ||
-      !as_emit(a, NULL, out.n, 0)) {
+      !as_fix(a, id, RX_PC32, as_here(a) + disp, -4) ||
+      !as_emit(a, NULL, disp + 4, 0)) {
     return 0;
   }
   a->portable->text_end = as_here(a);
@@ -533,7 +535,7 @@ static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   size_t length = strlen(line);
   if (length >= 14 && line[length - 1] == ']' &&
       (!memcmp(line, "lea ", 4) || !memcmp(line, "mov ", 4))) {
-    int result = nasm_relative_load(a, line, length);
+    int result = nasm_relative_load(a, line, length, 1);
     if (result >= 0) {
       return result;
     }

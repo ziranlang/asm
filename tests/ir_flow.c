@@ -776,6 +776,24 @@ static void check_relative_loads(void) {
     fprintf(stderr, "%s\n", error);
     assert(0);
   }
+  /* An imported absolute name can shadow any token of a relative load.
+   * The direct path must let normal constant folding reject these inputs. */
+  const char *bad[] = {"mov", "eax", "rel"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    char provider[128], user[128];
+    snprintf(provider, sizeof provider,
+             "global %s,datum\n%s equ 42\n"
+             "section .data\ndatum: dd 42\n",
+             bad[i], bad[i]);
+    snprintf(user, sizeof user,
+             "global main\nextern %s,datum\n"
+             "main: mov eax,[rel datum]\nret\n",
+             bad[i]);
+    inputs[0] = (ZiranNasmSource){provider, strlen(provider), NULL};
+    inputs[1] = (ZiranNasmSource){user, strlen(user), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+    assert(strstr(error, "mov eax,[rel datum]"));
+  }
   assert(emitted == 1);
 }
 
