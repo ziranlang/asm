@@ -371,6 +371,44 @@ static unsigned shared_branch_width(GasBuffer fragments, unsigned calls) {
   return bound < (1u << 24) ? 3 : 4;
 }
 
+/* Repeated complete fragments have identical rows once symbol layout is
+ * fixed. Borrow the input spelling until the end of this pass. Copy only
+ * short rows without label, branch-patch or continuation side effects. */
+typedef struct {
+  const char *fragment;
+  unsigned char size;
+  char bytes[15];
+} SharedRow;
+
+static int shared_repeat(Assembler *a, SharedBody *s, SharedRow *cache, char *text,
+                         size_t length) {
+  if (!length || *text == 'L') {
+    return shared_fragment(a, s, text);
+  }
+  /* Sample both ends for the lookup, then check the entire spelling. */
+  unsigned hash = (unsigned)length;
+  for (size_t i = 0; i < length && i < 16; ++i) {
+    hash = hash * 31 + (unsigned char)text[i];
+    hash = hash * 31 + (unsigned char)text[length - 1 - i];
+  }
+  SharedRow *row = cache + ((hash ^ (hash >> 16)) & 4095);
+  if (row->fragment && !strcmp(row->fragment, text)) {
+    return gas_append(&s->rows, row->bytes, row->size);
+  }
+  size_t start = s->rows.len, patches = s->patches.len;
+  if (!shared_fragment(a, s, text)) {
+    return 0;
+  }
+  size_t bytes = s->rows.len - start;
+  if (bytes && bytes <= sizeof row->bytes && patches == s->patches.len &&
+      !memchr(text, 'C', length)) {
+    row->fragment = text;
+    row->size = (unsigned char)bytes;
+    memcpy(row->bytes, s->rows.data + start, bytes);
+  }
+  return 1;
+}
+
 static int lower_shared(Assembler *a, GasBuffer *input, int process) {
   GasBuffer body = *input;
   *input = (GasBuffer){0};
@@ -384,7 +422,8 @@ static int lower_shared(Assembler *a, GasBuffer *input, int process) {
   /* Consume the original fragments in place. A direct call owns exactly
    * one newline placeholder. Expand only that fragment, never a second
    * program-sized string. Relocations are ordered by source position. */
-  int ok = s.buckets && s.targets && s.returns;
+  SharedRow *cache = calloc(4096, sizeof *cache);
+  int ok = cache && s.buckets && s.targets && s.returns;
   size_t rel = 0;
   for (char *b = body.data; ok && b && *b;) {
     char *next = strchr(b, '\f');
@@ -399,13 +438,14 @@ static int lower_shared(Assembler *a, GasBuffer *input, int process) {
       ok = b[0] == '\n' && !b[1] && lower_call(a, &a->relocs[rel++], call) &&
            shared_fragment(a, &s, call);
     } else {
-      ok = shared_fragment(a, &s, b);
+      ok = shared_repeat(a, &s, cache, b, next ? (size_t)(next - b - 1) : strlen(b));
     }
     b = next;
   }
   for (; ok && rel < a->nrel; ++rel) {
     ok = a->relocs[rel].type != ZX_CALL_TARGET;
   }
+  free(cache);
   free(body.data);
   if (ok) {
     /* Rows now own all operands and arms own their template text. */
