@@ -30,6 +30,8 @@ typedef struct NasmDef {
   char name[];
 } NasmDef;
 
+enum { NASM_DEFINE = 1, NASM_MACRO = 2, NASM_BOUNDARY = 4 };
+
 typedef struct {
   NasmDef *table[1024];
   unsigned char initial[256];
@@ -317,7 +319,7 @@ static NasmDef *nasm_define(NasmState *s, const char *name, size_t n,
   }
   *link = d;
   /* Undefinition may leave a false positive. The exact lookup still decides. */
-  s->initial[(unsigned char)*name] |= value ? 1 : 2;
+  s->initial[(unsigned char)*name] |= value ? NASM_DEFINE : NASM_MACRO;
   return d;
 }
 
@@ -368,7 +370,7 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
       const char *end = nasm_token(p);
       if (end != p) {
         q = end;
-        if (s->initial[(unsigned char)*p] & 1) {
+        if (s->initial[(unsigned char)*p] & NASM_DEFINE) {
           NasmDef *d = *nasm_lookup(s, p, (size_t)(q - p), 0);
           if (d) {
             if (++s->steps > GAS_STEPS || !gas_append(b, start, p - start) ||
@@ -605,7 +607,7 @@ static int nasm_statement(NasmState *s, char *line, unsigned depth) {
   if (!*name) {
     return 1;
   }
-  NasmDef *d = (s->initial[(unsigned char)*name] & 2)
+  NasmDef *d = (s->initial[(unsigned char)*name] & NASM_MACRO)
                    ? *nasm_lookup(s, name, (size_t)(q - name), 1)
                    : NULL;
   if (!d || (*q && *q != ' ')) {
@@ -643,10 +645,28 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
   const char *line = "";
   while (p < end) {
     line = p;
-    p = gas_next(p);
     if (++s->steps > GAS_STEPS) {
       goto fail;
     }
+    /* Normalized input already has balanced strings and no outer padding.
+     * A macro can only start the line or follow a label. Scan to the first
+     * possible substitution, label, directive or terminator. False positives
+     * (including inside strings) go through the full parser from line. */
+    if (active && !call &&
+        !(s->initial[(unsigned char)*line] & (NASM_MACRO | NASM_BOUNDARY))) {
+      while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_BOUNDARY))) {
+        ++p;
+      }
+      if (!*p) {
+        ++p;
+        if (!gas_append(&s->output, line, p - line)) {
+          goto fail;
+        }
+        s->output.data[s->output.len - 1] = '\n';
+        continue;
+      }
+    }
+    p = gas_next(p);
     params.len = expanded.len = 0;
     if (call) {
       if (!nasm_subst(s, &params, line, call, 0)) {
@@ -749,6 +769,7 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
                                const ZiranAsmIncludes *includes, char **out,
                                char *error, size_t capacity) {
   NasmState s = {0};
+  s.initial[0] = s.initial[':'] = s.initial['%'] = NASM_BOUNDARY;
   s.headers = headers;
   s.includes = includes;
   s.path = includes ? includes->path : NULL;

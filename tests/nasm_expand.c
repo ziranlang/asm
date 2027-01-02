@@ -63,6 +63,10 @@ int main(int argc, char **argv) {
     return !ok;
   }
   check("", "");
+  check(
+      "  mov eax,1 ; plain\n%define K 42\n%macro emit 0\nmov ebx,K\n%endmacro\n"
+      "emit\nlabel: emit\n%if 0\nmov eax,9\n%endif\nmov ecx,K\ndb 'K:%',`plain`\nret",
+      "mov eax,1\nmov ebx,42\nlabel:\nmov ebx,42\nmov ecx,42\ndb 'K:%',`plain`\nret\n");
   check("%define MASK 0x08\nand al, ~MASK", "and al, ~0x08\n");
   check("%ifndef ABI\r\n%define ABI\n%define H (A + B)\n%define A 30\n%define B "
         "44\n%endif\n%ifndef ABI\n%error duplicate\n%endif\nmov eax, H ; H\n",
