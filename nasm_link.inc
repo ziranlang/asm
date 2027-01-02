@@ -88,9 +88,11 @@ static const char *nasm_declarations(char *lines, NasmDeclarations *list) {
   return NULL;
 }
 
-/* Bypass directive parsing only for a bare symbolic transfer. Registers,
- * numeric targets and names with possible EQU bindings need normal parsing. */
-static int nasm_link_statement(Assembler *a, char *line, size_t length) {
+/* Preserve the line on both success and failure. Return -1 to request
+ * ordinary parsing, carrying any pattern miss into that parser. */
+static int nasm_link_statement(Assembler *a, char *line, size_t length,
+                               NasmPattern **candidate) {
+  /* Registers, numeric targets and possible EQU bindings need parsing. */
   int call = length > 5 && !memcmp(line, "call ", 5);
   if ((*line == 'j' || call) && a->measure_text && a->section == 1 && a->intel &&
       a->mode == 64) {
@@ -106,6 +108,7 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
                    !nasm_keyword(name, "equ") && strcmp(name, "far")))) {
       *end = 0;
       int cc = call ? -1 : !strcmp(line, "jmp") ? 16 : x86_condition(line + 1);
+      *end = ' ';
       if (call || cc >= 0) {
         /* Unprefixed symbolic transfers in long mode use rel32. Only Jcc
          * has a two-byte opcode. No native instruction bytes are retained. */
@@ -122,7 +125,6 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
         a->portable->text_end = as_here(a);
         return 1;
       }
-      *end = ' ';
     }
   }
   Portable *p = a->portable;
@@ -135,16 +137,16 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
       }
     }
     if (!length || length > sizeof p->patterns->text) {
-      return nasm_data_statement(a, line);
+      return -1;
     }
     NasmPattern *slot = nasm_pattern(p, line, length);
     if (slot->scope == p->pattern_scope && slot->length == length &&
         !memcmp(line, slot->text, length)) {
       return nasm_replay(a, slot);
     }
-    return nasm_parse_statement(a, line, slot);
+    *candidate = slot;
   }
-  return nasm_data_statement(a, line);
+  return -1;
 }
 
 static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations *list,
@@ -187,22 +189,25 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
   for (char *p = lines; p < lines + length;) {
     char *next = p + strlen(p) + 1;
     a->portable->line = ++number;
-    /* The statement parser mutates its input. Retain only the diagnostic
-     * prefix and defer formatting until a statement actually fails. */
+    /* Transfers, relative loads and pattern hits preserve their spelling.
+     * Save the diagnostic prefix only when the mutable parser needs it. */
+    size_t size = (size_t)(next - p - 1);
+    int literal = cursor.section || (size && next[-2] == ':');
+    NasmPattern *candidate = NULL;
+    int ok = literal ? -1 : nasm_link_statement(a, p, size, &candidate);
     char original[125];
-    size_t prefix = (size_t)(next - p - 1);
-    if (prefix >= sizeof original) {
-      prefix = sizeof original - 1;
+    if (ok > 0) {
+      p = next;
+      continue;
     }
+    size_t prefix = size < sizeof original ? size : sizeof original - 1;
     memcpy(original, p, prefix);
     original[prefix] = 0;
-    /* The expander splits labels onto their own lines. Outside a literal
-     * pool only a final colon can start one. Reuse the known line boundary
-     * instead of scanning the mnemonic twice for every instruction. */
-    int literal = cursor.section || (next > p + 1 && next[-2] == ':');
-    int ok = literal ? nasm_literal_statement(a, &cursor, p,
-                                              next < lines + length ? next : NULL)
-                     : nasm_link_statement(a, p, (size_t)(next - p - 1));
+    if (ok < 0) {
+      ok = literal ? nasm_literal_statement(a, &cursor, p,
+                                            next < lines + length ? next : NULL)
+                   : nasm_parse_statement(a, p, candidate);
+    }
     if (!ok) {
       snprintf(detail, capacity, "expanded line %u: %s: %s", number,
                a->reason ? a->reason : "invalid statement", original);
@@ -278,7 +283,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
 
 /* The caller expands a bounded group of inputs while the consumer owns
  * all symbol, section and instruction state for the preceding group. */
-enum { NASM_BATCH_FILES = 8, NASM_BATCH_TARGET = 128 * 1024 };
+enum { NASM_BATCH_FILES = 8, NASM_BATCH_TARGET = 160 * 1024 };
 
 typedef struct {
   const ZiranNasmSource *sources;

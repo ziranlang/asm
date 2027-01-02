@@ -418,6 +418,8 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length, int folde
     return -1;
   }
   unsigned id = as_intern(a, name, close - name, *name == '.' && name[1] != '.');
+  *comma = ',';
+  *close = ']';
   if (!id) {
     return as_fail(a, "invalid operand");
   }

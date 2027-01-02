@@ -568,6 +568,13 @@ static void check_pattern_bindings(void) {
   ZiranAsmUnit unit = {33, &emitted, pattern_bindings};
   char error[256];
   assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  /* Replays and bare transfers need no diagnostic buffer. A later parser
+   * error must still report its own original operands and expanded line. */
+  const char *bad = "global main\nmain:\nmov eax,ebx\nmov eax,ebx\n"
+                    "jmp .next\n.next:\nadd eax,1,2\nret\n";
+  inputs[0] = (ZiranNasmSource){bad, strlen(bad), NULL};
+  assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  assert(strstr(error, "expanded line 7:") && strstr(error, "add eax,1,2"));
   assert(emitted == 1);
 }
 
