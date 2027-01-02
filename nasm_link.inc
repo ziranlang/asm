@@ -105,7 +105,8 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
       if (call || cc >= 0) {
         /* Unprefixed symbolic transfers in long mode use rel32. Only Jcc
          * has a two-byte opcode. No native instruction bytes are retained. */
-        unsigned id = as_label(a, name, 0);
+        unsigned id =
+            as_intern(a, name, length - (name - line), *name == '.' && name[1] != '.');
         if (!id) {
           return as_fail(a, "invalid operand");
         }

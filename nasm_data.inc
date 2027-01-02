@@ -40,7 +40,7 @@ static int nasm_width(const char *p, int *reserve) {
 
 static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t n) {
   size_t prefix =
-      n && name[0] == '.' && name[1] != '.' && a->scope ? strlen(a->scope) : 0;
+      n && name[0] == '.' && name[1] != '.' && a->scope ? a->scope_length : 0;
   unsigned id = as_names_find(&a->names, a->symbols, a->scope, prefix, name, n);
   return id && a->symbols[id - 1].section ? &a->symbols[id - 1] : NULL;
 }
@@ -48,7 +48,7 @@ static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t
 static inline int nasm_maybe_equ(const Assembler *a, const char *p, size_t length) {
   const char *scope = *p == '.' && p[1] != '.' ? a->scope : NULL;
   if (scope) {
-    length += strlen(scope);
+    length += a->scope_length;
   }
   unsigned first = (scope ? *scope : *p) & 31;
   return (a->equ_lengths[first] >> (length & 63)) & 1;

@@ -57,6 +57,8 @@ typedef struct {
   AsmSEH seh;
   int intel, mode, coff, nasm, measure_text;
   const char *scope;
+  size_t scope_length;
+  uint32_t scope_hash;
   struct Portable *portable;
   const char *reason;
 } Assembler;
@@ -144,18 +146,17 @@ static int as_ident(const char *s) {
   return 1;
 }
 
-/* Probe a scoped label as two slices. Only a new symbol needs its full name. */
-static unsigned as_scoped_symbol(Assembler *a, const char *scope, size_t prefix,
-                                 const char *name) {
-  if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
-    return 0;
-  }
-  size_t length = strlen(name);
+/* Input is a validated identifier. The current NASM scope is immutable
+ * until the next non-local definition. Reuse its hash for every suffix. */
+static unsigned as_intern(Assembler *a, const char *name, size_t length, int local) {
+  const char *scope = local ? a->scope : NULL;
+  size_t prefix = scope ? a->scope_length : 0;
   if (prefix + length >= ASM_LIMIT) {
     return as_fail(a, "label too long");
   }
+  uint32_t hash = as_hash_extend(scope ? a->scope_hash : 2166136261u, name, length);
   AsmNameSlot *slot =
-      as_names_prepare(&a->names, a->symbols, scope, prefix, name, length);
+      as_names_prepare(&a->names, a->symbols, scope, prefix, name, length, hash);
   if (!slot || slot->id) {
     return slot ? slot->id : 0;
   }
@@ -188,7 +189,10 @@ static unsigned as_scoped_symbol(Assembler *a, const char *scope, size_t prefix,
 }
 
 static unsigned as_symbol(Assembler *a, const char *name) {
-  return as_scoped_symbol(a, NULL, 0, name);
+  if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
+    return 0;
+  }
+  return as_intern(a, name, strlen(name), 0);
 }
 
 static unsigned as_section(Assembler *a, const char *name, unsigned flags,
@@ -300,11 +304,13 @@ static unsigned as_label(Assembler *a, const char *name, int defining) {
   }
   unsigned id;
   if (a->nasm && name[0] == '.' && name[1] != '.' && a->scope) {
-    id = as_scoped_symbol(a, a->scope, strlen(a->scope), name);
+    id = as_ident(name) ? as_intern(a, name, strlen(name), 1) : 0;
   } else {
     id = as_symbol(a, name);
     if (id && a->nasm && defining && *name != '.') {
       a->scope = a->symbols[id - 1].name;
+      a->scope_length = strlen(a->scope);
+      a->scope_hash = as_name_hash(NULL, 0, a->scope, a->scope_length);
     }
   }
   if (id && defining) {

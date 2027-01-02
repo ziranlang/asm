@@ -641,6 +641,15 @@ static void check_local_jumps(void) {
   ZiranAsmUnit unit = {33, &emitted, local_jumps};
   char error[256];
   assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  /* Repeated local names in one unit must follow the latest scope. Mix
+   * qualified and short spellings, including a reference before definition. */
+  const char *both =
+      "global main\nmain:\n.loop: jne .exit\njmp main.loop\n.exit: ret\n"
+      "other_function:\n.loop: jne other_function.exit\njmp .loop\n.exit: ret\n"
+      "section .data\ndd main.exit-main.loop\n"
+      "section .rodata\ndd other_function.exit-other_function.loop\n";
+  inputs[0] = (ZiranNasmSource){both, strlen(both), NULL};
+  assert(ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
   const char *bad[] = {"global main\nmain:\n.exit equ 4\njmp .exit\n",
                        "global main\njmp equ 4\nmain: jmp .exit\n.exit: ret\n",
                        "global main\nmain: jmp .exit+1\n.exit: ret\n",
@@ -650,7 +659,7 @@ static void check_local_jumps(void) {
     assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
     assert(strstr(error, "expanded line") && strstr(error, ".exit"));
   }
-  assert(emitted == 1);
+  assert(emitted == 2);
 }
 
 static int named_calls(void *ctx, const ZiranAsmStep64 *s, size_t n,
