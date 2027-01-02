@@ -4,6 +4,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_ccmp(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                    unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 64 && n == 3);
+  for (unsigned i = 0; i < 2; ++i) {
+    assert(rows[i].dst == 32 && rows[i].left == i);
+    assert(rows[i].flags == (ZIRAN_ARM_SET_FLAGS | ZIRAN_ARM_CONDITIONAL_COMPARE));
+  }
+  assert(rows[0].op == ZIRAN_ASM_CMP && rows[0].predicate == 9 && rows[0].immediate &&
+         rows[0].width == 64 && rows[0].operand == (15ULL << 32 | 31));
+  assert(rows[1].op == ZIRAN_ASM_ADD && rows[1].predicate == 6 && !rows[1].immediate &&
+         rows[1].width == 32 && rows[1].operand == (5ULL << 32 | 32));
+  return 1;
+}
+
 static int arm_extension(void *context, const ZiranArmStep *rows, size_t n,
                          unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -792,8 +807,8 @@ static void check_link(void) {
   assert(!ziran_asm_unit_nasm(inputs + 1, 1, &unit, error, sizeof error));
   assert(strstr(error, "unresolved extern"));
   ZiranAsmIncludes file = {.path = "main.asm"};
-  assert(!ziran_asm_unit_file(main_source, strlen(main_source), 1, &file, &unit,
-                              error, sizeof error));
+  assert(!ziran_asm_unit_file(main_source, strlen(main_source), 1, &file, &unit, error,
+                              sizeof error));
   assert(strstr(error, "unresolved extern"));
   inputs[0].source = "global helper\nhelper: add eax,7\n";
   inputs[0].length = strlen(inputs[0].source);
@@ -1442,7 +1457,23 @@ int main(void) {
     assert(ziran_asm_direct_file(extension, strlen(extension), 0, &input, &shifted,
                                  arm_extension, problem, sizeof problem));
     assert(received == 1);
-    const char *invalid[] = {"sxtb r0,r1,ror #7\nbx lr\n",
+    if (i >= 3) {
+      const char *cc = "main: ccmp x0,#31,#15,hs\nccmn w1,wzr,#5,lo\nret\n";
+      received = 0;
+      assert(!ziran_asm_direct_file(cc, strlen(cc), 0, &input, &shifted, arm_ccmp,
+                                    problem, sizeof problem));
+      shifted.version = 40;
+      assert(ziran_asm_direct_file(cc, strlen(cc), 0, &input, &shifted, arm_ccmp,
+                                   problem, sizeof problem));
+      assert(received == 1);
+    }
+    const char *invalid[] = {"ccmp x1,#32,#0,eq\nret\n",
+                             "ccmn w1,w2,#16,ne\nret\n",
+                             "ccmp x1,w2,#0,hi\nret\n",
+                             "ccmn sp,x1,#0,vs\nret\n",
+                             "ccmp x0,x1,#0,bad\nret\n",
+                             "ccmn x1,x2,#0\nret\n",
+                             "sxtb r0,r1,ror #7\nbx lr\n",
                              "uxth r0,r1,ror #32\nbx lr\n",
                              "uxtab r0,sp,r1\nbx lr\n",
                              "smin x0,x1,#-129\nret\n",

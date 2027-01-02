@@ -375,6 +375,33 @@ static int arm_ir_minmax(ZiranArmStep *r, const char *op, char **v, int n) {
   return 1;
 }
 
+static int arm_ir_ccmp(ZiranArmStep *r, const char *op, char **v, int n) {
+  if (n != 4) {
+    return 0;
+  }
+  uint64_t nzcv;
+  int cc = !strcmp(v[3], "nv") ? 14 : a32_condition(v[3]);
+  r->width = a64_word_reg(v[0]) ? 32 : 64;
+  if (cc < 0 || !a64_gpr(v[0], r->width) || !a64_num(v[2], &nzcv) || nzcv > 15) {
+    return 0;
+  }
+  if (a64_gpr(v[1], r->width)) {
+    r->operand = a64_reg(v[1]);
+  } else {
+    if (!a64_num(v[1], &r->operand) || r->operand > 31) {
+      return 0;
+    }
+    r->immediate = 1;
+  }
+  r->operand |= nzcv << 32;
+  r->op = op[3] == 'n' ? ZIRAN_ASM_ADD : ZIRAN_ASM_CMP;
+  r->predicate = arm_ir_predicate(cc);
+  r->left = a64_reg(v[0]);
+  r->dst = 32;
+  r->flags = ZIRAN_ARM_SET_FLAGS | ZIRAN_ARM_CONDITIONAL_COMPARE;
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
                        unsigned version, int thumb) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
@@ -393,6 +420,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->dst = dst;
     r->width = a64_word_reg(v[0]) ? 32 : 64;
     return arm_ir_extend(r, op, v[1]);
+  }
+  if (wide && version >= 40 && a32_in("ccmp ccmn", op)) {
+    return arm_ir_ccmp(r, op, v, n);
   }
   if (wide && version >= 39 && a32_in("smin smax umin umax", op)) {
     return arm_ir_minmax(r, op, v, n);
@@ -848,7 +878,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 39) {
+  if (!unit || unit->version > 40) {
     return 0;
   }
   if (error && capacity) {

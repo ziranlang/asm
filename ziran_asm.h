@@ -467,6 +467,11 @@ enum { ZIRAN_ARM_CARRY_IN = 4, ZIRAN_ARM_REVERSE = 8 };
  * comparing left and operand without changing the condition flags. */
 enum { ZIRAN_ARM_SMIN = 4, ZIRAN_ARM_SMAX, ZIRAN_ARM_UMIN, ZIRAN_ARM_UMAX };
 
+/* Unit v40. AArch64 conditional CMP and ADD discard the result and write
+ * NZCV on both paths. The low operand word holds the register or imm5 and
+ * the high word holds the four literal flags for a false predicate. */
+enum { ZIRAN_ARM_CONDITIONAL_COMPARE = 16 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit
