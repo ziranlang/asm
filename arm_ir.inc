@@ -6,6 +6,50 @@ static int arm_ir_directive(const char *op) {
       op);
 }
 
+static unsigned arm_ir_predicate(unsigned cc) {
+  static const unsigned char predicates[] = {
+      0, 1, 9, 6, 11, 12, 13, 14, 8, 7, 5, 2, 4, 3, ZIRAN_ARM_ALWAYS};
+  return predicates[cc];
+}
+
+static int arm_ir_select(ZiranArmStep *r, const char *op, char **v, int n) {
+  int set = !strncmp(op, "cset", 4), alias = set || op[1] != 's';
+  if (n != (set ? 2 : alias ? 3 : 4)) {
+    return 0;
+  }
+  int cc = a32_condition(v[n - 1]);
+  if (!strcmp(v[n - 1], "nv")) {
+    cc = 14;
+  }
+  if (cc < 0 || (alias && cc == 14)) {
+    return 0;
+  }
+  r->width = a64_word_reg(v[0]) ? 32 : 64;
+  for (int i = 0; i < n - 1; i++) {
+    if (!a64_gpr(v[i], r->width)) {
+      return 0;
+    }
+  }
+  r->dst = a64_reg(v[0]);
+  if (r->dst == 30) {
+    return 0;
+  }
+  r->op = ZIRAN_ASM_CMOV;
+  r->left = set ? 32 : a64_reg(v[1]);
+  r->operand = alias ? r->left : a64_reg(v[2]);
+  r->predicate = arm_ir_predicate(cc ^ alias);
+  if (set) {
+    r->transform = op[4] ? ZIRAN_ARM_INV : ZIRAN_ARM_INC;
+  } else if (strstr(op, "inc")) {
+    r->transform = ZIRAN_ARM_INC;
+  } else if (strstr(op, "inv")) {
+    r->transform = ZIRAN_ARM_INV;
+  } else if (strstr(op, "neg")) {
+    r->transform = ZIRAN_ARM_NEG;
+  }
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
       (wide && !strcmp(op, "ret") &&
@@ -13,27 +57,59 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->op = ZIRAN_ASM_RETURN;
     return 1;
   }
+  r->predicate = ZIRAN_ARM_ALWAYS;
+  if (wide && a32_in("cset csetm csel csinc csinv csneg cinc cinv cneg", op)) {
+    return arm_ir_select(r, op, v, n);
+  }
+  if (a32_in("cbz cbnz", op) || (wide && a32_in("tbz tbnz", op))) {
+    int bit = *op == 't';
+    if (n != 2 + bit) {
+      return 0;
+    }
+    int reg = wide ? a64_reg(v[0]) : a32_reg(v[0]);
+    if (reg < 0 || (wide ? reg == 31 : reg >= 13)) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_JUMP;
+    r->left = reg;
+    r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
+    r->predicate = op[2] == 'n';
+    if (bit) {
+      uint64_t index;
+      if (!a64_num(v[1], &index) || index >= r->width) {
+        return 0;
+      }
+      r->immediate = index + 1;
+    }
+    return 1;
+  }
   if (*op == 'b' && n == 1) {
     const char *cc = op + 1;
-    if (wide && *cc == '.') {
+    if (wide && !strncmp(op, "bc.", 3)) {
+      cc = op + 3;
+    } else if (wide && *cc == '.') {
       cc++;
     }
-    static const char *const names[] = {"eq", "ne", "lt", "le", "gt", "ge",
-                                        "lo", "ls", "hi", "hs", ""};
-    if (!strcmp(cc, "cc")) {
-      cc = "lo";
-    }
-    if (!strcmp(cc, "cs")) {
-      cc = "hs";
-    }
-    for (unsigned i = 0; i <= 10; i++) {
-      if (!strcmp(cc, names[i])) {
-        r->op = ZIRAN_ASM_JUMP;
-        r->predicate = i;
-        return 1;
+    if (op[1]) {
+      int code = wide && !strcmp(cc, "nv") ? 14 : a32_condition(cc);
+      if (code < 0) {
+        return 0;
       }
+      r->predicate = arm_ir_predicate(code);
     }
-    return 0;
+    r->op = ZIRAN_ASM_JUMP;
+    return 1;
+  }
+  char base[5];
+  size_t len = strlen(op);
+  if (!wide && len >= 5 && len <= 6) {
+    int cc = a32_condition(op + len - 2);
+    if (cc >= 0) {
+      memcpy(base, op, len - 2);
+      base[len - 2] = 0;
+      op = base;
+      r->predicate = arm_ir_predicate(cc);
+    }
   }
 
   static const struct {
@@ -132,7 +208,7 @@ static int arm_ir32(const char *source, size_t length, void *context, ZiranArmEm
       goto done;
     }
     if (r->op == ZIRAN_ASM_JUMP) {
-      int dest = a32_lookup(&s, l->arg[0]);
+      int dest = a32_lookup(&s, l->arg[l->count - 1]);
       if (dest < 0) {
         goto done;
       }
@@ -174,7 +250,7 @@ static int arm_ir64_line(a64_unit *u, void *context, char *op, char **v, int n) 
     return 0;
   }
   if (r->op == ZIRAN_ASM_JUMP) {
-    a64_label *label = a64_lookup(u, v[0]);
+    a64_label *label = a64_lookup(u, v[n - 1]);
     if (!label || label->pc >= u->text_end) {
       return 0;
     }
@@ -215,7 +291,8 @@ static int arm_ir64(const char *source, size_t length, void *context, ZiranArmEm
     goto done;
   }
   if (rows[count - 1].op != ZIRAN_ASM_RETURN &&
-      !(rows[count - 1].op == ZIRAN_ASM_JUMP && rows[count - 1].predicate == 10)) {
+      !(rows[count - 1].op == ZIRAN_ASM_JUMP &&
+        rows[count - 1].predicate == ZIRAN_ARM_ALWAYS)) {
     goto done;
   }
   ok = emit(context, rows, count, entry ? (entry->pc - a64_text_base) / 4 : 0, 64);

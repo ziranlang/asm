@@ -388,13 +388,18 @@ typedef struct {
               size_t sections);
 } ZiranAsmUnit;
 
+enum { ZIRAN_ARM_ALWAYS = 10, ZIRAN_ARM_PREDICATES = 15 };
+enum { ZIRAN_ARM_KEEP, ZIRAN_ARM_INC, ZIRAN_ARM_INV, ZIRAN_ARM_NEG };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
- * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always (0..10).
+ * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
+ * A nonzero jump width tests left against zero, optionally masked to bit
+ * (immediate - 1). CMOV transforms its false operand before selection.
  * Register 32 reads as zero. The stream is borrowed for one call. */
 typedef struct {
   uint64_t operand;
   uint32_t line;
-  unsigned char op, width, dst, left, immediate, predicate, flags;
+  unsigned char op, width, dst, left, immediate, predicate, flags, transform;
 } ZiranArmStep;
 
 typedef int (*ZiranArmEmit)(void *, const ZiranArmStep *, size_t count,

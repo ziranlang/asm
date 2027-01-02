@@ -8,6 +8,7 @@ static int arm_stream(void *context, const ZiranArmStep *rows, size_t n, unsigne
   ++*(int *)context;
   assert(entry == 1 && n == (bits == 64 ? 6 : 7));
   assert(rows[1].op == ZIRAN_ASM_MOV && rows[1].operand == 8 && rows[1].width == bits);
+  assert(rows[1].predicate == ZIRAN_ARM_ALWAYS);
   assert(rows[2].flags && rows[2].op == ZIRAN_ASM_SUB && rows[2].immediate &&
          rows[2].operand == 1);
   assert(rows[3].op == ZIRAN_ASM_CMP && rows[3].line == 4);
@@ -735,7 +736,12 @@ int main(void) {
     assert(ziran_asm_direct_file(src, strlen(src), 0, &input, &target, arm_stream,
                                  problem, sizeof problem));
     const char *invalid[] = {"b unknown\n", "mov w0,x1\nret\n", "mov r14,#0\nbx lr\n",
-                             "mov x30,#0\nret\n", ".data\n.word 1\n"};
+                             "mov x30,#0\nret\n", ".data\n.word 1\n",
+                             "main: tbz w1,#32,main\nret\n",
+                             "main: tbnz x1,#64,main\nret\n",
+                             "main: cbnz sp,main\nret\n",
+                             "csel w0,x1,w2,eq\nret\n",
+                             "cset x0,al\nret\n", "cset x30,eq\nret\n"};
     for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++) {
       assert(!ziran_asm_direct_file(invalid[j], strlen(invalid[j]), 0, &input, &target,
                                     arm_stream, problem, sizeof problem));
