@@ -407,6 +407,9 @@ enum {
 /* Unit v30. AArch64 AND with flags sets N and Z from the width-truncated
  * result and clears C and V. TST discards the result using destination 32. */
 
+/* Unit v31. Invert the right operand after shifting, independently of NZCV. */
+enum { ZIRAN_ARM_SET_FLAGS = 1, ZIRAN_ARM_INVERT_RIGHT = 2 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

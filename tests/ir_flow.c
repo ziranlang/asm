@@ -4,6 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_inverted(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == 3 && bits == 64);
+  assert(rows[0].op == ZIRAN_ASM_MOV && rows[0].flags == ZIRAN_ARM_INVERT_RIGHT);
+  assert(rows[0].transform == ZIRAN_ASM_SHL && rows[0].operand >> 32 == 2);
+  assert(rows[1].op == ZIRAN_ASM_AND &&
+         rows[1].flags == (ZIRAN_ARM_SET_FLAGS | ZIRAN_ARM_INVERT_RIGHT));
+  return 1;
+}
+
 static int arm_logical(void *context, const ZiranArmStep *rows, size_t n,
                        unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -909,8 +920,18 @@ int main(void) {
       assert(ziran_asm_direct_file(logical, strlen(logical), 0, &input, &shifted,
                                    arm_logical, problem, sizeof problem));
       assert(received == 3);
+      const char *inverted = "main: mvn w0,w1,lsl #2\nbics x2,x1,x0\nret\n";
+      assert(!ziran_asm_direct_file(inverted, strlen(inverted), 0, &input, &shifted,
+                                    arm_inverted, problem, sizeof problem));
+      shifted.version = 31;
+      assert(ziran_asm_direct_file(inverted, strlen(inverted), 0, &input, &shifted,
+                                   arm_inverted, problem, sizeof problem));
+      assert(received == 4);
     }
-    const char *invalid[] = {"tst x0,w1\nret\n",
+    const char *invalid[] = {"bic x0,x1,#5\nret\n",
+                             "mvn x0,w1\nret\n",
+                             "orn x0,x1,x2,ror #64\nret\n",
+                             "tst x0,w1\nret\n",
                              "ands x0,x1,w2,uxtw\nret\n",
                              "tst x0,x1,lsr #64\nret\n",
                              "add x0,x1,x2,sxtw\nret\n",

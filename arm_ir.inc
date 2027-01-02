@@ -97,7 +97,8 @@ static int arm_ir_modifier(ZiranArmStep *r, char **v, int n, int wide) {
   const char *name = v[n];
   int arithmetic =
       r->op == ZIRAN_ASM_ADD || r->op == ZIRAN_ASM_SUB || r->op == ZIRAN_ASM_CMP;
-  if (r->op == ZIRAN_ASM_IMUL || (wide && r->op == ZIRAN_ASM_MOV) ||
+  if (r->op == ZIRAN_ASM_IMUL ||
+      (wide && r->op == ZIRAN_ASM_MOV && !(r->flags & ZIRAN_ARM_INVERT_RIGHT)) ||
       (!wide && strlen(name) != 3)) {
     return 0;
   }
@@ -258,11 +259,16 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
              {"cmp", ZIRAN_ASM_CMP}, {"mul", ZIRAN_ASM_IMUL}, {"and", ZIRAN_ASM_AND},
              {"orr", ZIRAN_ASM_OR},  {"eor", ZIRAN_ASM_XOR},  {NULL, 0}};
 
+  int invert =
+      version >= 31 && (a32_in("bic orn mvn", op) || (wide && a32_in("bics eon", op)));
   int cmn = !strcmp(op, "cmn");
   int test = wide && version >= 30 && !strcmp(op, "tst");
   int logical = test || (wide && version >= 30 && !strcmp(op, "ands"));
   r->flags = logical || cmn || a32_in("cmp adds subs", op);
-  if (cmn || !strcmp(op, "adds")) {
+  if (invert) {
+    r->flags = ZIRAN_ARM_INVERT_RIGHT | (!strcmp(op, "bics") ? ZIRAN_ARM_SET_FLAGS : 0);
+    op = *op == 'm' ? "mov" : *op == 'o' ? "orr" : *op == 'e' ? "eor" : "and";
+  } else if (cmn || !strcmp(op, "adds")) {
     op = "add";
   } else if (!strcmp(op, "subs")) {
     op = "sub";
@@ -295,7 +301,7 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
     int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
     if (reg < 0) {
-      if (i != n - 1 || r->op == ZIRAN_ASM_IMUL || *v[i] == '=') {
+      if ((wide && invert) || i != n - 1 || r->op == ZIRAN_ASM_IMUL || *v[i] == '=') {
         return 0;
       }
       r->immediate = 1;
@@ -477,7 +483,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 30) {
+  if (!unit || unit->version > 31) {
     return 0;
   }
   if (error && capacity) {
