@@ -355,7 +355,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
         (v[2].value & 7) == 1) {
       return flow_xmm(a, "cmpltps", v[0], v[1], -1);
     }
-    if (n == 3 && (!strcmp(op, "pshufd") || !strcmp(op, "shufps")) &&
+    if (n == 3 &&
+        (!strcmp(op, "pshufd") || !strcmp(op, "shufps") || !strcmp(op, "pshuflw") ||
+         !strcmp(op, "pshufhw")) &&
         v[2].kind == IMM && !v[2].symbol) {
       return flow_xmm(a, op, v[0], v[1], v[2].value & 255);
     }

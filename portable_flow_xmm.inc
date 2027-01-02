@@ -42,6 +42,25 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
              {"punpckldq", ZIRAN_XMM_UNPACK_32, 128},
              {"punpcklqdq", ZIRAN_XMM_UNPACK_64, 128},
              {"movmskps", ZIRAN_XMM_MASK_PS, 128},
+             {"paddw", ZIRAN_XMM_PADDW, 128},
+             {"psubw", ZIRAN_XMM_PSUBW, 128},
+             {"paddd", ZIRAN_XMM_PADDD, 128},
+             {"psubd", ZIRAN_XMM_PSUBD, 128},
+             {"paddsw", ZIRAN_XMM_PADDSW, 128},
+             {"pmullw", ZIRAN_XMM_PMULLW, 128},
+             {"pmulhuw", ZIRAN_XMM_PMULHUW, 128},
+             {"packuswb", ZIRAN_XMM_PACKUSWB, 128},
+             {"pshufb", ZIRAN_XMM_PSHUFB, 128},
+             {"pshuflw", ZIRAN_XMM_PSHUFLW, 128},
+             {"pshufhw", ZIRAN_XMM_PSHUFHW, 128},
+             {"psrlw", ZIRAN_XMM_PSRLW, 128},
+             {"psraw", ZIRAN_XMM_PSRAW, 128},
+             {"pslld", ZIRAN_XMM_PSLLD, 128},
+             {"psrld", ZIRAN_XMM_PSRLD, 128},
+             {"psllq", ZIRAN_XMM_PSLLQ, 128},
+             {"psrlq", ZIRAN_XMM_PSRLQ, 128},
+             {"pslldq", ZIRAN_XMM_PSLLDQ, 128},
+             {"psrldq", ZIRAN_XMM_PSRLDQ, 128},
              {"pcmpeqb", ZIRAN_XMM_EQ_BYTE, 128},
              {"pmovmskb", ZIRAN_XMM_BYTE_MASK, 128},
              {"movsd", ZIRAN_XMM_MERGE, 64},
@@ -105,11 +124,17 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     return as_fail(a, "unsupported IR vector form");
   }
   if (bits == 128) {
-    if (kind >= ZIRAN_XMM_SHUF_PS && a->portable->flow->unit->version < 20) {
+    if ((kind >= ZIRAN_XMM_SHUF_PS && a->portable->flow->unit->version < 20) ||
+        (kind >= ZIRAN_XMM_PADDW && a->portable->flow->unit->version < 21)) {
       return as_fail(a, "unsupported packed SSE operation");
     }
     int mask = kind == ZIRAN_XMM_BYTE_MASK || kind == ZIRAN_XMM_MASK_PS;
-    int permute = kind == ZIRAN_XMM_SHUFFLE || kind == ZIRAN_XMM_SHUF_PS;
+    int permute = kind == ZIRAN_XMM_SHUFFLE || kind == ZIRAN_XMM_SHUF_PS ||
+                  kind >= ZIRAN_XMM_PSHUFLW;
+    if (kind >= ZIRAN_XMM_PSRLW && s.kind == IMM && !s.symbol) {
+      shuffle = s.value & 255;
+      s = d;
+    }
     int aligned =
         !strcmp(op, "movdqa") || !strcmp(op, "movaps") || !strcmp(op, "movapd");
     int extended = a->portable->flow->unit->version >= 15;

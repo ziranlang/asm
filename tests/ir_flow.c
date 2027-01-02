@@ -377,7 +377,26 @@ static int packed_float(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int packed_words(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                        const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 6 && !count && ZIRAN_XMM_PSRLDQ <= ZIRAN_XMM_KIND);
+  assert(s[0].condition == (ZIRAN_XMM_LOAD | ZIRAN_XMM_ALIGNED));
+  assert(s[1].condition == ZIRAN_XMM_PSHUFLW && s[1].operand == 0x1b10);
+  assert(s[2].condition == ZIRAN_XMM_PMULLW && s[2].operand == 1);
+  assert(s[3].condition == ZIRAN_XMM_PSRAW && s[3].operand == 0x0602);
+  assert(s[4].condition == ZIRAN_XMM_PACKUSWB);
+  return 1;
+}
+
 int main(void) {
+  const char *words = "global main\nmain: pshuflw xmm2,[rsp],27\npmullw "
+                      "xmm2,xmm1\npsraw xmm2,6\npackuswb xmm2,xmm2\nret\n";
+  ZiranAsmUnit words_unit = {20, NULL, packed_words};
+  assert(!ziran_asm_unit_x86_64(words, strlen(words), 1, &words_unit, NULL, 0));
+  words_unit.version = 21;
+  assert(ziran_asm_unit_x86_64(words, strlen(words), 1, &words_unit, NULL, 0));
   const char *simd4 =
       "global main\nmain: mulps xmm0,[rsp]\nshufps xmm0,xmm1,27\ncvtps2dq "
       "xmm0,xmm0\npackssdw xmm0,xmm0\npunpcklbw xmm0,xmm0\ncmpltps xmm1,xmm0\nret\n";
