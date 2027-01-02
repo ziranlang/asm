@@ -562,8 +562,15 @@ static int nasm_include(NasmState *s, char *arg, unsigned depth) {
   return ok || nasm_fail(s, "invalid NASM include", path);
 }
 
-static int nasm_keyword(const char *p, const char *word) {
-  while (*word && tolower((unsigned char)*p) == *word) {
+/* Directive names are nonempty lowercase ASCII letters. Reject unrelated
+ * mnemonics before walking the rest of a candidate keyword. */
+static inline int nasm_keyword(const char *p, const char *word) {
+  if (((unsigned char)*p | 32) != *word) {
+    return 0;
+  }
+  ++p;
+  ++word;
+  while (*word && ((unsigned char)*p | 32) == *word) {
     ++p;
     ++word;
   }

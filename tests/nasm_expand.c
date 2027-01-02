@@ -21,6 +21,14 @@ int main(int argc, char **argv) {
     char pair[] = {(char)i, 0};
     int expected = gas_ident(pair[0]) || (i && strchr("$#@?", pair[0]));
     assert(nasm_token(pair) == pair + expected);
+    char keyword[] = {(char)i, 'B', ' ', '1', 0};
+    assert(nasm_keyword(keyword, "db") == (i == 'D' || i == 'd'));
+    keyword[0] = 'd';
+    keyword[1] = (char)i;
+    assert(nasm_keyword(keyword, "db") == (i == 'B' || i == 'b'));
+    keyword[1] = 'B';
+    keyword[2] = (char)i;
+    assert(nasm_keyword(keyword, "db") == (i == 0 || i == ' '));
   }
   (void)asm_expand;
   if (argc > 1) {
