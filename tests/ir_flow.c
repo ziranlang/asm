@@ -154,6 +154,15 @@ static int linked_pool(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return *(int *)ctx == 1;
 }
 
+static int edit_pool(void *ctx, ZiranAsmStep64 *s, size_t n, size_t capacity,
+                     const ZiranAsmSection *sec, size_t count) {
+  assert(n && n <= capacity);
+  int ok = linked_pool(ctx, s, n, sec, count);
+  s[capacity - 1] = s[0];
+  s[0].op = ZIRAN_ASM_ABORT;
+  return ok;
+}
+
 static void check_linked_pool(void) {
   const char *text =
       "global main\nmain: mov eax,':'\nmov ecx,[rel .msg]\nret\n.msg: db 'x:'\n"
@@ -168,6 +177,12 @@ static void check_linked_pool(void) {
   assert(calls == 1);
   /* A consumer may inspect the borrowed bytes and still reject the unit. */
   assert(!ziran_asm_unit_nasm(&input, 1, &unit, error, sizeof error));
+  assert(calls == 2 && *error);
+  calls = 0;
+  assert(!ziran_asm_edit_nasm(&input, 1, 27, &calls, NULL, error, sizeof error));
+  assert(!ziran_asm_edit_nasm(&input, 1, 0, &calls, edit_pool, error, sizeof error));
+  assert(ziran_asm_edit_nasm(&input, 1, 27, &calls, edit_pool, error, sizeof error));
+  assert(!ziran_asm_edit_nasm(&input, 1, 27, &calls, edit_pool, error, sizeof error));
   assert(calls == 2 && *error);
 }
 

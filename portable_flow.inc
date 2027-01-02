@@ -731,7 +731,10 @@ static int flow_unit(Assembler *a, uint32_t count) {
     }
   }
   as_dispose_tables(a);
-  int ok = unit->emit(unit->context, a->portable->steps, count, sections, used);
+  Portable *p = a->portable;
+  int ok = p->flow->edit ? p->flow->edit(unit->context, p->steps, count, p->capacity,
+                                         sections, used)
+                         : unit->emit(unit->context, p->steps, count, sections, used);
   for (size_t i = 0; i < used; ++i) {
     free((void *)sections[i].bytes);
   }

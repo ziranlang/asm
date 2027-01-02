@@ -8,6 +8,7 @@ typedef struct {
   const ZiranAsmFlow *flow;
   const ZiranAsmFlow64 *wide;
   const ZiranAsmUnit *unit;
+  ZiranAsmEdit edit;
   int linked;
 } AsmSink;
 

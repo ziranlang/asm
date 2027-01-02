@@ -234,7 +234,8 @@ static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t 
 }
 
 static int nasm_link(const ZiranNasmSource *sources, size_t count, char **program,
-                     const ZiranAsmUnit *unit, char *error, size_t capacity) {
+                     const ZiranAsmUnit *unit, ZiranAsmEdit edit, char *error,
+                     size_t capacity) {
   if (program) {
     *program = NULL;
   }
@@ -242,8 +243,8 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     *error = 0;
   }
   if ((!program && !unit) ||
-      (unit && ((!unit->version || unit->version > 27) || !unit->emit)) || !sources ||
-      !count || count > ASM_LIMIT / sizeof *sources) {
+      (unit && ((!unit->version || unit->version > 27) || (!unit->emit && !edit))) ||
+      !sources || !count || count > ASM_LIMIT / sizeof *sources) {
     if (error && capacity) {
       snprintf(error, capacity, "invalid NASM source list");
     }
@@ -257,7 +258,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   size_t budget = ASM_LIMIT;
   int ok = a.section != 0;
   ZiranAsmFlow64 wide = {.version = 3};
-  AsmSink sink = {.wide = &wide, .unit = unit, .linked = 1};
+  AsmSink sink = {.wide = &wide, .unit = unit, .edit = edit, .linked = 1};
   if (ok && unit) {
     portable.flow = &sink;
     /* Resolve the entry after all late declarations and private labels. */
@@ -328,11 +329,18 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
 
 ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
                                        char **program, char *error, size_t capacity) {
-  return nasm_link(sources, count, program, NULL, error, capacity);
+  return nasm_link(sources, count, program, NULL, NULL, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
                                       const ZiranAsmUnit *unit, char *error,
                                       size_t capacity) {
-  return nasm_link(sources, count, NULL, unit, error, capacity);
+  return nasm_link(sources, count, NULL, unit, NULL, error, capacity);
+}
+
+ZIRAN_ASM_API int ziran_asm_edit_nasm(const ZiranNasmSource *sources, size_t count,
+                                      unsigned version, void *context,
+                                      ZiranAsmEdit emit, char *error, size_t capacity) {
+  ZiranAsmUnit unit = {version, context, NULL};
+  return nasm_link(sources, count, NULL, &unit, emit, error, capacity);
 }

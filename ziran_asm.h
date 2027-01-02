@@ -426,4 +426,14 @@ ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t cou
                                       const ZiranAsmUnit *unit, char *error,
                                       size_t capacity);
 
+/* Same ordered link and version rules, with exclusive access to the step
+ * buffer for the duration of emit. Only the first count records are valid.
+ * The consumer can rewrite up to capacity records but must neither free nor
+ * retain the buffer. Section bytes remain read-only. */
+typedef int (*ZiranAsmEdit)(void *, ZiranAsmStep64 *, size_t count, size_t capacity,
+                            const ZiranAsmSection *, size_t sections);
+ZIRAN_ASM_API int ziran_asm_edit_nasm(const ZiranNasmSource *sources, size_t count,
+                                      unsigned version, void *context, ZiranAsmEdit emit,
+                                      char *error, size_t capacity);
+
 #endif
