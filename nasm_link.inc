@@ -84,17 +84,24 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
   return 1;
 }
 
-/* Expanded local jumps have neither storage directives nor expressions.
- * Only bypass constant folding when neither token can name an EQU. */
+/* Bypass directive parsing only for a bare symbolic transfer. Registers,
+ * numeric targets and names with possible EQU bindings need normal parsing. */
 static int nasm_link_statement(Assembler *a, char *line, size_t length) {
-  if (*line == 'j' && a->portable->flow && a->section == 1 && a->intel) {
-    char *end = (char *)nasm_token(line);
-    if (*end == ' ' && end[1] == '.' && as_ident(end + 1) &&
+  int call = length > 5 && !memcmp(line, "call ", 5);
+  if ((*line == 'j' || call) && a->portable->flow && a->section == 1 && a->intel) {
+    char *end = call ? line + 4 : (char *)nasm_token(line);
+    char *name = end + 1;
+    int reserve;
+    Operand reg;
+    if (*end == ' ' && (call || *name == '.') && as_ident(name) &&
         !nasm_maybe_equ(a, line, end - line) &&
-        !nasm_maybe_equ(a, end + 1, length - (end + 1 - line))) {
+        !nasm_maybe_equ(a, name, length - (name - line)) &&
+        (!call || (!nasm_numeric_token(name) && !as_register(name, &reg) &&
+                   !nasm_width(name, &reserve) && !nasm_keyword(name, "times") &&
+                   !nasm_keyword(name, "equ")))) {
       *end = 0;
-      if (!strcmp(line, "jmp") || x86_condition(line + 1) >= 0) {
-        if (!as_local_jump(a, line, end + 1)) {
+      if (call || !strcmp(line, "jmp") || x86_condition(line + 1) >= 0) {
+        if (!as_named_branch(a, line, name)) {
           return 0;
         }
         a->portable->text_end = as_here(a);

@@ -700,7 +700,10 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
                {"fpustate108", 864}};
 
   v->kind = MEM;
-  for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+  for (size_t i = 0; *s != '[' && i < sizeof sizes / sizeof *sizes; ++i) {
+    if (*s != sizes[i].name[0]) {
+      continue;
+    }
     size_t n = strlen(sizes[i].name);
     if (!strncmp(s, sizes[i].name, n) && isspace((unsigned char)s[n])) {
       s = as_strip(s + n);
@@ -996,7 +999,7 @@ static int as_vector_operand(Assembler *a, char *s, Operand *v, int dest) {
 #include "arm32.inc"
 #include "arm64.inc"
 
-static int as_local_jump(Assembler *a, const char *op, const char *args) {
+static int as_named_branch(Assembler *a, const char *op, const char *args) {
   unsigned id = as_label(a, args, 0);
   if (!id) {
     return as_fail(a, "invalid operand");
@@ -1013,7 +1016,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
    * prefixes and decorated transfers on the general operand path. */
   if (*op == 'j' && *args == '.' && a->nasm && a->intel && as_ident(args) &&
       (!strcmp(op, "jmp") || x86_condition(op + 1) >= 0)) {
-    return as_local_jump(a, op, args);
+    return as_named_branch(a, op, args);
   }
   int lock = !strcmp(op, "lock");
   if (lock) {

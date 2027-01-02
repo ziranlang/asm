@@ -534,6 +534,39 @@ static void check_local_jumps(void) {
   assert(emitted == 1);
 }
 
+static int named_calls(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                       const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 7 && count == 1 && sections[0].size == 4);
+  assert(!memcmp(sections[0].bytes, "\x0f\0\0\0", 4));
+  assert(s[1].op == ZIRAN_ASM_CALL && s[1].operand == 5);
+  assert(s[2].op == ZIRAN_ASM_CALL && s[2].operand == 6);
+  assert(s[3].op == ZIRAN_ASM_CALL && s[3].operand == 5);
+  return 1;
+}
+
+static void check_named_calls(void) {
+  const char *a =
+      "global main\nextern helper\nmain: call .local\ncall helper\n"
+      "CALL .local\n.done: ret\n.local: ret\nsection .data\ndd main.done-main\n";
+  const char *b = "global helper\nhelper: ret\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {38, &emitted, named_calls};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  const char *bad[] = {"global main\nmain: call helper+1\nret\nhelper: ret\n",
+                       "global main\nhelper equ 3\nmain: call helper\nret\n",
+                       "global main\ncall equ 3\nmain: call helper\nret\nhelper: ret\n",
+                       "global main\nmain: call $123\nret\n$123: ret\n"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+    assert(strstr(error, "call "));
+  }
+  assert(emitted == 1);
+}
+
 static int measured_offsets(void *ctx, const ZiranAsmStep64 *s, size_t n,
                             const ZiranAsmSection *sections, size_t count) {
   ++*(int *)ctx;
@@ -1096,6 +1129,7 @@ int main(void) {
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
   check_local_jumps();
+  check_named_calls();
   check_measured_text();
   check_step_growth();
   check_patterns(0);
