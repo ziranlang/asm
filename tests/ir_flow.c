@@ -1,0 +1,41 @@
+#include "../ziran_asm.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int accept(void *ctx, const ZiranAsmStep *s, size_t n) {
+  ++*(int *)ctx;
+  assert(n == 7 && s[0].op == ZIRAN_ASM_MOV && s[0].immediate && s[0].operand == 3);
+  assert(s[1].op == ZIRAN_ASM_SUB && s[1].reg == 0 && s[1].operand == 1);
+  assert(s[2].op == ZIRAN_ASM_CMP && s[2].operand == 0);
+  assert(s[3].op == ZIRAN_ASM_JUMP && s[3].condition == 5 && s[3].operand == 1);
+  assert(s[4].op == ZIRAN_ASM_JUMP && s[4].condition == 16 && s[4].operand == 6);
+  assert(s[5].op == ZIRAN_ASM_XOR && !s[5].immediate);
+  assert(s[6].op == ZIRAN_ASM_RETURN && s[6].line > s[0].line);
+  return 1;
+}
+
+static void check(const char *source, int intel, int valid) {
+  char error[512] = {0};
+  int calls = 0;
+  ZiranAsmFlow flow = {1, &calls, accept};
+  int ok =
+      ziran_asm_flow_x86_64(source, strlen(source), intel, &flow, error, sizeof error);
+  if (ok != valid) {
+    fprintf(stderr, "%s\n%s\n", source, error);
+  }
+  assert(ok == valid && calls == valid);
+}
+
+int main(void) {
+  check("global main\nmain: mov eax,3\n.again: sub eax,1\ncmp eax,0\njne .again\njmp "
+        ".done\n.dead: xor eax,eax\n.done: ret\n",
+        1, 1);
+  check(".text\n.globl main\nmain: movl $3,%eax\n.Lagain: subl $1,%eax\ncmpl "
+        "$0,%eax\njne .Lagain\njmp .Ldone\n.Ldead: xorl %eax,%eax\n.Ldone: ret\n",
+        0, 1);
+  check("global main\nmain: jmp missing\n", 1, 0);
+  check("global main\nmain: mov eax,[rax]\nret\n", 1, 0);
+  check("global main\nmain: call main\nret\n", 1, 0);
+  return 0;
+}

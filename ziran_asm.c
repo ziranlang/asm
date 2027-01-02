@@ -1838,7 +1838,7 @@ static int nasm_prologue(const char *source, size_t length) {
 static int as_assemble(const char *source, size_t length, unsigned char **object,
                        size_t *size, char *error, size_t capacity, int coff,
                        char **program, int intel, const ZiranAsmIncludes *includes,
-                       const ZiranAsmIr *ir) {
+                       const AsmSink *ir) {
   if (object) {
     *object = NULL;
   }
@@ -1875,7 +1875,8 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   int ok = a.section != 0;
   Portable portable = {0};
   if (ok && (program || ir)) {
-    portable.ir = ir;
+    portable.ir = ir ? ir->scalar : NULL;
+    portable.flow = ir ? ir->flow : NULL;
     a.portable = &portable;
   }
   NasmLiteralCursor cursor = {0};
@@ -1885,7 +1886,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     if (next) {
       *next++ = 0;
     }
-    ++line;
+    portable.line = ++line;
     snprintf(original, sizeof(original), "%.150s", s);
     ok = a.nasm ? nasm_literal_statement(&a, &cursor, s, next) : as_statement(&a, s);
     if (!next) {
@@ -1903,7 +1904,8 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     ok = lower_finish(&a, program, 0);
   }
   if (ok && ir) {
-    ok = (portable.entry && portable.terminal && !portable.code.len) ||
+    ok = (portable.entry && portable.terminal && !portable.code.len &&
+          (!portable.flow || flow_finish(&a))) ||
          as_fail(&a, "incomplete scalar IR main");
   }
   if (ok && !program && !ir) {
@@ -1922,6 +1924,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   if (!ok) {
     free(portable.code.data);
   }
+  free(portable.steps);
   free(a.names.slots);
   free(a.symbols);
   free(a.relocs);
@@ -1981,7 +1984,17 @@ ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int int
     return 0;
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
-                     ir);
+                     &(AsmSink){.scalar = ir});
+}
+
+ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int intel,
+                                        const ZiranAsmFlow *flow, char *error,
+                                        size_t capacity) {
+  if (!flow || flow->version != 1 || !flow->emit) {
+    return 0;
+  }
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
+                     &(AsmSink){.flow = flow});
 }
 
 #include "nasm_link.inc"

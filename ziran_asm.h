@@ -79,4 +79,36 @@ ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int int
                                       const ZiranAsmIr *ir, char *error,
                                       size_t capacity);
 
+/* Normalized i32 control flow for a main function. The callback borrows the
+ * validated event stream until it returns. Targets index the first event of
+ * the destination, including backward edges. Registers use x86 numbering.
+ * Branch conditions are x86 condition codes, 16 means unconditional. */
+enum {
+  ZIRAN_ASM_MOV,
+  ZIRAN_ASM_ADD,
+  ZIRAN_ASM_SUB,
+  ZIRAN_ASM_CMP,
+  ZIRAN_ASM_AND,
+  ZIRAN_ASM_OR,
+  ZIRAN_ASM_XOR,
+  ZIRAN_ASM_TEST,
+  ZIRAN_ASM_JUMP,
+  ZIRAN_ASM_RETURN
+};
+
+typedef struct {
+  uint32_t operand, line;
+  unsigned char op, reg, immediate, condition;
+} ZiranAsmStep;
+
+typedef struct {
+  unsigned version;
+  void *context;
+  int (*emit)(void *, const ZiranAsmStep *, size_t count);
+} ZiranAsmFlow;
+
+ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int intel,
+                                        const ZiranAsmFlow *flow, char *error,
+                                        size_t capacity);
+
 #endif

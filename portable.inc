@@ -3,9 +3,18 @@
  * The saved program has ordinary integer locals and direct control flow. */
 #include <stdarg.h>
 
+typedef struct {
+  const ZiranAsmIr *scalar;
+  const ZiranAsmFlow *flow;
+} AsmSink;
+
 typedef struct Portable {
   GasBuffer code;
   const ZiranAsmIr *ir;
+  const ZiranAsmFlow *flow;
+  ZiranAsmStep *steps;
+  size_t used, capacity;
+  unsigned line;
   uint32_t registers[16];
   size_t text_end;
   unsigned entry, calls;
@@ -92,8 +101,20 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
   return as_fail(a, "unsupported directive in ZX assembly");
 }
 
+#include "portable_flow.inc"
+
 static int lower_label(Assembler *a, unsigned id) {
   Portable *p = a->portable;
+  if (p->flow) {
+    if (!p->entry) {
+      if (strcmp(a->symbols[id - 1].name, "main")) {
+        return as_fail(a, "expected main first");
+      }
+      p->entry = id;
+    }
+    p->terminal = 0;
+    return flow_step(a, (ZiranAsmStep){.op = FLOW_LABEL, .operand = id});
+  }
   if (p->ir) {
     if (p->entry || strcmp(a->symbols[id - 1].name, "main")) {
       return as_fail(a, "expected a single main label in scalar IR");
@@ -122,6 +143,15 @@ static int lower_branch(Assembler *a, const char *op, Operand target) {
   unsigned id = as_symbol(a, target.symbol);
   Portable *p = a->portable;
   p->terminal = !strcmp(op, "jmp");
+  if (p->flow) {
+    int cc = p->terminal ? 16 : *op == 'j' ? x86_condition(op + 1) : -1;
+    if (!id || !p->entry || cc < 0) {
+      return as_fail(a, "unsupported scalar IR transfer");
+    }
+    return flow_step(a, (ZiranAsmStep){.op = ZIRAN_ASM_JUMP,
+                                       .condition = (unsigned char)cc,
+                                       .operand = id});
+  }
   /* Delay each call until we know if its target is a local definition. Keep
    * an output byte so a call alone still counts as code in a linked unit. */
   if (!strcmp(op, "call")) {
@@ -588,6 +618,9 @@ static int lower_scalar_ir(Assembler *a, const char *op, Operand *v, int n) {
 
 /* Memory XCHG always locks, with or without an explicit prefix. */
 static int lower_prefixed(Assembler *a, const char *op, Operand *v, int n, int lock) {
+  if (a->portable->flow) {
+    return !lock && flow_instruction(a, op, v, n);
+  }
   if (a->portable->ir) {
     return !lock && lower_scalar_ir(a, op, v, n);
   }
