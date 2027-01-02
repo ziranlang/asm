@@ -88,7 +88,8 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
  * numeric targets and names with possible EQU bindings need normal parsing. */
 static int nasm_link_statement(Assembler *a, char *line, size_t length) {
   int call = length > 5 && !memcmp(line, "call ", 5);
-  if ((*line == 'j' || call) && a->portable->flow && a->section == 1 && a->intel) {
+  if ((*line == 'j' || call) && a->measure_text && a->section == 1 && a->intel &&
+      a->mode == 64) {
     char *end = call ? line + 4 : (char *)nasm_token(line);
     char *name = end + 1;
     int reserve;
@@ -100,8 +101,17 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length) {
                    !nasm_width(name, &reserve) && !nasm_keyword(name, "times") &&
                    !nasm_keyword(name, "equ") && strcmp(name, "far")))) {
       *end = 0;
-      if (call || !strcmp(line, "jmp") || x86_condition(line + 1) >= 0) {
-        if (!as_named_branch(a, line, name)) {
+      int cc = call ? -1 : !strcmp(line, "jmp") ? 16 : x86_condition(line + 1);
+      if (call || cc >= 0) {
+        /* Unprefixed symbolic transfers in long mode use rel32. Only Jcc
+         * has a two-byte opcode. No native instruction bytes are retained. */
+        unsigned id = as_label(a, name, 0);
+        if (!id) {
+          return as_fail(a, "invalid operand");
+        }
+        size_t opcode = call || cc == 16 ? 1 : 2;
+        if (!branch_fix(a, id, RX_PLT32, as_here(a) + opcode, 0, 4) ||
+            !as_emit(a, NULL, opcode + 4, 0) || !lower_flow_branch(a, id, call, cc)) {
           return 0;
         }
         a->portable->text_end = as_here(a);

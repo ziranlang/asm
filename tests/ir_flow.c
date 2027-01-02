@@ -537,9 +537,11 @@ static void check_integer_pairs(void) {
 
 static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
                        const ZiranAsmSection *sections, size_t count) {
-  (void)sections;
   ++*(int *)context;
-  assert(!count && n == 7);
+  assert(count == 2 && n == 7);
+  for (unsigned i = 0; i < count; ++i) {
+    assert(sections[i].size == 4 && !memcmp(sections[i].bytes, "\x0b\0\0\0", 4));
+  }
   for (unsigned i = 1; i < 7; i += 3) {
     assert(s[i].op == ZIRAN_ASM_JUMP && s[i].condition == 5 && s[i].operand == i + 2);
     assert(s[i + 1].op == ZIRAN_ASM_JUMP && s[i + 1].condition == 16 &&
@@ -550,8 +552,10 @@ static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
 }
 
 static void check_local_jumps(void) {
-  const char *a = "global main\nmain:\n.loop: jne .exit\njmp .loop\n.exit: ret\n";
-  const char *b = "global helper\nhelper:\n.loop: jnz .exit\nJMP .loop\n.exit: ret\n";
+  const char *a = "global main\nmain:\n.loop: jne .exit\njmp .loop\n.exit: ret\n"
+                  "section .data\ndd main.exit-main.loop\n";
+  const char *b = "global helper\nhelper:\n.loop: JNZ .exit\nJMP .loop\n.exit: ret\n"
+                  "section .rodata\ndd helper.exit-helper.loop\n";
   ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
   int emitted = 0;
   ZiranAsmUnit unit = {33, &emitted, local_jumps};

@@ -161,6 +161,21 @@ static int lower_label(Assembler *a, unsigned id) {
 /* Private ZX fixup for checking forward control-flow targets after labels bind. */
 enum { ZX_BRANCH_TARGET = 0x20000, ZX_CALL_TARGET };
 
+static int lower_flow_branch(Assembler *a, unsigned id, int call, int cc) {
+  Portable *p = a->portable;
+  p->terminal = cc == 16;
+  if (call && p->flow->wide && p->flow->wide->version >= 3) {
+    return id && p->entry &&
+           flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CALL, .operand = id});
+  }
+  if (!id || !p->entry || cc < 0) {
+    return as_fail(a, "unsupported scalar IR transfer");
+  }
+  return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP,
+                                       .condition = (unsigned char)cc,
+                                       .operand = id});
+}
+
 static int lower_branch(Assembler *a, const char *op, Operand target, unsigned id) {
   if (a->portable->ir) {
     return as_fail(a, "unsupported scalar IR branch");
@@ -169,20 +184,12 @@ static int lower_branch(Assembler *a, const char *op, Operand target, unsigned i
     return as_fail(a, "ZX branches require a local label without an offset");
   }
   Portable *p = a->portable;
-  p->terminal = !strcmp(op, "jmp");
+  int jump = !strcmp(op, "jmp");
   if (p->flow) {
-    if (p->flow->wide && p->flow->wide->version >= 3 && !strcmp(op, "call")) {
-      return id && p->entry &&
-             flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CALL, .operand = id});
-    }
-    int cc = p->terminal ? 16 : *op == 'j' ? x86_condition(op + 1) : -1;
-    if (!id || !p->entry || cc < 0) {
-      return as_fail(a, "unsupported scalar IR transfer");
-    }
-    return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP,
-                                         .condition = (unsigned char)cc,
-                                         .operand = id});
+    int cc = jump ? 16 : *op == 'j' ? x86_condition(op + 1) : -1;
+    return lower_flow_branch(a, id, !strcmp(op, "call"), cc);
   }
+  p->terminal = jump;
   /* Delay each call until we know if its target is a local definition. Keep
    * an output byte so a call alone still counts as code in a linked unit. */
   if (!strcmp(op, "call")) {
