@@ -61,6 +61,23 @@ typedef struct {
   const char *reason;
 } Assembler;
 
+/* Once addresses are resolved, only steps and the exported section bytes
+ * need to overlap the consumer's graph. Also used on early error exits. */
+static void as_dispose_tables(Assembler *a) {
+  as_sections_free(&a->sections);
+  for (size_t i = 0; i < a->nsym; ++i) {
+    free((void *)a->symbols[i].name);
+  }
+  free(a->names.slots);
+  free(a->symbols);
+  free(a->relocs);
+  a->names = (AsmNames){0};
+  a->symbols = NULL;
+  a->scope = NULL;
+  a->relocs = NULL;
+  a->nsym = a->nrel = a->symcap = a->relcap = 0;
+}
+
 static int as_fail(Assembler *a, const char *why) {
   a->reason = why;
   return 0;
@@ -1930,17 +1947,11 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
     snprintf(error, capacity, "expanded line %u: %s: %s", line,
              a.reason ? a.reason : "invalid statement", original);
   }
-  as_sections_free(&a.sections);
-  for (size_t i = 0; i < a.nsym; ++i) {
-    free((void *)a.symbols[i].name);
-  }
+  as_dispose_tables(&a);
   if (!ok) {
     free(portable.code.data);
   }
   free(portable.steps);
-  free(a.names.slots);
-  free(a.symbols);
-  free(a.relocs);
   free(lines);
   return ok;
 }

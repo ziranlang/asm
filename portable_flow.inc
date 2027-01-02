@@ -722,14 +722,19 @@ static int flow_unit(Assembler *a, uint32_t count) {
   }
   size_t used = 0;
   for (unsigned i = 1; i <= a->sections.count; ++i) {
-    const ziran_elf_section *s = &a->sections.items[i - 1];
+    ziran_elf_section *s = &a->sections.items[i - 1];
     uint64_t base = a->sections.info[i].base;
     if (base && s->size) {
       sections[used++] = (ZiranAsmSection){s->data, (uint32_t)base, (uint32_t)s->size,
                                            !!(s->flags & 1)};
+      s->data = NULL; /* The flat section list now owns this allocation. */
     }
   }
+  as_dispose_tables(a);
   int ok = unit->emit(unit->context, a->portable->steps, count, sections, used);
+  for (size_t i = 0; i < used; ++i) {
+    free((void *)sections[i].bytes);
+  }
   free(sections);
   return ok;
 }

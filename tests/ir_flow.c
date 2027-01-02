@@ -151,7 +151,7 @@ static int linked_pool(void *ctx, const ZiranAsmStep64 *s, size_t n,
   assert(sec[0].base > INT32_MAX && ziran_asm_address_bits(s[2].operand) == 32);
   assert(s[3].op == ZIRAN_ASM_RETURN && s[4].op == ZIRAN_ASM_RETURN);
   assert(!memcmp(sec[0].bytes, "x:y!", 4));
-  return 1;
+  return *(int *)ctx == 1;
 }
 
 static void check_linked_pool(void) {
@@ -166,6 +166,9 @@ static void check_linked_pool(void) {
     fprintf(stderr, "%s\n", error);
   }
   assert(calls == 1);
+  /* A consumer may inspect the borrowed bytes and still reject the unit. */
+  assert(!ziran_asm_unit_nasm(&input, 1, &unit, error, sizeof error));
+  assert(calls == 2 && *error);
 }
 
 static void check_patterns(void) {

@@ -321,13 +321,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     }
     free(portable.code.data);
   }
-  as_sections_free(&a.sections);
-  for (size_t i = 0; i < a.nsym; ++i) {
-    free((void *)a.symbols[i].name);
-  }
-  free(a.names.slots);
-  free(a.symbols);
-  free(a.relocs);
+  as_dispose_tables(&a);
   free(portable.steps);
   return ok;
 }
