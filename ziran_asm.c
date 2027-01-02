@@ -1206,8 +1206,7 @@ static int as_instruction(Assembler *a, char *op, char *args) {
   unsigned char bytes[16];
   int disp = -1, imm = -1;
   op = simd_compare_alias(op, v, &n);
-  int len = encode_x86_operands(a->mode, a->intel, load, op, v[0], v[1], v[2], v[3],
-                                v[4], bytes, &disp, &imm);
+  int len = encode_x86_operands(a->mode, a->intel, load, op, v, bytes, &disp, &imm);
   if (len < 1 || len > 15) {
     return as_fail(a, "unsupported instruction or operand combination");
   }

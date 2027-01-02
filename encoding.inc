@@ -316,6 +316,7 @@ static int x86_fixed(X86Output *o, const char *op) {
 }
 
 static int x86_shift_digit(const char *op) {
+  if (*op != 's' && *op != 'r') return -1;
   static const char *const shifts[] = {"rol", "ror", "rcl", "rcr",
                                        "shl", "shr", "sal.alt", "sar"};
   if (!strcmp(op, "sal")) {
@@ -789,15 +790,16 @@ static int x86_string(X86Output *o, const char *op, Operand d, Operand s) {
 
 /* Intel order. Symbolic operands require a fixup. Report each encoded
  * displacement and immediate offset, or -1 for a field that is absent. */
-static int encode_x86_operands(int mode, int intel, int load, const char *op, Operand dst,
-                               Operand src, Operand third, Operand fourth, Operand fifth,
+static int encode_x86_operands(int mode, int intel, int load, const char *op,
+                               const Operand operands[5],
                                unsigned char bytes[16], int *disp, int *imm) {
   X86Output o = {bytes, 0, -1, -1, mode, mode, intel};
   *disp = *imm = -1;
   if (!op || (mode != 16 && mode != 32 && mode != 64)) {
     return 0;
   }
-  Operand operands[] = {dst, src, third, fourth, fifth};
+  const Operand dst = operands[0], src = operands[1], third = operands[2];
+  const Operand fourth = operands[3], fifth = operands[4];
   int address = dst.kind == NONE ? dst.address : 0, vsib = 0;
   if (address && address != 32 && address != (mode == 64 ? 64 : 16)) return 0;
   const MvexForm *mvex = mvex_find(op, dst);
@@ -853,10 +855,17 @@ static int encode_x86_operands(int mode, int intel, int load, const char *op, Op
   } else if (!evex && !mvex && !vsib && (dst.kind == REG || dst.kind == MEM) &&
              (src.kind == REG || src.kind == IMM || src.kind == MEM) &&
              third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
-             digit >= 0) {
+             (digit >= 0 || !strcmp(op, "lea") || !strcmp(op, "movzx") ||
+              !strcmp(op, "movsx") || !strcmp(op, "movsxd") || x86_shift_digit(op) >= 0)) {
     /* Validated integer pairs cannot select an extended encoding. Keep the
      * scalar encoder's width inference and absolute accumulator rules. */
     ok = x86_scalar(&o, op, dst, src, third, digit);
+  } else if (!evex && !mvex && !vsib && src.kind == NONE && third.kind == NONE &&
+             fourth.kind == NONE && fifth.kind == NONE &&
+             (dst.kind == REG || dst.kind == MEM || dst.kind == IMM) &&
+             (!strcmp(op, "push") || !strcmp(op, "pop") || !strcmp(op, "inc") ||
+              !strcmp(op, "dec") || !strcmp(op, "neg") || !strcmp(op, "not"))) {
+    ok = x86_unary(&o, op, dst);
   } else if (dst.kind == NONE && address) {
     /* Only instructions with implicit addresses consume addr16/addr32 here. */
     int system = !strcmp(op, "monitor") || !strcmp(op, "monitorx") || !strcmp(op, "vmrun") ||
@@ -926,6 +935,6 @@ static int encode_x86_operands(int mode, int intel, int load, const char *op, Op
 static inline int encode_x86(int mode, int intel, const char *op, Operand dst, Operand src,
                              Operand third, Operand fourth, unsigned char bytes[16],
                              int *disp, int *imm) {
-  return encode_x86_operands(mode, intel, 0, op, dst, src, third, fourth, (Operand){0},
-                             bytes, disp, imm);
+  const Operand operands[5] = {dst, src, third, fourth, {0}};
+  return encode_x86_operands(mode, intel, 0, op, operands, bytes, disp, imm);
 }

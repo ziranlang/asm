@@ -245,7 +245,8 @@ static const MvexForm mvex_forms[] = {
 };
 
 static const MvexForm *mvex_find(const char *op, Operand d) {
-  if (d.evex == 1 || (*op != 'v' && *op != 'c')) {
+  /* Only the two cache eviction hints lack the vector prefix. */
+  if (d.evex == 1 || (*op != 'v' && strncmp(op, "clevict", 7))) {
     return NULL;
   }
   for (size_t i = 0; i < sizeof mvex_forms / sizeof *mvex_forms; ++i) {

@@ -62,6 +62,7 @@ int main(void) {
   CHECK("vpslld", knc(z(6), 0), m, i, a, "\x62\xf1\x49\x08\x72\x70\x01\x5a", 6, 7);
   CHECK("vmovnrngoaps", m, z(2), a, a, "\x62\xf1\x7b\x88\x29\x50\x01", 6, -1);
   CHECK("clevict0", m, a, a, a, "\x62\xf1\x7b\x08\xae\x78\x01", 6, -1);
+  CHECK("clevict1", m, a, a, a, "\x62\xf1\x7a\x08\xae\x78\x01", 6, -1);
   CHECK("vundoc_66_0f38_w1_94", d, z(6), m, a, "\x62\xf2\xc9\x0b\x94\x50\x01", 6, -1);
   CHECK("vgatherdps", d, vs, a, a, "\x62\xf2\x79\x0b\x92\x54\xa1\x01", 7, -1);
   vs.index = 60;
