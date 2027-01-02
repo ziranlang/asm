@@ -124,6 +124,34 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
+        (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||
+         !strcmp(op, "sar"))) {
+      Operand x = v[0], count = n == 2 ? v[1] : (Operand){.kind = IMM, .value = 1};
+      Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
+      if (count.symbol ||
+          (count.kind != IMM &&
+           (count.kind != REG || count.reg != 1 || count.width != 8)) ||
+          (x.kind != MEM &&
+           (x.kind != REG || (unsigned)x.reg >= (x.width == 8 ? 20u : 16u))) ||
+          (x.width != 8 && x.width != 16 && x.width != 32 && x.width != 64)) {
+        return as_fail(a, "unsupported IR shift operands");
+      }
+      if (x.kind == MEM && !flow_memory(a, "mov", tmp, x)) {
+        return 0;
+      }
+      ZiranAsmStep64 step = {.op = op[2] == 'l'   ? ZIRAN_ASM_SHL
+                                   : op[1] == 'a' ? ZIRAN_ASM_SAR
+                                                  : ZIRAN_ASM_SHR,
+                             .reg = x.kind == MEM ? ZIRAN_ASM_TEMP : x.reg,
+                             .width = x.width,
+                             .operand = 1};
+      if (count.kind == IMM) {
+        step.reg |= ZIRAN_ASM_IMMEDIATE;
+        step.operand = (uint64_t)count.value & (x.width == 64 ? 63 : 31);
+      }
+      return flow_step(a, step) && (x.kind != MEM || flow_memory(a, "mov", x, tmp));
+    }
     if (p->flow->unit && p->flow->unit->version >= 2 && n == 1 &&
         (!strcmp(op, "inc") || !strcmp(op, "dec"))) {
       Operand x = v[0];

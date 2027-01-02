@@ -136,7 +136,26 @@ static int compound(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int shifts(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                  const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 6 && !count);
+  assert(s[0].op == ZIRAN_ASM_SHL && s[0].operand == 1 &&
+         s[0].reg == ZIRAN_ASM_IMMEDIATE);
+  assert(s[1].op == ZIRAN_ASM_SHR && s[1].reg == 0 && s[1].operand == 1);
+  assert(s[2].op == ZIRAN_ASM_LOAD && s[3].op == ZIRAN_ASM_SAR &&
+         s[4].op == ZIRAN_ASM_STORE);
+  return 1;
+}
+
 int main(void) {
+  const char *shift =
+      "global main\nmain: shl rax,65\nshr eax,cl\nsar word [rsp-2],1\nret\n";
+  ZiranAsmUnit shifted = {2, NULL, shifts};
+  assert(!ziran_asm_unit_x86_64(shift, strlen(shift), 1, &shifted, NULL, 0));
+  shifted.version = 3;
+  assert(ziran_asm_unit_x86_64(shift, strlen(shift), 1, &shifted, NULL, 0));
   const char *ops =
       "global main\nmain: mov dword [rsp-4],42\nadd dword [rsp-4],1\ncmp "
       "dword [rsp-4],43\nmovzx eax,byte [rsp-4]\ninc eax\ndec byte [rsp-4]\nret\n";
