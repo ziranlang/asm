@@ -42,9 +42,8 @@ static int flow_targets(Assembler *a, const FlowTarget *items, size_t n) {
   /* Reserve the guard and entire tree before taking any step pointers.
    * Both the symbol and step arrays are bounded by ASM_LIMIT. */
   size_t leaves = (n + FLOW_LEAF - 1) / FLOW_LEAF;
-  /* Small searches cost less as ordinary branches. Large compact units
-   * can lower one multi-way edge without materializing the search tree. */
-  int table = p->flow->linked && p->flow->unit->version >= 45 && n >= 32;
+  /* Compact consumers share one search body for every table size. */
+  int table = p->flow->linked && p->flow->unit->version >= 45;
   size_t end = p->used + n + (table ? 2 : 2 * leaves);
   if (end > p->capacity && !flow_grow(a, end)) {
     return 0;
