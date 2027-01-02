@@ -224,8 +224,15 @@ static char *nasm_lines(char *src) {
   while (*src) {
     char *line = dst;
     for (;;) {
-      /* Skip padding in runs and keep ordinary ASCII off the locale path. */
-      unsigned char c = (unsigned char)*src;
+      /* Scan ordinary ASCII in a tight loop. Quotes, comments and padding
+       * need context, and high bytes retain the active locale's rules. */
+      static const unsigned char special[128] = {
+          [0] = 1,    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['\f'] = 1,
+          ['\v'] = 1, [';'] = 1, ['\''] = 1, ['"'] = 1,  ['`'] = 1};
+      unsigned char c;
+      while ((c = (unsigned char)*src) < 128 && !special[c]) {
+        *dst++ = *src++;
+      }
       if (!c || c == '\n') {
         break;
       }

@@ -29,6 +29,17 @@ int main(int argc, char **argv) {
     keyword[1] = 'B';
     keyword[2] = (char)i;
     assert(nasm_keyword(keyword, "db") == (i == 0 || i == ' '));
+    char line[] = {'a', (char)i, 'b', 0};
+    char *end = nasm_lines(line);
+    if (nasm_is_quote((char)i)) {
+      assert(!end);
+    } else if (!i || i == ';') {
+      assert(end == line + 2 && !strcmp(line, "a"));
+    } else {
+      char middle = i == '\n' ? 0 : isspace(i) ? ' ' : (char)i;
+      assert(end == line + 4 && line[0] == 'a' && line[1] == middle &&
+             line[2] == 'b' && !line[3]);
+    }
   }
   (void)asm_expand;
   if (argc > 1) {
