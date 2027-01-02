@@ -368,19 +368,19 @@ static int packed_float(void *ctx, const ZiranAsmStep64 *s, size_t n,
                         const ZiranAsmSection *sec, size_t count) {
   (void)ctx;
   (void)sec;
-  assert(n == 7 && !count);
+  assert(n == 8 && !count);
   assert(s[0].condition == (ZIRAN_XMM_LOAD | ZIRAN_XMM_ALIGNED));
   assert(s[1].condition == ZIRAN_XMM_MUL_PS && s[1].operand == 16);
   assert(s[2].condition == ZIRAN_XMM_SHUF_PS && s[2].operand == 0x1b01);
   assert(s[3].condition == ZIRAN_XMM_ROUND_PS && s[4].condition == ZIRAN_XMM_PACK_I16);
-  assert(s[5].condition == ZIRAN_XMM_UNPACK_8);
+  assert(s[5].condition == ZIRAN_XMM_UNPACK_8 && s[6].condition == ZIRAN_XMM_LT_PS);
   return 1;
 }
 
 int main(void) {
   const char *simd4 =
       "global main\nmain: mulps xmm0,[rsp]\nshufps xmm0,xmm1,27\ncvtps2dq "
-      "xmm0,xmm0\npackssdw xmm0,xmm0\npunpcklbw xmm0,xmm0\nret\n";
+      "xmm0,xmm0\npackssdw xmm0,xmm0\npunpcklbw xmm0,xmm0\ncmpltps xmm1,xmm0\nret\n";
   ZiranAsmUnit simd_unit = {19, NULL, packed_float};
   assert(!ziran_asm_unit_x86_64(simd4, strlen(simd4), 1, &simd_unit, NULL, 0));
   simd_unit.version = 20;
