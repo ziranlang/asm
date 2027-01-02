@@ -4,6 +4,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_products(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u));
+  assert(rows[0].op == ZIRAN_ASM_IMUL && rows[0].width == bits && rows[0].dst == 0);
+  assert(rows[0].left == 2 && rows[0].operand == ((UINT64_C(1) << 32) | 3));
+  assert(rows[0].flags ==
+         (ZIRAN_ARM_MUL_LONG | ZIRAN_ARM_MUL_SIGNED | ZIRAN_ARM_MUL_ACC));
+  assert(rows[0].predicate == (bits == 32 ? 1 : ZIRAN_ARM_ALWAYS));
+  assert(rows[1].flags ==
+         (bits == 32 ? ZIRAN_ARM_MUL_ACC | ZIRAN_ARM_MUL_SUB : ZIRAN_ARM_MUL_HIGH));
+  return 1;
+}
+
 static int arm_bits(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                     unsigned bits) {
   ++*(int *)context;
@@ -1137,7 +1151,25 @@ int main(void) {
     assert(ziran_asm_direct_file(bits, strlen(bits), 0, &input, &shifted, arm_bits,
                                  problem, sizeof problem));
     assert(received == 3);
-    const char *invalid[] = {"rev32 w0,w1\nret\n",
+    const char *products = i < 3 ? "main: smlalne r0,r1,r2,r3\nmls r1,r0,r2,r3\nbx lr\n"
+                                 : "main: smaddl x0,w2,w3,x1\numulh x0,x1,x2\nret\n";
+    assert(!ziran_asm_direct_file(products, strlen(products), 0, &input, &shifted,
+                                  arm_products, problem, sizeof problem));
+    shifted.version = 35;
+    assert(ziran_asm_direct_file(products, strlen(products), 0, &input, &shifted,
+                                 arm_products, problem, sizeof problem));
+    assert(received == 4);
+    const char *invalid[] = {"umull r0,r0,r1,r2\nbx lr\n",
+                             "smlal r0,lr,r1,r2\nbx lr\n",
+                             "mla r0,r1,#2,r3\nbx lr\n",
+                             "mls r0,r1,r2\nbx lr\n",
+                             "madd w0,w1,w2,x3\nret\n",
+                             "smulh w0,w1,w2\nret\n",
+                             "umull x0,x1,w2\nret\n",
+                             "umaddl w0,w1,w2,w3\nret\n",
+                             "smnegl x30,w1,w2\nret\n",
+                             "mneg x0,x1,sp\nret\n",
+                             "rev32 w0,w1\nret\n",
                              "rev64 w0,w1\nret\n",
                              "clz x0,w1\nret\n",
                              "rbit x30,x1\nret\n",

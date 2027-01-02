@@ -435,6 +435,19 @@ enum {
   ZIRAN_ARM_EXTR
 };
 
+/* Unit v35. IMUL reads left and the low operand register. LONG widens
+ * 32-bit factors. For ARM32 LONG, dst and the high operand register form
+ * the low/high result pair and optional accumulator. Otherwise the high
+ * operand word names the accumulator when ACC is set. HIGH returns the
+ * upper half of a 64x64 product. All these forms preserve NZCV. */
+enum {
+  ZIRAN_ARM_MUL_LONG = 8,
+  ZIRAN_ARM_MUL_SIGNED = 16,
+  ZIRAN_ARM_MUL_SUB = 32,
+  ZIRAN_ARM_MUL_ACC = 64,
+  ZIRAN_ARM_MUL_HIGH = 128
+};
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit
