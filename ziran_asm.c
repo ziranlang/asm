@@ -2052,6 +2052,13 @@ ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int int
   if (!unit || (!unit->version || unit->version > 27) || !unit->emit) {
     return 0;
   }
+  /* File inputs keep NASM declaration checks and the same entry jump for
+   * one unit as for a linked program. Raw instruction probes have no path. */
+  if (includes && includes->path && intel && source && length < GAS_BYTES &&
+      nasm_prologue(source, length)) {
+    ZiranNasmSource input = {source, length, includes};
+    return ziran_asm_unit_nasm(&input, 1, unit, error, capacity);
+  }
   ZiranAsmFlow64 wide = {.version = 3};
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel,
                      includes, &(AsmSink){.wide = &wide, .unit = unit});

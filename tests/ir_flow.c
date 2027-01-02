@@ -133,6 +133,10 @@ static void check_link(void) {
   assert(strstr(error, "duplicate global"));
   assert(!ziran_asm_unit_nasm(inputs + 1, 1, &unit, error, sizeof error));
   assert(strstr(error, "unresolved extern"));
+  ZiranAsmIncludes file = {.path = "main.asm"};
+  assert(!ziran_asm_unit_file(main_source, strlen(main_source), 1, &file, &unit,
+                              error, sizeof error));
+  assert(strstr(error, "unresolved extern"));
   inputs[0].source = "global helper\nhelper: add eax,7\n";
   inputs[0].length = strlen(inputs[0].source);
   assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
