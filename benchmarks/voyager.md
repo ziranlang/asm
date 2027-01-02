@@ -103,3 +103,25 @@ This is an observed 1.09× ratio with a 1.3% higher peak. It does not isolate
 an individual change. All accepted images retained the 1,976,920-byte size
 and `bb7747b2fb2e112b` digest prefix. All 63 units reached linkage in the
 strict Linux integration test. The complete saved image passed its checks.
+
+## Guest stack tests and verification after SSA compaction
+
+ASM `eed01c5` and compiler `b718f358` cover 73 programs in both dialects
+through both direct and mixed image writers. Six more images check failures
+for invalid addresses and stack operations. The direct path remains separate
+from Voyager. Compiler `81f2a815` checks the compacted graph again before
+packing. These consecutive batches used a shared checkout with other work
+ongoing, so the difference cannot isolate the cost of verification.
+
+| Compiler stage | Full builds in milliseconds | Largest process peak in KiB |
+| --- | --- | --- |
+| Before second check | 567, 569, 603, 580, 552 | 73656, 75528, 74136, 73908, 75128 |
+| Second check | 533, 558, 530, 518, 525 | 75284, 75236, 75512, 76312, 75888 |
+| Second check after Linux integration | 527, 534, 537, 531, 569 | 79456, 78764, 79168, 79328, 77792 |
+
+The final batch medians were 534 ms and 79,168 KiB. Against the 625 ms and
+79,792 KiB baseline this is 1.17× throughput and 0.8% lower peak memory.
+No measured run rebuilt the compiler. Each produced 1,976,920 bytes with
+SHA-256 prefix `bb7747b2fb2e112b`. All 63 units reached linkage. The saved
+image passed the independent checker and the Linux reference cases for
+version, help, about, local files and exports.
