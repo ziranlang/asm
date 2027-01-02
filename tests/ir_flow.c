@@ -543,7 +543,7 @@ static int pattern_bindings(void *context, const ZiranAsmStep64 *s, size_t n,
                             const ZiranAsmSection *sections, size_t count) {
   (void)sections;
   ++*(int *)context;
-  assert(!count && n == 10);
+  assert(!count && n == 12);
   for (unsigned i = 1; i <= 3; ++i) {
     assert(s[i].op == ZIRAN_ASM_MOV && s[i].reg == 0 && s[i].operand == 3);
     assert(s[i].line == i + 2);
@@ -552,16 +552,21 @@ static int pattern_bindings(void *context, const ZiranAsmStep64 *s, size_t n,
          s[4].operand == 42 && s[4].line == 7);
   assert(s[5].op == ZIRAN_ASM_RETURN);
   assert(s[6].op == ZIRAN_ASM_MOV && s[6].reg == 0 && s[6].operand == 3);
-  assert(s[7].op == ZIRAN_ASM_MOV && s[7].operand == 123456789);
-  assert(s[8].op == ZIRAN_ASM_MOV && s[8].operand == 223456789);
-  assert(s[9].op == ZIRAN_ASM_RETURN);
+  assert(s[7].op == ZIRAN_ASM_MOV && s[7].operand == UINT64_C(112345678901234567));
+  assert(s[8].op == ZIRAN_ASM_MOV && s[8].operand == UINT64_C(122345678901234567));
+  assert(s[9].op == ZIRAN_ASM_MOV && s[9].operand == 123456789);
+  assert(s[10].op == ZIRAN_ASM_MOV && s[10].operand == 223456789);
+  assert(s[11].op == ZIRAN_ASM_RETURN);
   return 1;
 }
 
 static void check_pattern_bindings(void) {
   const char *a = "global main\nmain:\nmov eax,ebx\nmov eax,ebx\nmov eax,ebx\n"
                   "ebx equ 42\nmov eax,ebx\nret\n";
-  const char *b = "global helper\nhelper:\nmov eax,ebx\nmov eax,      123456789\n"
+  /* Identical lengths and first and last eight bytes force a pattern
+   * collision. The middle digit must still change the IR immediate. */
+  const char *b = "global helper\nhelper:\nmov eax,ebx\nmov rax,112345678901234567\n"
+                  "mov rax,122345678901234567\nmov eax,      123456789\n"
                   "mov eax,      223456789\nret\n";
   ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
   int emitted = 0;

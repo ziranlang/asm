@@ -367,9 +367,21 @@ typedef struct NasmPattern {
 } NasmPattern;
 
 static NasmPattern *nasm_pattern(Portable *p, const char *line, size_t length) {
-  uint32_t hash = 0;
-  for (size_t i = 0; i < length; ++i) {
-    hash = hash * 33 + (unsigned char)line[i];
+  /* Most instructions fit in two words. Mix both ends without
+   * assuming alignment or reading past the line. Compare all bytes
+   * before replay, including the middle of a longer instruction. */
+  uint32_t hash = (uint32_t)length;
+  if (length >= 8) {
+    uint64_t first, last;
+    memcpy(&first, line, sizeof first);
+    memcpy(&last, line + length - sizeof last, sizeof last);
+    uint64_t mixed =
+        first * UINT64_C(0x9e3779b185ebca87) + last * UINT64_C(0xc2b2ae3d27d4eb4f);
+    hash ^= (uint32_t)(mixed >> 32);
+  } else {
+    for (size_t i = 0; i < length; ++i) {
+      hash = hash * 33 + (unsigned char)line[i];
+    }
   }
   return p->patterns + ((hash ^ (hash >> 16)) & (NASM_PATTERNS - 1));
 }
