@@ -42,7 +42,7 @@ static int nasm_fail(NasmState *s, const char *why, const char *line) {
 }
 
 static const char *nasm_token(const char *p) {
-  while (gas_ident(*p) || (*p && strchr("$#@?", *p))) {
+  while (gas_ident(*p) || *p == '$' || *p == '#' || *p == '@' || *p == '?') {
     ++p;
   }
   return p;

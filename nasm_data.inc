@@ -1,16 +1,41 @@
 /* NASM storage directives use the same section buffers, symbols and fixups as
  * the ELF writer. Include after as_statement so code keeps its usual parser. */
 static int nasm_width(const char *p, int *reserve) {
-  *reserve = tolower((unsigned char)*p) == 'r';
-  static const char *const ops[] = {"db",   "dw",   "dd",   "dq",   "resb", "resw",
-                                    "resd", "resq", "rest", "reso", "resy", "resz"};
-  static const int widths[] = {1, 2, 4, 8, 1, 2, 4, 8, 10, 16, 32, 64};
-  for (size_t i = 0; i < sizeof ops / sizeof *ops; ++i) {
-    if (nasm_keyword(p, ops[i])) {
-      return widths[i];
+  int first = tolower((unsigned char)*p);
+  *reserve = first == 'r';
+  if (*reserve) {
+    if (tolower((unsigned char)p[1]) != 'e' || tolower((unsigned char)p[2]) != 's') {
+      return 0;
     }
+    p += 3;
+  } else if (first == 'd') {
+    ++p;
+  } else {
+    return 0;
   }
-  return 0;
+  if (!*p || (p[1] && p[1] != ' ')) {
+    return 0;
+  }
+  switch (tolower((unsigned char)*p)) {
+  case 'b':
+    return 1;
+  case 'w':
+    return 2;
+  case 'd':
+    return 4;
+  case 'q':
+    return 8;
+  case 't':
+    return *reserve ? 10 : 0;
+  case 'o':
+    return *reserve ? 16 : 0;
+  case 'y':
+    return *reserve ? 32 : 0;
+  case 'z':
+    return *reserve ? 64 : 0;
+  default:
+    return 0;
+  }
 }
 
 static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t n) {
@@ -56,6 +81,18 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
           continue;
         }
       }
+      /* A canonical decimal of at most 19 digits already fits uint64_t.
+       * Keep leading zeros, suffixes and overflow on the NASM parser. */
+      if (end - p <= 19 && (*p != '0' || end == p + 1)) {
+        const char *digit = p;
+        while (digit < end && *digit >= '0' && *digit <= '9') {
+          ++digit;
+        }
+        if (digit == end) {
+          p = end;
+          continue;
+        }
+      }
       if (!gas_append(out, start, p - start) || !nasm_append_number(out, p, end)) {
         return as_fail(a, "invalid NASM integer constant");
       }
@@ -94,7 +131,8 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
     start = end;
     p = end;
   }
-  return gas_append(out, start, p - start);
+  /* No substitutions means the caller can parse its mutable line in place. */
+  return out->data ? gas_append(out, start, p - start) : (size_t)(p - start) < GAS_BYTES;
 }
 
 /* NASM accepts label differences before either label has been defined.
@@ -311,8 +349,9 @@ static int nasm_data_statement(Assembler *a, char *line) {
     *end = 0;
     GasBuffer expr = {0};
     int64_t value;
-    int ok =
-        nasm_constants(a, &expr, gas_space(args + 3), 1) && asm_eval(expr.data, &value);
+    const char *expression = gas_space(args + 3);
+    int ok = nasm_constants(a, &expr, expression, 1) &&
+             asm_eval(expr.data ? expr.data : expression, &value);
     free(expr.data);
     if (!ok) {
       return as_fail(a, "invalid NASM equ expression");
@@ -348,7 +387,7 @@ static int nasm_data_statement(Assembler *a, char *line) {
   int storage = nasm_width(line, &reserve) || nasm_keyword(line, "times");
   int ok = nasm_constants(a, &expanded, line, !storage);
   if (ok) {
-    char *op = expanded.data;
+    char *op = expanded.data ? expanded.data : line;
     if (storage) {
       ok = code && a->portable ? as_fail(a, "raw data in ZX text section")
                                : nasm_storage(a, op);

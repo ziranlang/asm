@@ -13,7 +13,7 @@ int main(void) {
   unsigned char *bytes = NULL;
   size_t size = 0;
   int ok = !ferror(stdin) && as_assemble(source.data, source.len, &bytes, &size, error,
-                                         sizeof error, 0, NULL, 1, NULL);
+                                         sizeof error, 0, NULL, 1, NULL, NULL);
   if (ok) {
     ok = fwrite(bytes, 1, size, stdout) == size;
   } else {
