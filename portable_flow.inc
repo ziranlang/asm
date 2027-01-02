@@ -164,6 +164,27 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 6) {
+      if (!n && (!strcmp(op, "cpuid") || !strcmp(op, "xgetbv"))) {
+        return flow_step(
+            a, (ZiranAsmStep64){.op = *op == 'c' ? ZIRAN_ASM_CPUID : ZIRAN_ASM_XGETBV});
+      }
+      if (n == 2 && !strcmp(op, "bt") && v[0].kind == REG && (unsigned)v[0].reg < 16 &&
+          (v[0].width == 16 || v[0].width == 32 || v[0].width == 64)) {
+        ZiranAsmStep64 step = {
+            .op = ZIRAN_ASM_BT, .reg = v[0].reg, .width = v[0].width};
+        if (v[1].kind == IMM && !v[1].symbol) {
+          step.reg |= ZIRAN_ASM_IMMEDIATE;
+          step.operand = v[1].value & (v[0].width - 1);
+        } else if (v[1].kind == REG && v[1].width == v[0].width &&
+                   (unsigned)v[1].reg < 16) {
+          step.operand = v[1].reg;
+        } else {
+          return as_fail(a, "unsupported IR bit index");
+        }
+        return flow_step(a, step);
+      }
+    }
     if (p->flow->unit && p->flow->unit->version >= 5 && (n == 2 || n == 3) &&
         !strcmp(op, "imul")) {
       return flow_imul(a, v, n);

@@ -174,7 +174,24 @@ static int products(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int queries(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                   const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 5 && !count);
+  assert(s[0].op == ZIRAN_ASM_CPUID && s[1].op == ZIRAN_ASM_XGETBV);
+  assert(s[2].op == ZIRAN_ASM_BT && s[2].reg == (ZIRAN_ASM_IMMEDIATE | 3) &&
+         s[2].operand == 5);
+  assert(s[3].op == ZIRAN_ASM_BT && s[3].reg == 0 && s[3].operand == 1);
+  return 1;
+}
+
 int main(void) {
+  const char *cpu = "global main\nmain: cpuid\nxgetbv\nbt ebx,5\nbt rax,rcx\nret\n";
+  ZiranAsmUnit query = {5, NULL, queries};
+  assert(!ziran_asm_unit_x86_64(cpu, strlen(cpu), 1, &query, NULL, 0));
+  query.version = 6;
+  assert(ziran_asm_unit_x86_64(cpu, strlen(cpu), 1, &query, NULL, 0));
   const char *mul =
       "global main\nmain: imul rax,rcx,7\nimul eax,[rsp-4]\nimul ax,dx\nret\n";
   ZiranAsmUnit product = {4, NULL, products};
