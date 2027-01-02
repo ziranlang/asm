@@ -207,7 +207,9 @@ static int flow_copy_reg(Assembler *a, int d, int s, int width) {
  * may itself contain the register that receives the old value. */
 static int flow_exchange(Assembler *a, Operand d, Operand s, const char *op) {
   int add = !strcmp(op, "xadd"), compare = !strcmp(op, "cmpxchg");
-  if (!add && !compare && s.kind == MEM) {
+  /* XCHG is symmetric. Canonicalize register order across dialects. */
+  if (!add && !compare &&
+      (s.kind == MEM || (s.kind == REG && d.kind == REG && d.reg > s.reg))) {
     Operand x = d;
     d = s;
     s = x;

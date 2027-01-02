@@ -256,7 +256,7 @@ int main(void) {
   string_unit.version = 9;
   assert(ziran_asm_unit_x86_64(str, strlen(str), 1, &string_unit, NULL, 0));
   const char *ops8 = "global main\nmain: lock inc qword [rsp-8]\nlock xadd "
-                     "[rax],eax\nxchg ecx,[rcx]\nxchg al,ah\nret\n";
+                     "[rax],eax\nxchg ecx,[rcx]\nxchg ah,al\nret\n";
   ZiranAsmUnit exchanged = {7, NULL, exchanges};
   assert(!ziran_asm_unit_x86_64(ops8, strlen(ops8), 1, &exchanged, NULL, 0));
   exchanged.version = 8;
