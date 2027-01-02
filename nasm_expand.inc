@@ -222,17 +222,19 @@ static int nasm_eval(const char *p, int64_t *value) {
 
 /* Keep body ranges in the input for the lifetime of this translation unit. */
 static char *nasm_lines(char *src) {
+  /* Classify whitespace once per input. High bytes follow the active locale. */
+  unsigned char special[256] = {
+      [0] = 1,    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['\f'] = 1,
+      ['\v'] = 1, [';'] = 1, ['\''] = 1, ['"'] = 1,  ['`'] = 1};
+  for (unsigned i = 128; i < 256; ++i) {
+    special[i] = !!isspace(i);
+  }
   char *dst = src;
   while (*src) {
     char *line = dst;
     for (;;) {
-      /* Scan ordinary ASCII in a tight loop. Quotes, comments and padding
-       * need context, and high bytes retain the active locale's rules. */
-      static const unsigned char special[128] = {
-          [0] = 1,    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['\f'] = 1,
-          ['\v'] = 1, [';'] = 1, ['\''] = 1, ['"'] = 1,  ['`'] = 1};
       unsigned char c;
-      while ((c = (unsigned char)*src) < 128 && !special[c]) {
+      while (!special[c = (unsigned char)*src]) {
         *dst++ = *src++;
       }
       if (!c || c == '\n') {
@@ -242,14 +244,14 @@ static char *nasm_lines(char *src) {
         src += strcspn(src, "\n");
         break;
       }
-      if (c == ' ' || c == '\t' || ((c < ' ' || c >= 128) && isspace(c))) {
+      if (!nasm_is_quote(*src)) {
         do {
           ++src;
         } while (*src == ' ' || *src == '\t');
         if (dst != line && dst[-1] != ' ') {
           *dst++ = ' ';
         }
-      } else if (nasm_is_quote(*src)) {
+      } else {
         const char *end = nasm_quote(src);
         if (!end) {
           return NULL;
@@ -257,8 +259,6 @@ static char *nasm_lines(char *src) {
         while (src < end) {
           *dst++ = *src++;
         }
-      } else {
-        *dst++ = *src++;
       }
     }
     if (*src) {
@@ -654,7 +654,22 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
      * (including inside strings) go through the full parser from line. */
     if (active && !call &&
         !(s->initial[(unsigned char)*line] & (NASM_MACRO | NASM_BOUNDARY))) {
-      while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_BOUNDARY))) {
+      for (;;) {
+        while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_BOUNDARY))) {
+          ++p;
+        }
+        /* A definition such as __OUTPUT_FORMAT__ cannot expand inside
+         * another identifier. Skip the rest of that token in one pass. */
+        if (!*p || p == line) {
+          break;
+        }
+        const char *stop = nasm_token(p - 1);
+        if (stop <= p) {
+          break;
+        }
+        p = stop;
+      }
+      if (*p == ':' && !p[1]) {
         ++p;
       }
       if (!*p) {

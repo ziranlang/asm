@@ -67,6 +67,12 @@ int main(int argc, char **argv) {
       "  mov eax,1 ; plain\n%define K 42\n%macro emit 0\nmov ebx,K\n%endmacro\n"
       "emit\nlabel: emit\n%if 0\nmov eax,9\n%endif\nmov ecx,K\ndb 'K:%',`plain`\nret",
       "mov eax,1\nmov ebx,42\nlabel:\nmov ebx,42\nmov ecx,42\ndb 'K:%',`plain`\nret\n");
+  check("%define _K 7\n%define K 9\nfoo_K:\nmov eax,foo_K\n"
+        "db a_K,K,_K,`b_K`\n.L_K: db _K\nfoo_K: equ K\n",
+        "foo_K:\nmov eax,foo_K\ndb a_K,9,7,`b_K`\n.L_K:\ndb 7\nfoo_K  equ 9\n");
+  check("%define _x 8\n%macro emit 0\ndb _x\n%endmacro\n"
+        "label_x: emit\nlabel_x2:\ndb 'a_x',`a_x`,@_x,#_x,?_x,$_x,_x",
+        "label_x:\ndb 8\nlabel_x2:\ndb 'a_x',`a_x`,@_x,#_x,?_x,$_x,8\n");
   check("%define MASK 0x08\nand al, ~MASK", "and al, ~0x08\n");
   check("%ifndef ABI\r\n%define ABI\n%define H (A + B)\n%define A 30\n%define B "
         "44\n%endif\n%ifndef ABI\n%error duplicate\n%endif\nmov eax, H ; H\n",
