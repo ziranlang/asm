@@ -67,13 +67,14 @@ static int shared_immediate(SharedBody *s, uint64_t value, unsigned off, char *b
 /* The lane helpers receive the same register-file indices as direct z[]
  * accesses. Keep their other arguments (element and vector widths) fixed. */
 static size_t shared_vector_prefix(const char *p) {
-  if (!strncmp(p, "z[", 2)) {
+  if (*p == 'z' && p[1] == '[') {
     return 2;
   }
-  if (!strncmp(p, "write_lanes(", 12)) {
+  if (*p == 'w' && !strncmp(p, "write_lanes(", 12)) {
     return 12;
   }
-  if (!strncmp(p, "read_lanes(", 11) && p[11] && p[12] == ',') {
+  if (*p == 'r' && p[1] == 'e' && !strncmp(p, "read_lanes(", 11) && p[11] &&
+      p[12] == ',') {
     return 13;
   }
   return 0;
@@ -97,6 +98,12 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
   }
   unsigned branch = 0, destination = 0, continuation = 0, half = UINT_MAX;
   s->operands.len = s->text.len = 0;
+  /* Copy runs of ordinary text once. Stop at every possible operand or
+   * control-flow prefix, including the first byte of a lane helper. */
+  static const unsigned char special[256] = {
+      [0] = 1,   ['z'] = 1, ['w'] = 1, ['r'] = 1, ['g'] = 1, ['C'] = 1,
+      ['M'] = 1, ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+      ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1};
   while (*p) {
     unsigned off = (unsigned)s->operands.len;
     char buf[96];
@@ -117,7 +124,7 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
       }
       snprintf(buf, sizeof buf, "rows[at+%u]", off);
       p = end;
-    } else if (!strncmp(p, "goto L", 6)) {
+    } else if (*p == 'g' && !strncmp(p, "goto L", 6)) {
       unsigned id = (unsigned)strtoul(p + 6, &p, 10);
       if (destination || !id || id > a->nsym ||
           !shared_word(&s->operands, 0, s->branch_bytes)) {
@@ -151,7 +158,7 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
         snprintf(buf, sizeof buf, "regs[rows[at+%u]>>4]", half);
         half = UINT_MAX;
       }
-    } else if (!strncmp(p, "MS", 2) && isdigit((unsigned char)p[2])) {
+    } else if (*p == 'M' && p[1] == 'S' && isdigit((unsigned char)p[2])) {
       unsigned id = (unsigned)strtoul(p + 2, &p, 10);
       uint64_t value;
       if (!id || id > a->nsym || !lower_symbol_address(a, a->symbols[id - 1], &value) ||
@@ -173,7 +180,11 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
       }
       p = end + 3;
     } else {
-      if (!gas_append(&s->text, p++, 1)) {
+      char *start = p++;
+      while (!special[(unsigned char)*p]) {
+        ++p;
+      }
+      if (!gas_append(&s->text, start, (size_t)(p - start))) {
         return 0;
       }
       continue;
