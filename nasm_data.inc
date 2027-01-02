@@ -314,6 +314,29 @@ static int nasm_import_binding(char *name) {
   return 2;
 }
 
+/* Validate a complete row before writing anything. Mixed initializers,
+ * expressions and large rows still need the general storage parser. */
+static size_t nasm_byte_row(const char *p, unsigned char *bytes, size_t limit) {
+  size_t n = 0;
+  while (n < limit && *p >= '0' && *p <= '9') {
+    const char *end = nasm_token(p);
+    uint64_t value;
+    if (nasm_number(p, (size_t)(end - p), &value) != NASM_NUMBER_OK || value > 255) {
+      return 0;
+    }
+    bytes[n++] = (unsigned char)value;
+    p = gas_space(end);
+    if (!*p) {
+      return n;
+    }
+    if (*p != ',') {
+      return 0;
+    }
+    p = gas_space(p + 1);
+  }
+  return 0;
+}
+
 static int nasm_data_statement(Assembler *a, char *line) {
   line = as_strip(line);
   if (!*line) {
@@ -384,7 +407,15 @@ static int nasm_data_statement(Assembler *a, char *line) {
     }
   }
   GasBuffer expanded = {0};
-  int storage = nasm_width(line, &reserve) || nasm_keyword(line, "times");
+  int width = nasm_width(line, &reserve);
+  if (!code && width == 1 && !reserve) {
+    unsigned char bytes[256];
+    size_t n = nasm_byte_row(gas_space(line + 2), bytes, sizeof bytes);
+    if (n) {
+      return as_emit(a, bytes, n, 0);
+    }
+  }
+  int storage = width || nasm_keyword(line, "times");
   int ok = nasm_constants(a, &expanded, line, !storage);
   if (ok) {
     char *op = expanded.data ? expanded.data : line;

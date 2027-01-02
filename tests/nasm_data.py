@@ -140,6 +140,11 @@ with tempfile.TemporaryDirectory(prefix='nasm-data-') as tmp:
     expected = sections(reference(work, source))
     actual = sections(obj)
     assert actual == expected, (actual, expected)
+    for count in (255, 256, 257):
+        row = b','.join(f'0x{i % 256:02X}'.encode() for i in range(count))
+        data = (b'section .data\nbytes: db ' + row + b'\n'
+                b'db 0, 255, 0b11, 0ffh, 0_7q\ndb 1, 2, 3+4, "abc", -1\n')
+        assert sections(assemble(exe, data)) == sections(reference(work, data)), count
     output = work / 'actual.o'
     output.write_bytes(obj)
     relocs = subprocess.check_output(['readelf', '-rW', output])
