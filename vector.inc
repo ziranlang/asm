@@ -679,9 +679,14 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
       op = "pcmpestri64";
     }
   }
+  /* Scalar loads and stores use the same move table for legacy and VEX.
+   * They cannot match any of the arithmetic or extension forms below. */
+  if (!strcmp(op, "movsd") || !strcmp(op, "movss")) {
+    return u.kind == NONE && x86_vec_move(o, vex, op, d, s, t, sel);
+  }
   for (size_t i = 0; i < sizeof simd_extra / sizeof *simd_extra; ++i) {
-    X86VectorForm f = simd_extra[i];
-    if (!strcmp(op, f.name)) {
+    if (*op == *simd_extra[i].name && !strcmp(op, simd_extra[i].name)) {
+      X86VectorForm f = simd_extra[i];
       /* GFNI affine transforms require VEX.W=1 but no legacy REX.W. */
       if (!vex && (f.code == 0x3ace || f.code == 0x3acf)) {
         f.flags &= ~V_W;
@@ -818,7 +823,7 @@ static int x86_vector(X86Output *o, const char *op, Operand d, Operand s, Operan
   }
   for (size_t i = 0; i < sizeof x86_forms / sizeof *x86_forms; ++i) {
     const X86VectorForm *f = x86_forms + i;
-    if (!strcmp(op, f->name)) {
+    if (*op == *f->name && !strcmp(op, f->name)) {
       if (vex && (f->code == 0x380c || f->code == 0x380d) && t.kind == IMM) {
         X86VectorForm alternate = {op, 0x66, 0x3a04 | (f->code & 1), V_IMM, 0};
         return x86_form(o, vex, &alternate, d, s, t, u);

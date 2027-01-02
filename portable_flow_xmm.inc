@@ -111,7 +111,7 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
 
   unsigned kind = 0, bits = 0;
   for (size_t i = 0; i < sizeof ops / sizeof *ops; i++) {
-    if (!strcmp(op, ops[i].name)) {
+    if (*op == *ops[i].name && !strcmp(op, ops[i].name)) {
       kind = ops[i].kind;
       bits = ops[i].bits;
       break;

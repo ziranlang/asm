@@ -127,6 +127,14 @@ int main(void) {
   INTEL("vmovw.w1 xmm2,eax", "\x62\xf5\xfd\x08\x6e\xd0");
   INTEL("vmovss.load xmm1,xmm2,xmm9", "\xc4\xc1\x6a\x10\xc9");
   INTEL("vmovss.store xmm3{k2}{z},xmm6,xmm2", "\x62\xf1\x4e\x8a\x11\xd3");
+  /* GNU as, legacy and VEX scalar moves with extended registers. */
+  INTEL("movsd xmm10,[r12+128]", "\xf2\x45\x0f\x10\x94\x24\x80\x00\x00\x00");
+  INTEL("movss [r13-4],xmm9", "\xf3\x45\x0f\x11\x4d\xfc");
+  INTEL("vmovsd xmm10,[r12+128]", "\xc4\x41\x7b\x10\x94\x24\x80\x00\x00\x00");
+  INTEL("vmovss [r13-4],xmm9", "\xc4\x41\x7a\x11\x4d\xfc");
+  BAD("movss xmm1,qword ptr [r12]");
+  BAD("movsd xmm1,xmm2,xmm3");
+  BAD("vmovsd xmm1,xmm2,xmm3,xmm4");
   INTEL("movsd.store xmm1,xmm2", "\xf2\x0f\x11\xd1");
   INTEL("movq.store mm1,mm2", "\x0f\x7f\xd1");
   INTEL("vmovq.load xmm1,xmm9", "\xc4\xc1\x7a\x7e\xc9");
