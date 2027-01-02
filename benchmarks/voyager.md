@@ -175,3 +175,30 @@ changes in the shared compiler prevent attribution. The new image retained
 help, about, file and export comparisons with native Linux. Final medians
 were 611 ms wall, 611 ms child CPU and 79,912 KiB. The spread across all
 five batches prevents a reliable speedup claim against the 625 ms baseline.
+
+## Compact IR development checkpoint
+
+Voyager `cedf349` still uses generated C. With the shared SDK checkout during
+compact IR development, the warm-up took 6.782 s. The next five complete
+builds took 469, 489, 485, 476 and 460 ms. Their largest process peaks were
+82,368, 81,072, 81,672, 82,308 and 82,212 KiB. The medians were 476 ms and
+82,212 KiB. The 10× target for the 625 ms baseline is 62.5 ms. Other SDK
+changes landed concurrently, so this batch cannot measure the effect of
+compact IR on Voyager.
+
+All six images were 1,979,264 bytes with SHA-256
+`f209af32580374151128169e90f26693467b4016cd68e3661c0f45341b885dda`.
+The independent checker counted 179 functions and 87,195 instructions.
+Version, help, about, file and exports matched native Linux. The image
+changed since the preceding batch. The reason has not been isolated.
+
+The separate compiler test `src/compiler/tests/asm_ir_image.py` exercises
+both direct layouts. For 1,024 groups of four arithmetic operations with a
+stack-derived input, compiler `60ce61c9` produced 26,665 IR values and
+171,480 image bytes in the plain layout versus 159 values and 13,408 bytes
+in compact mode. Five alternating writer runs after warm-up, including
+image reload and excluding execution, had medians of 7.31 and 4.44 ms.
+Both reported 12,580 KiB via wait4, which can include the launcher peak.
+With a constant initial register instead, the plain optimizer reduced the
+whole program to a 248-byte image. The compact image took 13,172 bytes.
+Instruction count alone cannot predict which layout gives the smaller file.
