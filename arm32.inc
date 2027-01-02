@@ -574,6 +574,13 @@ static int a32_shift(a32_state *s, const char *op, char **a, int count) {
   return 1;
 }
 
+/* Thumb byte replication and unrotated bytes preserve incoming carry. */
+static int a32_rotated(unsigned k, int thumb) {
+  unsigned byte = k & 255;
+  return k > 255 && (!thumb || (k != byte * 0x01010101u && k != byte * 0x00010001u &&
+                                k != ((k >> 8) & 255) * 0x01000100u));
+}
+
 static int a32_operand(a32_state *s, char **a, int count) {
   if (count < 1 || !a32_value(s, "y", a[0])) {
     return 0;
@@ -581,15 +588,9 @@ static int a32_operand(a32_state *s, char **a, int count) {
   if (count > 1) {
     return a32_shift(s, a[1], a + 2, count - 2);
   }
-  /* Unrotated immediates and Thumb byte replication preserve carry. */
   unsigned k;
-  if (a32_number(a[0], &k) && k > 255) {
-    unsigned byte = k & 255;
-    if (!s->lines[s->index].thumb ||
-        !(k == byte * 0x01010101u || k == byte * 0x00010001u ||
-          k == ((k >> 8) & 255) * 0x01000100u)) {
-      A32_OUT("h=y>>31;");
-    }
+  if (a32_number(a[0], &k) && a32_rotated(k, s->lines[s->index].thumb)) {
+    A32_OUT("h=y>>31;");
   }
   return 1;
 }
@@ -930,6 +931,9 @@ static int a32_multiply(a32_state *s, const char *op, char **a, int count, int f
     A32_OUT("r%d=(t>>32)&4294967295u;", r[1]);
   } else {
     A32_OUT("t=r%d%sx*y;", r[3], op[2] == 's' ? "-" : "+");
+  }
+  if (flags && !strcmp(op, "mla")) {
+    A32_OUT("n=(t>>31)&1;z=(t&4294967295u)==0;");
   }
   A32_OUT("r%d=t&4294967295u;", r[0]);
   return 1;

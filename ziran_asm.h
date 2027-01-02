@@ -448,6 +448,11 @@ enum {
   ZIRAN_ARM_MUL_HIGH = 128
 };
 
+/* Unit v36. ARM32 SET_FLAGS on a product or logical result updates N
+ * and Z at result width, preserving V and C. A rotated immediate replaces
+ * C with its top bit before inversion. Register pair products test all 64 bits. */
+enum { ZIRAN_ARM_ROTATED_IMMEDIATE = 2 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

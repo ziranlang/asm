@@ -4,6 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_partial_flags(void *context, const ZiranArmStep *rows, size_t n,
+                             unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 6);
+  assert(rows[0].flags ==
+         (ZIRAN_ARM_MUL_LONG | ZIRAN_ARM_MUL_ACC | ZIRAN_ARM_SET_FLAGS));
+  assert(rows[0].predicate == 1 && rows[1].flags == ZIRAN_ARM_SET_FLAGS);
+  assert(rows[1].dst == 32 && rows[1].op == ZIRAN_ASM_XOR);
+  assert(rows[2].immediate == ZIRAN_ARM_ROTATED_IMMEDIATE && rows[2].operand == 1);
+  assert(rows[3].immediate == 1 && rows[3].operand == 1);
+  return 1;
+}
+
 static int arm_products(void *context, const ZiranArmStep *rows, size_t n,
                         unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -1159,7 +1172,23 @@ int main(void) {
     assert(ziran_asm_direct_file(products, strlen(products), 0, &input, &shifted,
                                  arm_products, problem, sizeof problem));
     assert(received == 4);
-    const char *invalid[] = {"umull r0,r0,r1,r2\nbx lr\n",
+    if (i < 3) {
+      const char *nz =
+          "main: umlalsne r0,r1,r2,r3\nteq r0,r1\nmovs r0,#4,#2\nmovs r0,#1\nbx lr\n";
+      assert(!ziran_asm_direct_file(nz, strlen(nz), 0, &input, &shifted,
+                                    arm_partial_flags, problem, sizeof problem));
+      shifted.version = 36;
+      assert(ziran_asm_direct_file(nz, strlen(nz), 0, &input, &shifted,
+                                   arm_partial_flags, problem, sizeof problem));
+      assert(received == 5);
+    }
+    const char *invalid[] = {"movs r0,#4,#3\nbx lr\n",
+                             "mvns r0,#256,#2\nbx lr\n",
+                             "tst r1,r2,#2\nbx lr\n",
+                             "muls r0,r1,#1\nbx lr\n",
+                             "umulls r0,r0,r1,r2\nbx lr\n",
+                             "smlals r0,r1,sp,r2\nbx lr\n",
+                             "umull r0,r0,r1,r2\nbx lr\n",
                              "smlal r0,lr,r1,r2\nbx lr\n",
                              "mla r0,r1,#2,r3\nbx lr\n",
                              "mls r0,r1,r2\nbx lr\n",

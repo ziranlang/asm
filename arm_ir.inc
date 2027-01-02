@@ -270,8 +270,66 @@ static int arm_ir_product(ZiranArmStep *r, const char *op, char **v, int n, int 
   return 1;
 }
 
+/* Unshifted logical operands preserve carry except for rotated bytes.
+ * Keep the encoded rotation distinct even when the result fits a byte. */
+static int arm_ir_nz(ZiranArmStep *r, const char *op, char **v, int n, int thumb) {
+  if (a32_in("mlas umulls smulls umlals smlals", op)) {
+    if (!arm_ir_product(r, op, v, n, 0)) {
+      return 0;
+    }
+    r->flags |= ZIRAN_ARM_SET_FLAGS;
+    return 1;
+  }
+  int test = a32_in("tst teq", op), mov = a32_in("movs mvns", op);
+  int mul = !strcmp(op, "muls");
+  int rotate = !mul && n == (test || mov ? 3 : 4);
+  int operands = n - rotate;
+  if (operands != 2 && (test || mov || operands != 3)) {
+    return 0;
+  }
+  int dst = test ? 32 : a32_reg(v[0]);
+  int left = mov ? 0 : a32_reg(v[operands - 2]);
+  int right = a32_reg(v[operands - 1]);
+  if ((!test && (dst < 0 || dst >= 13)) || left < 0 || left >= 13 || right >= 13) {
+    return 0;
+  }
+  r->op = mov                       ? ZIRAN_ASM_MOV
+          : mul                     ? ZIRAN_ASM_IMUL
+          : a32_in("eors teq", op)  ? ZIRAN_ASM_XOR
+          : a32_in("orrs orns", op) ? ZIRAN_ASM_OR
+                                    : ZIRAN_ASM_AND;
+  r->width = 32;
+  r->flags =
+      ZIRAN_ARM_SET_FLAGS | (a32_in("mvns bics orns", op) ? ZIRAN_ARM_INVERT_RIGHT : 0);
+  r->dst = dst;
+  r->left = left;
+  if (right >= 0) {
+    r->operand = right;
+    return !rotate;
+  }
+  unsigned value;
+  if (mul || *v[operands - 1] == '=' || !a32_number(v[operands - 1], &value)) {
+    return 0;
+  }
+  int carry = a32_rotated(value, thumb);
+  if (rotate) {
+    unsigned amount;
+    if (thumb || !strcmp(op, "orns") || value > 255 || *v[operands] == '=' ||
+        !a32_number(v[operands], &amount) || amount > 30 || (amount & 1)) {
+      return 0;
+    }
+    if (amount) {
+      value = (value >> amount) | (value << (32 - amount));
+      carry = 1;
+    }
+  }
+  r->operand = value;
+  r->immediate = carry ? ZIRAN_ARM_ROTATED_IMMEDIATE : 1;
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
-                       unsigned version) {
+                       unsigned version, int thumb) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
       (wide && !strcmp(op, "ret") &&
        (!n || (n == 1 && a64_reg(v[0]) == 30 && !a64_word_reg(v[0]))))) {
@@ -331,9 +389,10 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->op = ZIRAN_ASM_JUMP;
     return 1;
   }
-  char base[6];
+  char base[7];
   size_t len = strlen(op);
-  if (!wide && len >= 5 && len <= 7 && !a32_in("umlal smlal", op)) {
+  if (!wide && len >= 5 && len <= 8 &&
+      !a32_in("umlal smlal umulls smulls umlals smlals", op)) {
     int cc = a32_condition(op + len - 2);
     if (cc >= 0) {
       memcpy(base, op, len - 2);
@@ -341,6 +400,13 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       op = base;
       r->predicate = arm_ir_predicate(cc);
     }
+  }
+
+  if (!wide && version >= 36 &&
+      a32_in("muls mlas umulls smulls umlals smlals tst teq movs mvns ands eors orrs "
+             "bics orns",
+             op)) {
+    return arm_ir_nz(r, op, v, n, thumb);
   }
 
   if (version >= 35 && (wide ? a32_in("madd msub mneg smull umull smaddl umaddl smsubl "
@@ -542,7 +608,7 @@ static int arm_ir32(const char *source, size_t length, const ZiranAsmUnit *unit,
     ZiranArmStep *r = rows + count++;
     r->line = line;
     if (l->close || l->write ||
-        !arm_ir_step(r, l->op, l->arg, l->count, 0, unit->version)) {
+        !arm_ir_step(r, l->op, l->arg, l->count, 0, unit->version, l->thumb)) {
       goto done;
     }
     if (r->op == ZIRAN_ASM_JUMP) {
@@ -590,7 +656,7 @@ static int arm_ir64_line(a64_unit *u, void *context, char *op, char **v, int n) 
   ArmIr64 *stream = context;
   ZiranArmStep *r = stream->rows + index;
   r->line = u->physical;
-  if (!arm_ir_step(r, op, v, n, 1, stream->version)) {
+  if (!arm_ir_step(r, op, v, n, 1, stream->version, 0)) {
     return 0;
   }
   if (r->op == ZIRAN_ASM_JUMP) {
@@ -661,7 +727,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 35) {
+  if (!unit || unit->version > 36) {
     return 0;
   }
   if (error && capacity) {
