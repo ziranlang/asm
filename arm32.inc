@@ -1339,9 +1339,10 @@ static int a32_instruction(a32_state *s, a32_line *l) {
     return 1;
   }
   int cc = 14;
-  if (len > 2 && !a32_in("adcs sbcs rscs movs bics teq mls lsls muls umulls smulls "
-                         "umlals smlals umlal smlal smmls umaal",
-                         op)) {
+  if (len > 2 &&
+      !a32_in("adcs sbcs rscs movs bics teq mls lsls asls muls umulls smulls "
+              "umlals smlals umlal smlal smmls umaal",
+              op)) {
     int cond = a32_condition(op + len - 2);
     if (cond >= 0) {
       cc = cond;

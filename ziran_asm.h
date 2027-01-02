@@ -453,6 +453,11 @@ enum {
  * C with its top bit before inversion. Register pair products test all 64 bits. */
 enum { ZIRAN_ARM_ROTATED_IMMEDIATE = 2 };
 
+/* Unit v37. ARM32 flag-setting shifts use MOV with a shifted operand.
+ * Logical operations take carry from the last shifted bit before inversion.
+ * Zero counts preserve carry. RRX shifts once with incoming carry in bit 31. */
+enum { ZIRAN_ARM_RRX = 149 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

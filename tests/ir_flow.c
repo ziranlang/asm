@@ -4,6 +4,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_shift_flags(void *context, const ZiranArmStep *rows, size_t n,
+                           unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 6);
+  assert(rows[0].op == ZIRAN_ASM_MOV && rows[0].predicate == 1 &&
+         rows[0].transform == ZIRAN_ASM_SHL && rows[0].flags == ZIRAN_ARM_SET_FLAGS);
+  assert(rows[0].operand == ((uint64_t)(ZIRAN_ARM_COUNT_REG + 2) << 32 | 1));
+  assert(rows[1].transform == ZIRAN_ASM_SHR && rows[1].operand >> 32 == 32);
+  assert(rows[2].transform == ZIRAN_ARM_RRX && rows[2].flags == ZIRAN_ARM_SET_FLAGS);
+  assert(rows[3].transform == ZIRAN_ARM_RRX && rows[3].op == ZIRAN_ASM_ADD &&
+         !rows[3].flags);
+  return 1;
+}
+
 static int arm_partial_flags(void *context, const ZiranArmStep *rows, size_t n,
                              unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -1181,8 +1195,22 @@ int main(void) {
       assert(ziran_asm_direct_file(nz, strlen(nz), 0, &input, &shifted,
                                    arm_partial_flags, problem, sizeof problem));
       assert(received == 5);
+      const char *shifts = "main: lslsne r0,r1,r2\ntst r0,r1,lsr #32\nrrxs r0,r1\nadd "
+                           "r0,r0,r1,rrx\nbx lr\n";
+      assert(!ziran_asm_direct_file(shifts, strlen(shifts), 0, &input, &shifted,
+                                    arm_shift_flags, problem, sizeof problem));
+      shifted.version = 37;
+      assert(ziran_asm_direct_file(shifts, strlen(shifts), 0, &input, &shifted,
+                                   arm_shift_flags, problem, sizeof problem));
+      assert(received == 6);
     }
-    const char *invalid[] = {"movs r0,#4,#3\nbx lr\n",
+    const char *invalid[] = {"rrxs r0,r1,#2\nbx lr\n",
+                             "lsls r0,r1,#32\nbx lr\n",
+                             "rors r0,r1,sp\nbx lr\n",
+                             "ands r0,r1,#4,rrx\nbx lr\n",
+                             "tst r0,r1,asr #33\nbx lr\n",
+                             "add r0,r1,#3,rrx\nbx lr\n",
+                             "movs r0,#4,#3\nbx lr\n",
                              "mvns r0,#256,#2\nbx lr\n",
                              "tst r1,r2,#2\nbx lr\n",
                              "muls r0,r1,#1\nbx lr\n",
