@@ -695,7 +695,8 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
   return 1;
 }
 
-static int as_intel_mem(Assembler *a, char *s, Operand *v) {
+/* Return the bracket without consuming any input on a speculative parse. */
+static char *as_intel_bracket(Assembler *a, char *s, Operand *v) {
   static const struct {
     const char *name;
     int bits;
@@ -705,24 +706,29 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
                {"fpuenv14", 112},   {"fpuenv28", 224}, {"fpustate94", 752},
                {"fpustate108", 864}};
 
-  v->kind = MEM;
   for (size_t i = 0; *s != '[' && i < sizeof sizes / sizeof *sizes; ++i) {
     if (*s != sizes[i].name[0]) {
       continue;
     }
     size_t n = strlen(sizes[i].name);
     if (!strncmp(s, sizes[i].name, n) && isspace((unsigned char)s[n])) {
-      s = as_strip(s + n);
+      s = (char *)gas_space(s + n);
       if (!strncmp(s, "ptr", 3) && isspace((unsigned char)s[3])) {
-        s = as_strip(s + 3);
+        s = (char *)gas_space(s + 3);
       } else if (!a->nasm) {
-        return 0;
+        return NULL;
       }
       v->width = sizes[i].bits;
       break;
     }
   }
-  if (*s != '[' || s[strlen(s) - 1] != ']') {
+  return *s == '[' ? s : NULL;
+}
+
+static int as_intel_mem(Assembler *a, char *s, Operand *v) {
+  v->kind = MEM;
+  s = as_intel_bracket(a, s, v);
+  if (!s || s[strlen(s) - 1] != ']') {
     return 0;
   }
   s[strlen(s) - 1] = 0;

@@ -625,10 +625,22 @@ static void check_base_pairs(void) {
   /* Case distinguishes direct pairs from general parsing in the pattern table. */
   const char *a = "global main\nmain: mov r8, [rsp + 128]\nmov [rbp - 128], r8w\n"
                   "lea r10, [r13]\nadd [r12 + 8], al\ncmp ah, [rbx]\nxor eax, ecx\n"
+                  "movzx edx,byte [rdi+7]\nmovsx edx,word [rsi-4]\n"
+                  "movsxd rax,dword [r13]\nmov qword [rbp-8],-1\n"
+                  "cmp byte [r8],255\nadd dword [r9+12],-128\n"
+                  "test word [r10],128\nmovzx ecx,al\nmovsx eax,dx\n"
+                  "mov byte ptr [rdi],dl\nmovzx eax,byte [rax+rcx*2]\n"
+                  "shl eax,3\nror r9,cl\nsar r11d,1\nrcl dl,1\n"
                   "mov eax, [rcx + rdx*4]\nmov [esp + 12], eax\n.done: ret\n"
                   "section .data\ndd main.done-main\n";
   const char *b = "helper: MOV r8, [rsp + 128]\nMOV [rbp - 128], r8w\n"
                   "LEA r10, [r13]\nADD [r12 + 8], al\nCMP ah, [rbx]\nXOR eax, ecx\n"
+                  "MOVZX edx,byte [rdi+7]\nMOVSX edx,word [rsi-4]\n"
+                  "MOVSXD rax,dword [r13]\nMOV qword [rbp-8],-1\n"
+                  "CMP byte [r8],255\nADD dword [r9+12],-128\n"
+                  "TEST word [r10],128\nMOVZX ecx,al\nMOVSX eax,dx\n"
+                  "MOV byte ptr [rdi],dl\nMOVZX eax,byte [rax+rcx*2]\n"
+                  "SHL eax,3\nROR r9,cl\nSAR r11d,1\nRCL dl,1\n"
                   "MOV eax, [rcx + rdx*4]\nMOV [esp + 12], eax\n.done: ret\n"
                   "section .rodata\ndd helper.done-helper\n";
   ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
@@ -639,7 +651,10 @@ static void check_base_pairs(void) {
   const char *bad[] = {"global main\nmain: mov ah,[r12]\nret\n",
                        "global main\nmain: mov eax,[rsp + 2147483648]\nret\n",
                        "global main\nmain: mov eax,[rsp + 1]junk\nret\n",
-                       "global main\nmain: add rax,ebx\nret\n"};
+                       "global main\nmain: add rax,ebx\nret\n",
+                       "global main\nmain: cmp byte [r8],256\nret\n",
+                       "global main\nmain: movzx eax,dword [rax]\nret\n",
+                       "global main\nmain: mov word [rdi],eax\nret\n"};
   for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
     inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
     assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));

@@ -487,17 +487,22 @@ static int nasm_integer_pair(Assembler *a, char *line) {
   *end = *comma = 0;
   int digit = x86_alu_digit(line);
   Operand v[2] = {as_empty(), as_empty()};
-  int valid = digit >= 0 || (*right == '[' && !strcmp(line, "lea"));
-  if (valid && *left == '[') {
-    valid = as_register(right, v + 1) && v[1].kind == REG && nasm_base_operand(left, v);
-  } else if (valid && as_register(left, v) && v[0].kind == REG) {
-    if (*right == '[') {
-      valid = nasm_base_operand(right, v + 1);
-    } else if (isdigit((unsigned char)*right) || *right == '-') {
+  int valid = digit >= 0 || (*right == '[' && !strcmp(line, "lea")) ||
+              !strcmp(line, "movzx") || !strcmp(line, "movsx") ||
+              !strcmp(line, "movsxd") || x86_shift_digit(line) >= 0;
+  if (valid && (*left == '[' || !as_register(left, v))) {
+    char *address = as_intel_bracket(a, left, v);
+    valid = address && nasm_base_operand(address, v);
+  }
+  if (valid && (v->kind == REG || v->kind == MEM)) {
+    if (isdigit((unsigned char)*right) || *right == '-') {
       valid = asm_eval(right, &v[1].value);
       v[1].kind = IMM;
+    } else if (*right != '[' && as_register(right, v + 1)) {
+      valid = v[1].kind == REG;
     } else {
-      valid = as_register(right, v + 1) && v[1].kind == REG;
+      char *address = as_intel_bracket(a, right, v + 1);
+      valid = v->kind == REG && address && nasm_base_operand(address, v + 1);
     }
   } else {
     valid = 0;
