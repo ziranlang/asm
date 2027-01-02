@@ -497,6 +497,37 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
   }
 
+  if (!wide && version >= 48 && a32_in(A32_SATURATE, op)) {
+    if (n != 3 && n != 5) {
+      return 0;
+    }
+    int d = a32_reg(v[0]), y = a32_reg(v[2]);
+    if (d < 0 || d >= 13 || y < 0 || y >= 13) {
+      return 0;
+    }
+    r->dst = d;
+    r->operand = y;
+    r->width = 32;
+    if (*op == 'q') {
+      int x = a32_reg(v[1]);
+      if (n != 3 || x < 0 || x >= 13) {
+        return 0;
+      }
+      r->left = x;
+      r->op = strstr(op, "sub") ? ZIRAN_ASM_SUB : ZIRAN_ASM_ADD;
+      r->transform = op[1] == 'd' ? ZIRAN_ARM_QDOUBLE : ZIRAN_ARM_QSAT;
+    } else {
+      unsigned bits, shift, lanes = op[4] ? 2 : 1, sign = *op == 's';
+      if (!a32_sat_fields(v, n, thumb, lanes, sign, &bits, &shift)) {
+        return 0;
+      }
+      r->op = ZIRAN_ASM_MOV;
+      r->transform = (lanes == 2 ? ZIRAN_ARM_SSAT16 : ZIRAN_ARM_SSAT) + !sign;
+      r->operand |= ((uint64_t)bits << 32) | ((uint64_t)shift << 40) |
+                    ((uint64_t)(n == 5 && !strcmp(v[3], "asr")) << 48);
+    }
+    return 1;
+  }
   if (!wide && version >= 46 && a32_in(A32_PARALLEL, op)) {
     if (n != 3) {
       return 0;

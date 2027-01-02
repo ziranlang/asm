@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_saturate(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 8);
+  for (unsigned i = 0; i < 6; ++i) {
+    assert(rows[i].transform == ZIRAN_ARM_QSAT + i);
+    assert(rows[i].dst == 0 && (uint32_t)rows[i].operand == 2);
+    assert(i < 2 ? rows[i].left == 1 : rows[i].op == ZIRAN_ASM_MOV);
+  }
+  assert(rows[0].op == ZIRAN_ASM_ADD && rows[1].op == ZIRAN_ASM_SUB);
+  assert((rows[2].operand >> 32) == (32 | (32 << 8) | (1 << 16)));
+  assert((rows[3].operand >> 32) == (31 << 8));
+  assert((rows[4].operand >> 32) == 16 && (rows[5].operand >> 32) == 15);
+  return 1;
+}
+
 static int arm_reductions(void *context, const ZiranArmStep *rows, size_t n,
                           unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -1899,8 +1915,24 @@ int main(void) {
       assert(ziran_asm_direct_file(reduce, strlen(reduce), 0, &input, &shifted,
                                    arm_reductions, problem, sizeof problem));
       assert(received == 1);
+      const char *sat = ".arm\nmain: qadd r0,r1,r2\nqdsub r0,r1,r2\n"
+                        "ssat r0,#32,r2,asr #32\nusat r0,#0,r2,lsl #31\n"
+                        "ssat16 r0,#16,r2\nusat16 r0,#15,r2\nbx lr\n";
+      received = 0;
+      assert(!ziran_asm_direct_file(sat, strlen(sat), 0, &input, &shifted,
+                                    arm_saturate, problem, sizeof problem));
+      shifted.version = 48;
+      assert(ziran_asm_direct_file(sat, strlen(sat), 0, &input, &shifted,
+                                   arm_saturate, problem, sizeof problem));
+      assert(received == 1);
     }
-    const char *invalid[] = {"smlald r0,r0,r1,r2\nbx lr\n",
+    const char *invalid[] = {"ssat r0,#0,r1\nbx lr\n",
+                             "usat r0,#32,r1\nbx lr\n",
+                             "ssat16 r0,#17,r1\nbx lr\n",
+                             "usat16 r0,#8,r1,lsl #2\nbx lr\n",
+                             ".thumb\nssat r0,#2,r1,asr #32\nbx lr\n",
+                             "qadd r0,r1,pc\nbx lr\n",
+                             "smlald r0,r0,r1,r2\nbx lr\n",
                              "smusdx pc,r1,r2\nbx lr\n",
                              "smlsd r0,r1,r2\nbx lr\n",
                              "usad8 r0,r1,r2,r3\nbx lr\n",

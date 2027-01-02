@@ -76,6 +76,23 @@ static int a32_clip(a32_state *s, int sign, unsigned bits) {
                   bias, max);
 }
 
+/* Validate immediate widths and shift limits before either emitter runs. */
+static int a32_sat_fields(char **a, int count, int thumb, unsigned lanes,
+                          unsigned sign, unsigned *bits, unsigned *amount) {
+  *amount = 0;
+  if (*a[1] == '=' || !a32_number(a[1], bits) || *bits < sign ||
+      *bits > 32 / lanes - 1 + sign) {
+    return 0;
+  }
+  if (count == 3) {
+    return 1;
+  }
+  int right = !strcmp(a[3], "asr");
+  return lanes == 1 && (right || !strcmp(a[3], "lsl")) && *a[4] != '=' &&
+         a32_number(a[4], amount) && (!right || *amount) &&
+         *amount <= (right && !thumb ? 32u : 31u);
+}
+
 static int a32_saturate(a32_state *s, const char *op, char **a, int count) {
   if (count != 3 && count != 5) {
     return 0;
@@ -103,21 +120,13 @@ static int a32_saturate(a32_state *s, const char *op, char **a, int count) {
       return 0;
     }
   } else {
-    unsigned bits, lanes = op[4] ? 2 : 1, sign = *op == 's';
-    if (*a[1] == '=' || !a32_number(a[1], &bits) || bits < sign ||
-        bits > 32 / lanes - 1 + sign) {
+    unsigned bits, amount, lanes = op[4] ? 2 : 1, sign = *op == 's';
+    if (!a32_sat_fields(a, count, s->lines[s->index].thumb, lanes, sign, &bits, &amount)) {
       return 0;
     }
     A32_OUT("y=r%d;", src);
-    if (count == 5) {
-      unsigned amount;
-      int right = !strcmp(a[3], "asr");
-      if (lanes != 1 || (!right && strcmp(a[3], "lsl")) || *a[4] == '=' ||
-          !a32_number(a[4], &amount) || (right && !amount) ||
-          amount > (right && !s->lines[s->index].thumb ? 32u : 31u) ||
-          !a32_shift(s, a[3], a + 4, 1)) {
-        return 0;
-      }
+    if (count == 5 && !a32_shift(s, a[3], a + 4, 1)) {
+      return 0;
     }
     if (lanes == 2) {
       A32_OUT("t=((y&65535)^32768)-32768;");

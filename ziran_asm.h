@@ -385,7 +385,7 @@ typedef struct {
   int writable;
 } ZiranAsmSection;
 
-enum { ZIRAN_ASM_UNIT_VERSION = 47 };
+enum { ZIRAN_ASM_UNIT_VERSION = 48 };
 
 typedef struct {
   unsigned version;
@@ -531,6 +531,18 @@ enum {
   ZIRAN_ARM_DUAL_SUB,
   ZIRAN_ARM_DUAL_SUB_X,
   ZIRAN_ARM_SAD8
+};
+
+/* Unit v48. Saturating ADD/SUB optionally double and clip operand first.
+ * Saturating MOV carries the limit width in bits 32..39, optional shift
+ * amount in 40..47 and ASR in bit 48. All forms preserve sticky Q. */
+enum {
+  ZIRAN_ARM_QSAT = 171,
+  ZIRAN_ARM_QDOUBLE,
+  ZIRAN_ARM_SSAT,
+  ZIRAN_ARM_USAT,
+  ZIRAN_ARM_SSAT16,
+  ZIRAN_ARM_USAT16
 };
 
 /* Register-only ARM stream. Branch targets and entry are row indices.
