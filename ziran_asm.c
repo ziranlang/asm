@@ -144,11 +144,17 @@ static int as_ident(const char *s) {
   return 1;
 }
 
-static unsigned as_symbol(Assembler *a, const char *name) {
+/* Probe a scoped label as two slices. Only a new symbol needs its full name. */
+static unsigned as_scoped_symbol(Assembler *a, const char *scope, size_t prefix,
+                                 const char *name) {
   if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
     return 0;
   }
-  unsigned id = as_names_find(&a->names, a->symbols, NULL, 0, name, strlen(name));
+  size_t length = strlen(name);
+  if (prefix + length >= ASM_LIMIT) {
+    return as_fail(a, "label too long");
+  }
+  unsigned id = as_names_find(&a->names, a->symbols, scope, prefix, name, length);
   if (id) {
     return id;
   }
@@ -164,15 +170,23 @@ static unsigned as_symbol(Assembler *a, const char *name) {
     a->symbols = table;
     a->symcap = cap;
   }
-  char *owned = as_name(name);
+  char *owned = malloc(prefix + length + 1);
   if (!owned) {
     return 0;
   }
+  if (prefix) {
+    memcpy(owned, scope, prefix);
+  }
+  memcpy(owned + prefix, name, length + 1);
   ziran_elf_symbol *sym = &a->symbols[a->nsym++];
   memset(sym, 0, sizeof(*sym));
   sym->name = owned;
   id = (unsigned)a->nsym;
   return as_names_add(&a->names, a->symbols, id) ? id : 0;
+}
+
+static unsigned as_symbol(Assembler *a, const char *name) {
+  return as_scoped_symbol(a, NULL, 0, name);
 }
 
 static unsigned as_section(Assembler *a, const char *name, unsigned flags,
@@ -282,18 +296,7 @@ static unsigned as_label(Assembler *a, const char *name, int defining) {
   }
   unsigned id;
   if (a->nasm && name[0] == '.' && name[1] != '.' && a->scope) {
-    size_t prefix = strlen(a->scope), suffix = strlen(name);
-    if (prefix + suffix >= ASM_LIMIT) {
-      return as_fail(a, "local label too long");
-    }
-    char *qualified = malloc(prefix + suffix + 1);
-    if (!qualified) {
-      return as_fail(a, "out of memory qualifying local label");
-    }
-    memcpy(qualified, a->scope, prefix);
-    memcpy(qualified + prefix, name, suffix + 1);
-    id = as_symbol(a, qualified);
-    free(qualified);
+    id = as_scoped_symbol(a, a->scope, strlen(a->scope), name);
   } else {
     id = as_symbol(a, name);
     if (id && a->nasm && defining && *name != '.') {
@@ -313,7 +316,7 @@ static unsigned as_label(Assembler *a, const char *name, int defining) {
 
 /* A symbolic value is one symbol plus a constant. Bind the name now so
  * forward and backward numeric labels retain their statement-local meaning. */
-static int as_value(Assembler *a, char *s, Operand *v, int branch) {
+static int as_value(Assembler *a, char *s, Operand *v, unsigned *branch) {
   if (asm_eval(s, &v->value)) {
     return 1;
   }
@@ -339,6 +342,9 @@ static int as_value(Assembler *a, char *s, Operand *v, int branch) {
     return 0;
   }
   v->symbol = a->symbols[id - 1].name;
+  if (branch) {
+    *branch = id;
+  }
   return 1;
 }
 
@@ -746,7 +752,7 @@ static int as_intel_mem(Assembler *a, char *s, Operand *v) {
   }
 }
 
-static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
+static int as_operand(Assembler *a, char *s, Operand *v, unsigned *branch) {
   if (!*s) {
     return 0;
   }
@@ -771,7 +777,7 @@ static int as_operand(Assembler *a, char *s, Operand *v, int branch) {
   }
   if (branch && *s != '*') {
     v->kind = IMM;
-    return as_value(a, s, v, 1);
+    return as_value(a, s, v, branch);
   }
   if (branch) {
     s = as_strip(s + 1);
@@ -1129,6 +1135,9 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       --i;
     }
   }
+  /* Keep the ID bound during operand parsing for both the relative fixup
+   * and the portable transfer, including numeric and scoped labels. */
+  unsigned target_id = 0;
   for (int i = 0; i < n; ++i) {
     int index = a->intel || !strncmp(op, "enter", 5) || !strncmp(op, "bound", 5)
                     ? i
@@ -1142,10 +1151,10 @@ static int as_instruction(Assembler *a, char *op, char *args) {
       }
       continue;
     }
+    int target = (branch && (!mask_branch || index == 1)) || far_indirect;
     if (!(*op == 'v'
               ? as_vector_operand(a, parts[i], &v[index], index == 0)
-              : as_operand(a, parts[i], &v[index],
-                           (branch && (!mask_branch || index == 1)) || far_indirect))) {
+              : as_operand(a, parts[i], &v[index], target ? &target_id : NULL))) {
       return as_fail(a, "invalid operand");
     }
   }
@@ -1204,8 +1213,8 @@ static int as_instruction(Assembler *a, char *op, char *args) {
     if (a->portable && (data || address_prefix)) {
       return as_fail(a, "unsupported ZX branch prefix");
     }
-    return as_relative(a, op, v[0], data, address_prefix, force_short) &&
-           (!a->portable || lower_branch(a, op, v[0]));
+    return as_relative(a, op, v[0], target_id, data, address_prefix, force_short) &&
+           (!a->portable || lower_branch(a, op, v[0], target_id));
   }
   if (address_prefix && !n) {
     v[0].address = address_prefix;

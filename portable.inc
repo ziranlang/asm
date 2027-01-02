@@ -160,14 +160,13 @@ static int lower_label(Assembler *a, unsigned id) {
 /* Private ZX fixup for checking forward control-flow targets after labels bind. */
 enum { ZX_BRANCH_TARGET = 0x20000, ZX_CALL_TARGET };
 
-static int lower_branch(Assembler *a, const char *op, Operand target) {
+static int lower_branch(Assembler *a, const char *op, Operand target, unsigned id) {
   if (a->portable->ir) {
     return as_fail(a, "unsupported scalar IR branch");
   }
   if (!target.symbol || target.value || target.width == 16) {
     return as_fail(a, "ZX branches require a local label without an offset");
   }
-  unsigned id = as_symbol(a, target.symbol);
   Portable *p = a->portable;
   p->terminal = !strcmp(op, "jmp");
   if (p->flow) {

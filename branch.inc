@@ -31,8 +31,8 @@ static int branch_loop(const char *op, int *address) {
   return 0;
 }
 
-static int as_relative(Assembler *a, const char *op, Operand target, int width,
-                       int address, int force_short) {
+static int as_relative(Assembler *a, const char *op, Operand target, unsigned id,
+                       int width, int address, int force_short) {
   int call = !strcmp(op, "call"), jump = !strcmp(op, "jmp");
   int begin = !strcmp(op, "xbegin");
   int cc = *op == 'j' ? x86_condition(op + 1) : -1;
@@ -83,7 +83,7 @@ static int as_relative(Assembler *a, const char *op, Operand target, int width,
     unsigned type = size == 1 ? RX_PC8 : size == 2 ? RX_PC16 :
                     a->mode == 64 && !begin ? RX_PLT32 : RX_PC32;
     if (target.value < INT64_MIN + size ||
-        !as_fix(a, as_symbol(a, target.symbol), type, start + n, target.value - size)) {
+        !as_fix(a, id, type, start + n, target.value - size)) {
       return 0;
     }
     delta = 0;
