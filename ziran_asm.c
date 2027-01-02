@@ -374,36 +374,49 @@ static Operand as_empty(void) {
 }
 
 static int as_register(const char *s, Operand *v) {
-  static const char *const names[][8] = {
-      {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"},
-      {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"},
-      {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"},
-      {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"}};
-  for (int w = 0; w < 4; ++w) {
-    for (int i = 0; i < 8; ++i) {
-      if (!strcmp(s, names[w][i])) {
-        v->kind = REG;
-        v->reg = i;
-        v->width = 8 << w;
-        return 1;
+  /* The eight legacy registers share the same two-letter word name
+   * after a width prefix. Select the encoding once, including low-byte
+   * aliases, without scanning every spelling for each symbol or literal. */
+  int prefix = *s == 'r' || *s == 'e';
+  const char *word = s + prefix;
+  if (*word && word[1]) {
+    int reg = -1, width = *s == 'r' ? 64 : *s == 'e' ? 32 : 16;
+    if (!word[2] &&
+        (word[1] == 'x' || (!prefix && (word[1] == 'l' || word[1] == 'h')))) {
+      reg = word[0] == 'a'   ? 0
+            : word[0] == 'c' ? 1
+            : word[0] == 'd' ? 2
+            : word[0] == 'b' ? 3
+                             : -1;
+      if (reg >= 0 && word[1] != 'x') {
+        width = 8;
+        reg += word[1] == 'h' ? 16 : 0;
+      }
+    } else if (!word[2] || (!prefix && word[2] == 'l' && !word[3])) {
+      if (word[1] == 'p') {
+        reg = word[0] == 's' ? 4 : word[0] == 'b' ? 5 : -1;
+      }
+      if (word[1] == 'i') {
+        reg = word[0] == 's' ? 6 : word[0] == 'd' ? 7 : -1;
+      }
+      if (word[2]) {
+        width = 8;
       }
     }
-  }
-  if (*s && s[1] == 'h' && !s[2]) {
-    const char *high = "acdb", *p = strchr(high, *s);
-    if (p) {
+    if (reg >= 0) {
       v->kind = REG;
-      v->reg = 16 + (int)(p - high);
-      v->width = 8;
+      v->reg = reg;
+      v->width = width;
       return 1;
     }
   }
-  static const char *const segments[] = {"es", "cs", "ss", "ds", "fs", "gs"};
-  for (int i = 0; i < 6; ++i) {
-    if (!strcmp(s, segments[i])) {
+  if (*s && s[1] == 's' && !s[2]) {
+    const char *segments = "ecsdfg";
+    const char *segment = strchr(segments, *s);
+    if (segment) {
       v->kind = SEG;
       v->width = 16;
-      v->reg = i;
+      v->reg = (int)(segment - segments);
       return 1;
     }
   }
