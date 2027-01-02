@@ -1,6 +1,7 @@
 #include "../ziran_asm.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int arm_logical(void *context, const ZiranArmStep *rows, size_t n,
@@ -247,6 +248,43 @@ static void check_linked_pool(void) {
     assert(!strcmp(error, serial) && calls == 1);
     assert(strstr(error, i == 0 ? "source 12 " : i == 1 ? "source 10 " : "source 6 "));
   }
+}
+
+static int expanded_steps(void *ctx, ZiranAsmStep64 *s, size_t n, size_t capacity,
+                          const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  ++*(int *)ctx;
+  assert(!count && n == 60002 && capacity >= n);
+  assert(s[0].op == ZIRAN_ASM_JUMP && s[0].operand == 1);
+  for (size_t i = 1; i + 1 < n; ++i) {
+    assert(s[i].op == ZIRAN_ASM_ADD && s[i].operand == 1);
+  }
+  assert(s[n - 1].op == ZIRAN_ASM_RETURN);
+  return 1;
+}
+
+static void check_step_growth(void) {
+  /* Expansion needs more steps than the source byte estimate reserves. */
+  const char *start = "%macro m 0\nadd eax,1\n%endmacro\nglobal main\nmain:\n";
+  size_t length = 300000;
+  char *text = malloc(length);
+  assert(text);
+  memcpy(text, start, strlen(start));
+  char *cursor = text + strlen(start);
+  for (unsigned i = 0; i < 60000; i++) {
+    memcpy(cursor, "m\n", 2);
+    cursor += 2;
+  }
+  memcpy(cursor, "ret\n", 4);
+  cursor += 4;
+  memset(cursor, '\n', length - (size_t)(cursor - text));
+  ZiranNasmSource source = {text, length, NULL};
+  int calls = 0;
+  char error[256];
+  assert(
+      ziran_asm_edit_nasm(&source, 1, 30, &calls, expanded_steps, error, sizeof error));
+  assert(calls == 1);
+  free(text);
 }
 
 static void check_patterns(int qualified) {
@@ -808,6 +846,7 @@ int main(void) {
   arithmetic.version = 2;
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
+  check_step_growth();
   check_patterns(0);
   check_patterns(1);
   check_linked_pool();

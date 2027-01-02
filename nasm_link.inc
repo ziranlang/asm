@@ -307,6 +307,24 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   AsmSink sink = {.wide = &wide, .unit = unit, .edit = edit, .linked = 1};
   if (ok && unit) {
     portable.flow = &sink;
+    /* Start large links with a contiguous step buffer before the worker
+     * allocates private labels and relocations. Use source bytes as a hint
+     * only. Data and macro expansion can change the actual count widely. */
+    size_t bytes = 0;
+    const size_t limit = ASM_LIMIT / 8;
+    for (size_t i = 0; i < count && bytes < limit; ++i) {
+      bytes += sources[i].length < limit - bytes ? sources[i].length : limit - bytes;
+    }
+    if (bytes >= 256 * 1024) {
+      size_t reserve = 64;
+      while (reserve * sizeof *portable.steps < bytes) {
+        reserve *= 2;
+      }
+      portable.steps = malloc(reserve * sizeof *portable.steps);
+      if (portable.steps) {
+        portable.capacity = reserve;
+      }
+    }
     /* Resolve the entry after all late declarations and private labels. */
     ok = flow_step(&a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP, .condition = 16});
   }
