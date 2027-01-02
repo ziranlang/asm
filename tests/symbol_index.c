@@ -45,6 +45,13 @@ int main(void) {
     free((void *)symbols[i].name);
   }
   free(symbols);
+  /* A hash match still requires exact byte equality across both slices. */
+  as_names_clear(&names);
+  ziran_elf_symbol pair[] = {{.name = "costarring"}, {.name = "liquid"}};
+  assert(as_name_hash("co", 2, "starring", 8) == as_name_hash(NULL, 0, "liquid", 6));
+  assert(as_names_add(&names, pair, 1) && as_names_add(&names, pair, 2));
+  assert(as_names_find(&names, pair, "co", 2, "starring", 8) == 1);
+  assert(as_names_find(&names, pair, NULL, 0, "liquid", 6) == 2);
   free(names.slots);
   puts(
       "32768 scoped symbols, relocation, duplicate spelling and unit isolation passed");

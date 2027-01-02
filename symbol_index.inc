@@ -7,15 +7,19 @@
 #include <string.h>
 
 typedef struct {
-  unsigned *slots;
+  uint32_t hash;
+  unsigned id;
+} AsmNameSlot;
+
+typedef struct {
+  AsmNameSlot *slots;
   size_t capacity, count;
 } AsmNames;
 
 /* A local label consists of the enclosing scope and a suffix from the
  * current line. Hash both slices without making a temporary C string. */
-static unsigned *as_name_slot(AsmNames *names, const ziran_elf_symbol *symbols,
-                              const char *scope, size_t prefix, const char *name,
-                              size_t length) {
+static uint32_t as_name_hash(const char *scope, size_t prefix, const char *name,
+                             size_t length) {
   uint32_t hash = 2166136261u;
   for (size_t i = 0; i < prefix; ++i) {
     hash = (hash ^ (unsigned char)scope[i]) * 16777619u;
@@ -23,13 +27,21 @@ static unsigned *as_name_slot(AsmNames *names, const ziran_elf_symbol *symbols,
   for (size_t i = 0; i < length; ++i) {
     hash = (hash ^ (unsigned char)name[i]) * 16777619u;
   }
+  return hash;
+}
+
+static AsmNameSlot *as_name_slot(AsmNames *names, const ziran_elf_symbol *symbols,
+                                 const char *scope, size_t prefix, const char *name,
+                                 size_t length, uint32_t hash) {
   size_t mask = names->capacity - 1;
   size_t at = hash & mask;
-  while (names->slots[at]) {
-    const char *key = symbols[names->slots[at] - 1].name;
-    if (strlen(key) == prefix + length && (!prefix || !memcmp(key, scope, prefix)) &&
-        !memcmp(key + prefix, name, length)) {
-      break;
+  while (names->slots[at].id) {
+    if (names->slots[at].hash == hash) {
+      const char *key = symbols[names->slots[at].id - 1].name;
+      if (strlen(key) == prefix + length && (!prefix || !memcmp(key, scope, prefix)) &&
+          !memcmp(key + prefix, name, length)) {
+        break;
+      }
     }
     at = (at + 1) & mask;
   }
@@ -42,35 +54,51 @@ static unsigned as_names_find(AsmNames *names, const ziran_elf_symbol *symbols,
   if (!names->count) {
     return 0;
   }
-  return *as_name_slot(names, symbols, scope, prefix, name, length);
+  uint32_t hash = as_name_hash(scope, prefix, name, length);
+  return as_name_slot(names, symbols, scope, prefix, name, length, hash)->id;
 }
 
-static int as_names_add(AsmNames *names, const ziran_elf_symbol *symbols, unsigned id) {
+/* Existing spellings are unique, so growth only needs the stored hashes.
+ * The returned slot survives symbol array growth, but not another insert. */
+static AsmNameSlot *as_names_prepare(AsmNames *names, const ziran_elf_symbol *symbols,
+                                     const char *scope, size_t prefix, const char *name,
+                                     size_t length) {
   if (names->count >= names->capacity / 2) {
     if (names->capacity > SIZE_MAX / 2 / sizeof *names->slots) {
-      return 0;
+      return NULL;
     }
-    AsmNames next = {NULL, names->capacity ? names->capacity * 2 : 64, names->count};
-    next.slots = calloc(next.capacity, sizeof *next.slots);
-    if (!next.slots) {
-      return 0;
+    size_t capacity = names->capacity ? names->capacity * 2 : 64;
+    AsmNameSlot *slots = calloc(capacity, sizeof *slots);
+    if (!slots) {
+      return NULL;
     }
     for (size_t i = 0; i < names->capacity; ++i) {
-      unsigned old = names->slots[i];
-      if (old) {
-        const char *key = symbols[old - 1].name;
-        *as_name_slot(&next, symbols, NULL, 0, key, strlen(key)) = old;
+      AsmNameSlot old = names->slots[i];
+      if (old.id) {
+        size_t at = old.hash & (capacity - 1);
+        while (slots[at].id) {
+          at = (at + 1) & (capacity - 1);
+        }
+        slots[at] = old;
       }
     }
     free(names->slots);
-    *names = next;
+    names->capacity = capacity;
+    names->slots = slots;
   }
+  uint32_t hash = as_name_hash(scope, prefix, name, length);
+  AsmNameSlot *slot = as_name_slot(names, symbols, scope, prefix, name, length, hash);
+  slot->hash = hash;
+  return slot;
+}
+
+static int as_names_add(AsmNames *names, const ziran_elf_symbol *symbols, unsigned id) {
   const char *key = symbols[id - 1].name;
-  unsigned *slot = as_name_slot(names, symbols, NULL, 0, key, strlen(key));
-  if (*slot) {
-    return *slot == id;
+  AsmNameSlot *slot = as_names_prepare(names, symbols, NULL, 0, key, strlen(key));
+  if (!slot || slot->id) {
+    return slot && slot->id == id;
   }
-  *slot = id;
+  slot->id = id;
   ++names->count;
   return 1;
 }

@@ -154,9 +154,10 @@ static unsigned as_scoped_symbol(Assembler *a, const char *scope, size_t prefix,
   if (prefix + length >= ASM_LIMIT) {
     return as_fail(a, "label too long");
   }
-  unsigned id = as_names_find(&a->names, a->symbols, scope, prefix, name, length);
-  if (id) {
-    return id;
+  AsmNameSlot *slot =
+      as_names_prepare(&a->names, a->symbols, scope, prefix, name, length);
+  if (!slot || slot->id) {
+    return slot ? slot->id : 0;
   }
   if (a->nsym == a->symcap) {
     size_t cap = a->symcap ? 2 * a->symcap : 64;
@@ -181,8 +182,9 @@ static unsigned as_scoped_symbol(Assembler *a, const char *scope, size_t prefix,
   ziran_elf_symbol *sym = &a->symbols[a->nsym++];
   memset(sym, 0, sizeof(*sym));
   sym->name = owned;
-  id = (unsigned)a->nsym;
-  return as_names_add(&a->names, a->symbols, id) ? id : 0;
+  slot->id = (unsigned)a->nsym;
+  ++a->names.count;
+  return slot->id;
 }
 
 static unsigned as_symbol(Assembler *a, const char *name) {
