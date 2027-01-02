@@ -228,3 +228,7 @@ The two production build batches around these probes measured 493 ms /
 the warm-up or measured builds. Both passed the checker and all five Linux
 comparisons with the same 1,979,264-byte image, digest prefix f209af3258037415.
 These production timings cannot isolate the register lookup change.
+
+After routing validated integer pairs directly to the scalar encoder,
+the same unit check measured 249.07, 229.23, 212.53, 208.83 and 239.41 ms
+(median 229.23 ms). This includes the same step and section checks.

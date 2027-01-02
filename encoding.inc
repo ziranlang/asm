@@ -486,12 +486,21 @@ static int x86_mov_imm(X86Output *o, Operand d, Operand s, int w, int absolute) 
 
 /* Group 1 ALU operations share the same selector in register and immediate forms. */
 static int x86_alu_digit(const char *op) {
-  static const char *const alu[] = {"add", "or",  "adc", "sbb",  "and",
-                                    "sub", "xor", "cmp", "test", "mov"};
-  for (int i = 0; i < 10; i++) {
-    if (!strcmp(op, alu[i])) {
-      return i;
-    }
+  switch (*op) {
+  case 'a':
+    if (!strcmp(op, "add")) return 0;
+    if (!strcmp(op, "adc")) return 2;
+    if (!strcmp(op, "and")) return 4;
+    break;
+  case 'o': return !strcmp(op, "or") ? 1 : -1;
+  case 's':
+    if (!strcmp(op, "sbb")) return 3;
+    if (!strcmp(op, "sub")) return 5;
+    break;
+  case 'x': return !strcmp(op, "xor") ? 6 : -1;
+  case 'c': return !strcmp(op, "cmp") ? 7 : -1;
+  case 't': return !strcmp(op, "test") ? 8 : -1;
+  case 'm': return !strcmp(op, "mov") ? 9 : -1;
   }
   return -1;
 }
@@ -542,7 +551,7 @@ static int x86_shift(X86Output *o, int digit, Operand d, Operand s, int w) {
   return x86_group(o, w, 0xc0 + (w != 8), digit, d) && x86_immediate(o, s, 1, 8);
 }
 
-static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operand t) {
+static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operand t, int digit) {
   int w = d.width;
   if (d.kind == MEM && w <= 0 && s.kind == REG) {
     w = s.width;
@@ -588,7 +597,6 @@ static int x86_scalar(X86Output *o, const char *op, Operand d, Operand s, Operan
       return 1;
     }
   }
-  int digit = x86_alu_digit(op);
   if (digit >= 0) {
     return x86_alu(o, digit, d, s, w, 0);
   }
@@ -835,13 +843,20 @@ static int encode_x86_operands(int mode, int intel, int load, const char *op, Op
   }
   int ok;
   const X86Xop *xop = x86_xop_form(op, third);
+  int digit = x86_alu_digit(op);
   if (load) {
     /* GAS {load} selects the reg,r/m opcode even for two registers. Keep
      * the logical operand order for both the encoder and ZX lowering. */
-    int digit = x86_alu_digit(op);
     ok = digit >= 0 && digit != 8 && dst.kind == REG && x86_rm(src, dst.width) &&
          third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE && !evex &&
          !vsib && x86_alu(&o, digit, dst, src, dst.width, 1);
+  } else if (!evex && !mvex && !vsib && (dst.kind == REG || dst.kind == MEM) &&
+             (src.kind == REG || src.kind == IMM || src.kind == MEM) &&
+             third.kind == NONE && fourth.kind == NONE && fifth.kind == NONE &&
+             digit >= 0) {
+    /* Validated integer pairs cannot select an extended encoding. Keep the
+     * scalar encoder's width inference and absolute accumulator rules. */
+    ok = x86_scalar(&o, op, dst, src, third, digit);
   } else if (dst.kind == NONE && address) {
     /* Only instructions with implicit addresses consume addr16/addr32 here. */
     int system = !strcmp(op, "monitor") || !strcmp(op, "monitorx") || !strcmp(op, "vmrun") ||
@@ -898,7 +913,7 @@ static int encode_x86_operands(int mode, int intel, int load, const char *op, Op
     }
     ok = dst.kind == NONE ? x86_fixed(&o, op) : x86_unary(&o, op, dst);
   } else {
-    ok = x86_scalar(&o, op, dst, src, third) || x86_bmi(&o, op, dst, src, third);
+    ok = x86_scalar(&o, op, dst, src, third, digit) || x86_bmi(&o, op, dst, src, third);
   }
   if (!ok) {
     return 0;
