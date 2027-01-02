@@ -472,6 +472,12 @@ enum { ZIRAN_ARM_SMIN = 4, ZIRAN_ARM_SMAX, ZIRAN_ARM_UMIN, ZIRAN_ARM_UMAX };
  * the high word holds the four literal flags for a false predicate. */
 enum { ZIRAN_ARM_CONDITIONAL_COMPARE = 16 };
 
+/* Unit v41. ARM32 PKH uses OR and keeps one halfword of left. The high
+ * operand word gives the LSL (BT) or ASR (TB) amount. Parallel extensions
+ * rotate by that word and extend bytes 0 and 2 into independent halfwords.
+ * ADD accumulates each halfword separately. All six forms preserve NZCV. */
+enum { ZIRAN_ARM_PKHBT = 150, ZIRAN_ARM_PKHTB, ZIRAN_ARM_UXTB16, ZIRAN_ARM_SXTB16 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

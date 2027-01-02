@@ -469,9 +469,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->op = ZIRAN_ASM_JUMP;
     return 1;
   }
-  char base[7];
+  char base[8];
   size_t len = strlen(op);
-  if (!wide && len >= 5 && len <= 8 &&
+  if (!wide && len >= 5 && len <= 9 &&
       !a32_in("umlal smlal umulls smulls umlals smlals", op)) {
     int cc = a32_condition(op + len - 2);
     if (cc >= 0) {
@@ -482,6 +482,31 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
   }
 
+  if (!wide && version >= 41 && a32_in("pkhbt pkhtb", op)) {
+    int top = op[3] == 't';
+    unsigned shift;
+    if (!a32_pack_shift(v, n, top, &shift)) {
+      return 0;
+    }
+    int dst = a32_reg(v[0]), left = a32_reg(v[1]), src = a32_reg(v[2]);
+    if (dst < 0 || dst >= 13 || left < 0 || left >= 13 || src < 0 || src >= 13) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_OR;
+    r->width = 32;
+    r->dst = dst;
+    r->left = left;
+    r->operand = ((uint64_t)shift << 32) | (unsigned)src;
+    r->transform = top ? ZIRAN_ARM_PKHTB : ZIRAN_ARM_PKHBT;
+    return 1;
+  }
+  if (!wide && version >= 41 && a32_in("uxtb16 sxtb16 uxtab16 sxtab16", op)) {
+    if (!arm_ir_extend32(r, op, v, n)) {
+      return 0;
+    }
+    r->transform = *op == 's' ? ZIRAN_ARM_SXTB16 : ZIRAN_ARM_UXTB16;
+    return 1;
+  }
   if (!wide && version >= 39 &&
       a32_in("uxtb uxth sxtb sxth uxtab uxtah sxtab sxtah", op)) {
     return arm_ir_extend32(r, op, v, n);
@@ -878,7 +903,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 40) {
+  if (!unit || unit->version > 41) {
     return 0;
   }
   if (error && capacity) {

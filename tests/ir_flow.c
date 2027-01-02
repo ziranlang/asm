@@ -4,6 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_halves(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                      unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 6);
+  const unsigned shifts[] = {31, 32, 24, 8};
+  for (unsigned i = 0; i < 4; ++i) {
+    assert(rows[i].width == 32 && rows[i].dst == 0 && !rows[i].flags);
+    assert(rows[i].transform == ZIRAN_ARM_PKHBT + i);
+    assert(rows[i].operand == ((uint64_t)shifts[i] << 32 | 2));
+    assert(rows[i].op == (i < 2    ? ZIRAN_ASM_OR
+                          : i == 2 ? ZIRAN_ASM_MOV
+                                   : ZIRAN_ASM_ADD));
+    assert(rows[i].left == (i != 2));
+  }
+  assert(rows[3].predicate == 1);
+  return 1;
+}
+
 static int arm_ccmp(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                     unsigned bits) {
   ++*(int *)context;
@@ -1480,7 +1498,26 @@ int main(void) {
                                    problem, sizeof problem));
       assert(received == 1);
     }
-    const char *invalid[] = {"ccmp x1,#32,#0,eq\nret\n",
+    if (i < 3) {
+      const char *halves = "main: pkhbt r0,r1,r2,lsl #31\npkhtb r0,r1,r2,asr #32\n"
+                           "uxtb16 r0,r2,ror #24\nsxtab16ne r0,r1,r2,ror #8\nbx lr\n";
+      received = 0;
+      shifted.version = 40;
+      assert(!ziran_asm_direct_file(halves, strlen(halves), 0, &input, &shifted,
+                                    arm_halves, problem, sizeof problem));
+      shifted.version = 41;
+      assert(ziran_asm_direct_file(halves, strlen(halves), 0, &input, &shifted,
+                                   arm_halves, problem, sizeof problem));
+      assert(received == 1);
+    }
+    const char *invalid[] = {"pkhbt r0,r1,r2,lsl #32\nbx lr\n",
+                             "pkhtb r0,r1,r2,asr #0\nbx lr\n",
+                             "pkhtb r0,r1,r2,asr #33\nbx lr\n",
+                             "pkhtb r0,r1,r2,lsl #1\nbx lr\n",
+                             "pkhbt r0,r1,pc\nbx lr\n",
+                             "uxtb16 r0,r1,ror #4\nbx lr\n",
+                             "sxtab16 r1,sp,r1\nbx lr\n",
+                             "ccmp x1,#32,#0,eq\nret\n",
                              "ccmn w1,w2,#16,ne\nret\n",
                              "ccmp x1,w2,#0,hi\nret\n",
                              "ccmn sp,x1,#0,vs\nret\n",
