@@ -229,7 +229,27 @@ static int strings(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int compare_exchange(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                            const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 9 && !count);
+  assert(s[0].op == ZIRAN_ASM_CARRY && !s[0].operand && s[1].op == ZIRAN_ASM_CARRY &&
+         s[1].operand);
+  assert(s[2].op == ZIRAN_ASM_LOAD && s[2].condition == ZIRAN_ASM_LOCKED);
+  assert(s[4].op == ZIRAN_ASM_CMP && s[5].op == ZIRAN_ASM_WRITE_IF &&
+         s[5].condition == 4);
+  assert(s[6].op == ZIRAN_ASM_STORE && s[6].condition == ZIRAN_ASM_LOCKED);
+  assert(s[7].op == ZIRAN_ASM_WRITE_IF && s[7].condition == 5 && s[7].reg == 0);
+  return 1;
+}
+
 int main(void) {
+  const char *cmpx = "global main\nmain: clc\nstc\nlock cmpxchg [rax],ecx\nret\n";
+  ZiranAsmUnit cas = {9, NULL, compare_exchange};
+  assert(!ziran_asm_unit_x86_64(cmpx, strlen(cmpx), 1, &cas, NULL, 0));
+  cas.version = 10;
+  assert(ziran_asm_unit_x86_64(cmpx, strlen(cmpx), 1, &cas, NULL, 0));
   const char *str = "global main\nmain: std\nrep movsb\ncld\nrep stosd\nlodsq\nret\n";
   ZiranAsmUnit string_unit = {8, NULL, strings};
   assert(!ziran_asm_unit_x86_64(str, strlen(str), 1, &string_unit, NULL, 0));

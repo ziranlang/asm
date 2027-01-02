@@ -119,7 +119,9 @@ enum {
   ZIRAN_ASM_DIRECTION,
   ZIRAN_ASM_MOVS,
   ZIRAN_ASM_STOS,
-  ZIRAN_ASM_LODS
+  ZIRAN_ASM_LODS,
+  ZIRAN_ASM_CARRY,
+  ZIRAN_ASM_WRITE_IF
 };
 
 typedef struct {
@@ -187,6 +189,8 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit version 10 adds CLC/STC (operand 0/1) and CMPXCHG. WRITE_IF
+ * preserves the entire register on a false predicate, even at width 32. */
 /* Unit version 9 adds direction changes (operand 0 forward, 1 backward)
  * and string transfers. The latter carry address width in operand and
  * set condition to 1 when repeated by the count register. */

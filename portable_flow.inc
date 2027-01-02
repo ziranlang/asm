@@ -205,8 +205,9 @@ static int flow_copy_reg(Assembler *a, int d, int s, int width) {
 
 /* Save the old destination until the write completes. A memory address
  * may itself contain the register that receives the old value. */
-static int flow_exchange(Assembler *a, Operand d, Operand s, int add) {
-  if (!add && s.kind == MEM) {
+static int flow_exchange(Assembler *a, Operand d, Operand s, const char *op) {
+  int add = !strcmp(op, "xadd"), compare = !strcmp(op, "cmpxchg");
+  if (!add && !compare && s.kind == MEM) {
     Operand x = d;
     d = s;
     s = x;
@@ -223,6 +224,28 @@ static int flow_exchange(Assembler *a, Operand d, Operand s, int add) {
     return 0;
   }
   int dest = d.kind == MEM ? ZIRAN_ASM_TEMP : d.reg;
+  if (compare) {
+    /* Write even on a miss. The accumulator may be an address register,
+     * so replace it only after the checked store has completed. */
+    if (!flow_copy_reg(a, ZIRAN_ASM_SAVED, dest, width) ||
+        !flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CMP,
+                                       .reg = 0,
+                                       .operand = dest,
+                                       .width = width}) ||
+        !flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_WRITE_IF,
+                                       .reg = dest,
+                                       .operand = s.reg,
+                                       .width = width,
+                                       .condition = 4}) ||
+        (d.kind == MEM && !flow_memory(a, "mov", d, tmp))) {
+      return 0;
+    }
+    return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_WRITE_IF,
+                                         .reg = 0,
+                                         .operand = ZIRAN_ASM_SAVED,
+                                         .width = width,
+                                         .condition = 5});
+  }
   int same = dest == s.reg;
   if (!same && !flow_copy_reg(a, ZIRAN_ASM_SAVED, dest, width)) {
     return 0;
@@ -251,6 +274,15 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 10) {
+      if (!n && (!strcmp(op, "clc") || !strcmp(op, "stc"))) {
+        return flow_step(
+            a, (ZiranAsmStep64){.op = ZIRAN_ASM_CARRY, .operand = *op == 's'});
+      }
+      if (n == 2 && !strcmp(op, "cmpxchg")) {
+        return flow_exchange(a, v[0], v[1], op);
+      }
+    }
     if (p->flow->unit && p->flow->unit->version >= 9) {
       if (!n && (!strcmp(op, "cld") || !strcmp(op, "std"))) {
         return flow_step(
@@ -278,7 +310,7 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     }
     if (p->flow->unit && p->flow->unit->version >= 8 && n == 2 &&
         (!strcmp(op, "xchg") || !strcmp(op, "xadd"))) {
-      return flow_exchange(a, v[0], v[1], !strcmp(op, "xadd"));
+      return flow_exchange(a, v[0], v[1], op);
     }
     if (p->flow->unit && p->flow->unit->version >= 7) {
       if (n == 1 && !strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
