@@ -482,6 +482,11 @@ enum { ZIRAN_ARM_CONDITIONAL_COMPARE = 16 };
  * ADD accumulates each halfword separately. All six forms preserve NZCV. */
 enum { ZIRAN_ARM_PKHBT = 150, ZIRAN_ARM_PKHTB, ZIRAN_ARM_UXTB16, ZIRAN_ARM_SXTB16 };
 
+/* Unit v43. ARM32 HIGH takes the top word after signed 32x32 multiply
+ * and optional accumulation into the high word. ROUND adds 2^31 before
+ * extracting it. ADD_WORDS adds the two LONG destinations independently. */
+enum { ZIRAN_ARM_ROUND_HIGH = 154, ZIRAN_ARM_ADD_WORDS };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

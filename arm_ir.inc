@@ -234,11 +234,13 @@ static int arm_ir_field(ZiranArmStep *r, const char *op, char **v, int n, int wi
 }
 
 static int arm_ir_product(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
-  int high = wide && a32_in("umulh smulh", op);
+  int high = wide ? a32_in("umulh smulh", op) : !strncmp(op, "smm", 3);
+  int words = !wide && !strcmp(op, "umaal");
   int widen = !high && (*op == 's' || *op == 'u');
   int pair = !wide && widen;
-  int acc = wide ? a32_in("madd msub smaddl umaddl smsubl umsubl", op)
-                 : !pair || op[3] == 'a';
+  int acc = wide   ? a32_in("madd msub smaddl umaddl smsubl umsubl", op)
+            : high ? op[3] != 'u'
+                   : words || !pair || op[3] == 'a';
   if (n != 3 + (pair || acc)) {
     return 0;
   }
@@ -258,13 +260,19 @@ static int arm_ir_product(ZiranArmStep *r, const char *op, char **v, int n, int 
   if (pair && regs[0] == regs[1]) {
     return 0;
   }
-  int sub = wide ? strstr(op, "sub") || strstr(op, "neg") : !strcmp(op, "mls");
+  int sub = wide ? strstr(op, "sub") || strstr(op, "neg")
+                 : !strcmp(op, "mls") || (high && op[4] == 's');
   r->op = ZIRAN_ASM_IMUL;
   r->width = width;
   r->flags = (widen ? ZIRAN_ARM_MUL_LONG : 0) | (high ? ZIRAN_ARM_MUL_HIGH : 0) |
              (*op == 's' ? ZIRAN_ARM_MUL_SIGNED : 0) | (acc ? ZIRAN_ARM_MUL_ACC : 0) |
              (sub ? ZIRAN_ARM_MUL_SUB : 0);
   r->dst = regs[0];
+  if (words) {
+    r->transform = ZIRAN_ARM_ADD_WORDS;
+  } else if (!wide && high && op[strlen(op) - 1] == 'r') {
+    r->transform = ZIRAN_ARM_ROUND_HIGH;
+  }
   r->left = regs[1 + pair];
   r->operand = regs[2 + pair] | ((uint64_t)regs[pair ? 1 : 3] << 32);
   return 1;
@@ -472,7 +480,7 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   char base[8];
   size_t len = strlen(op);
   if (!wide && len >= 5 && len <= 9 &&
-      !a32_in("umlal smlal umulls smulls umlals smlals", op)) {
+      !a32_in("umlal smlal umulls smulls umlals smlals smmls umaal", op)) {
     int cc = a32_condition(op + len - 2);
     if (cc >= 0) {
       memcpy(base, op, len - 2);
@@ -549,6 +557,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     return arm_ir_nz(r, op, v, n, thumb, version);
   }
 
+  if (!wide && version >= 43 && a32_in(A32_HIGH_MULTIPLY, op)) {
+    return arm_ir_product(r, op, v, n, 0);
+  }
   if (version >= 35 && (wide ? a32_in("madd msub mneg smull umull smaddl umaddl smsubl "
                                       "umsubl smnegl umnegl smulh umulh",
                                       op)
@@ -903,7 +914,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 42) {
+  if (!unit || unit->version > 43) {
     return 0;
   }
   if (error && capacity) {

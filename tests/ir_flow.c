@@ -4,6 +4,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_high_words(void *context, const ZiranArmStep *rows, size_t n,
+                          unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 6);
+  unsigned high = ZIRAN_ARM_MUL_SIGNED | ZIRAN_ARM_MUL_HIGH;
+  for (unsigned i = 0; i < 4; ++i) {
+    assert(rows[i].op == ZIRAN_ASM_IMUL && rows[i].width == 32 && !rows[i].dst);
+    assert(rows[i].left == 1 && (uint32_t)rows[i].operand == 2);
+  }
+  assert(rows[0].flags == high && rows[0].transform == ZIRAN_ARM_ROUND_HIGH);
+  assert(rows[1].flags == (high | ZIRAN_ARM_MUL_ACC) && rows[1].predicate == 1);
+  assert(rows[1].operand >> 32 == 3 && rows[1].transform == ZIRAN_ARM_ROUND_HIGH);
+  assert(rows[2].flags == (high | ZIRAN_ARM_MUL_ACC | ZIRAN_ARM_MUL_SUB));
+  assert(rows[2].predicate == ZIRAN_ARM_ALWAYS && !rows[2].transform);
+  assert(rows[3].flags == (ZIRAN_ARM_MUL_LONG | ZIRAN_ARM_MUL_ACC));
+  assert(rows[3].operand >> 32 == 3 && rows[3].transform == ZIRAN_ARM_ADD_WORDS);
+  return 1;
+}
+
 static int arm_halves(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                       unsigned bits) {
   ++*(int *)context;
@@ -1623,8 +1642,22 @@ int main(void) {
       assert(ziran_asm_direct_file(halves, strlen(halves), 0, &input, &shifted,
                                    arm_halves, problem, sizeof problem));
       assert(received == 1);
+      const char *high = "main: smmulr r0,r1,r2\nsmmlarne r0,r1,r2,r3\n"
+                         "smmls r0,r1,r2,r3\numaal r0,r3,r1,r2\nbx lr\n";
+      received = 0;
+      shifted.version = 42;
+      assert(!ziran_asm_direct_file(high, strlen(high), 0, &input, &shifted,
+                                    arm_high_words, problem, sizeof problem));
+      shifted.version = 43;
+      assert(ziran_asm_direct_file(high, strlen(high), 0, &input, &shifted,
+                                   arm_high_words, problem, sizeof problem));
+      assert(received == 1);
     }
-    const char *invalid[] = {"pkhbt r0,r1,r2,lsl #32\nbx lr\n",
+    const char *invalid[] = {"umaal r0,r0,r1,r2\nbx lr\n",
+                             "smmul r0,r1,pc\nbx lr\n",
+                             "smmulr r0,r1,r2,r3\nbx lr\n",
+                             "smmls r0,r1,r2\nbx lr\n",
+                             "pkhbt r0,r1,r2,lsl #32\nbx lr\n",
                              "pkhtb r0,r1,r2,asr #0\nbx lr\n",
                              "pkhtb r0,r1,r2,asr #33\nbx lr\n",
                              "pkhtb r0,r1,r2,lsl #1\nbx lr\n",
