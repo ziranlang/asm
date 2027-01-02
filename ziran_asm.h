@@ -310,6 +310,10 @@ enum {
   ZIRAN_XMM_GPR = 128
 };
 
+/* Unit v27 marks the synthetic first jump of a linked _start image in
+ * reg. The consumer supplies the process stack and rejects a top-level RET. */
+enum { ZIRAN_ASM_PROCESS_ENTRY = 1 };
+
 /* Unit v26 YMM steps have width 32 bytes. LOAD/STORE carry the usual
  * memory descriptor. Otherwise operand bytes are the two source registers
  * and the control byte. Register 16 holds a checked memory input. */

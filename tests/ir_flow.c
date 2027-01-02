@@ -91,7 +91,28 @@ static int linked(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int linked_start(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                        const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 4 && !count && s[0].op == ZIRAN_ASM_JUMP &&
+         s[0].reg == ZIRAN_ASM_PROCESS_ENTRY);
+  assert(s[0].operand < n && s[s[0].operand].op == ZIRAN_ASM_MOV &&
+         s[s[0].operand].operand == 60);
+  return 1;
+}
+
 static void check_link(void) {
+  const char *start = "global _start\n_start: mov eax,60\nsyscall\n";
+  const char *ordinary = "global main\nmain: ret\n";
+  ZiranNasmSource pair[] = {{ordinary, strlen(ordinary), NULL},
+                            {start, strlen(start), NULL},
+                            {ordinary, strlen(ordinary), NULL}};
+  ZiranAsmUnit entry = {26, NULL, linked_start};
+  assert(!ziran_asm_unit_nasm(pair, 2, &entry, NULL, 0));
+  entry.version = 27;
+  assert(ziran_asm_unit_nasm(pair, 2, &entry, NULL, 0));
+  assert(ziran_asm_unit_nasm(pair + 1, 2, &entry, NULL, 0));
   const char *main_source = "extern helper, datum\nmain: mov eax,[rel datum]\ncall "
                             "helper\n.private: ret\nglobal main\n";
   const char *provider = "global helper, datum\nhelper: add eax,7\n.private: "

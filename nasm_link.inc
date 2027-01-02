@@ -212,8 +212,8 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     *error = 0;
   }
   if ((!program && !unit) ||
-      (unit && ((!unit->version || unit->version > 26) || !unit->emit)) ||
-      !sources || !count || count > ASM_LIMIT / sizeof *sources) {
+      (unit && ((!unit->version || unit->version > 27) || !unit->emit)) || !sources ||
+      !count || count > ASM_LIMIT / sizeof *sources) {
     if (error && capacity) {
       snprintf(error, capacity, "invalid NASM source list");
     }
@@ -248,10 +248,13 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     const ziran_elf_symbol *sym = &a.symbols[i];
     if (unit && sym->section == 1 && sym->bind) {
       if (!strcmp(sym->name, "_start")) {
-        ok = as_fail(&a, "process entry requires the assembly process ABI");
-        break;
-      }
-      if (!strcmp(sym->name, "main")) {
+        if (unit->version < 27 || sym->bind != 1) {
+          ok = as_fail(&a, "process entry requires the assembly process ABI");
+          break;
+        }
+        portable.steps[0].reg = ZIRAN_ASM_PROCESS_ENTRY;
+        portable.steps[0].operand = i + 1;
+      } else if (!portable.steps[0].reg && !strcmp(sym->name, "main")) {
         portable.steps[0].operand = i + 1;
       }
     }
@@ -263,7 +266,8 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     }
   }
   if (ok && unit && (!portable.steps[0].operand || portable.code.len)) {
-    ok = as_fail(&a, "direct NASM link requires a global main and IR instructions");
+    ok = as_fail(
+        &a, "direct NASM link requires a global main or _start and IR instructions");
   }
   if (ok) {
     ok = nasm_data_finish(&a) && nasm_literal_finish(&a) && as_finish(&a) &&
