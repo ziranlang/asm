@@ -50,7 +50,7 @@ static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t
 static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scalar) {
   const char *start = p;
   while (*p) {
-    if (strchr("'\"`", *p)) {
+    if (nasm_is_quote(*p)) {
       const char *end = nasm_quote(p);
       if (!end) {
         return 0;

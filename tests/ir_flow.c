@@ -142,6 +142,32 @@ static int repeated(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int linked_pool(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                       const ZiranAsmSection *sec, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 5 && s[1].op == ZIRAN_ASM_MOV && s[1].operand == ':');
+  assert(count == 1 && !sec[0].writable && sec[0].size == 4);
+  assert(s[2].op == ZIRAN_ASM_LOAD && (uint32_t)s[2].operand == sec[0].base);
+  assert(sec[0].base > INT32_MAX && ziran_asm_address_bits(s[2].operand) == 32);
+  assert(s[3].op == ZIRAN_ASM_RETURN && s[4].op == ZIRAN_ASM_RETURN);
+  assert(!memcmp(sec[0].bytes, "x:y!", 4));
+  return 1;
+}
+
+static void check_linked_pool(void) {
+  const char *text =
+      "global main\nmain: mov eax,':'\nmov ecx,[rel .msg]\nret\n.msg: db 'x:'\n"
+      "db `y`,33\n.after: ret\n";
+  ZiranNasmSource input = {text, strlen(text), NULL};
+  int calls = 0;
+  ZiranAsmUnit unit = {27, &calls, linked_pool};
+  char error[256];
+  if (!ziran_asm_unit_nasm(&input, 1, &unit, error, sizeof error)) {
+    fprintf(stderr, "%s\n", error);
+  }
+  assert(calls == 1);
+}
+
 static void check_patterns(void) {
   char text[2][4096];
   ZiranNasmSource inputs[2];
@@ -701,6 +727,7 @@ int main(void) {
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
   check_patterns();
+  check_linked_pool();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "
                        ".rodata\nitem: .long 42\n.bss\nbuf: .zero 16\n";

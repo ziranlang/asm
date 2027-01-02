@@ -766,6 +766,14 @@ static int flow_finish(Assembler *a) {
         step.op = ZIRAN_ASM_MOV;
         step.reg |= ZIRAN_ASM_IMMEDIATE;
         step.operand = at;
+      } else if (p->flow->unit->version >= 27 && at > INT32_MAX && at <= UINT32_MAX &&
+                 (step.op == ZIRAN_ASM_LOAD || step.op == ZIRAN_ASM_STORE) &&
+                 !(step.condition & ZIRAN_ASM_BIT_STRING) &&
+                 ziran_asm_base(step.operand) < 0 && ziran_asm_index(step.operand) < 0) {
+        /* A fixed reference to a text literal can occupy the upper half
+         * of the guest address space. Use addr32 to zero-extend it. Never
+         * truncate a register sum or a signed bit-string index this way. */
+        step.operand = (step.operand & (UINT64_MAX >> 8)) | (UINT64_C(32) << 56);
       } else if (at > INT32_MAX && at < UINT64_MAX - INT32_MAX) {
         free(labels);
         return as_fail(a, "IR data displacement out of range");

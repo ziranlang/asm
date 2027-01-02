@@ -128,7 +128,14 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
     }
     memcpy(original, p, prefix);
     original[prefix] = 0;
-    if (!nasm_literal_statement(a, &cursor, p, next < lines + length ? next : NULL)) {
+    /* The expander splits labels onto their own lines. Outside a literal
+     * pool only a final colon can start one. Reuse the known line boundary
+     * instead of scanning the mnemonic twice for every instruction. */
+    int literal = cursor.section || (next > p + 1 && next[-2] == ':');
+    int ok = literal ? nasm_literal_statement(a, &cursor, p,
+                                              next < lines + length ? next : NULL)
+                     : nasm_data_statement(a, p);
+    if (!ok) {
       snprintf(detail, capacity, "expanded line %u: %s: %s", number,
                a->reason ? a->reason : "invalid statement", original);
       return 0;
