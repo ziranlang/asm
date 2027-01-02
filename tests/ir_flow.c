@@ -204,20 +204,21 @@ static void check_linked_pool(void) {
   assert(calls == 2 && *error);
 }
 
-static void check_patterns(void) {
+static void check_patterns(int qualified) {
   char text[2][4096];
   ZiranNasmSource inputs[2];
   for (unsigned i = 0; i < 2; ++i) {
     const char *name = i ? "helper" : "main";
-    int used = snprintf(text[i], sizeof text[i], "global %s\nvalue equ %u\n%s:\n", name,
-                        60 + i, name);
+    int used =
+        snprintf(text[i], sizeof text[i], "global %s\n%s%s equ %u\n%s:\n", name,
+                 qualified ? name : "", qualified ? ".code" : "value", 60 + i, name);
     for (unsigned j = 0; j < 80; ++j) {
       used += snprintf(text[i] + used, sizeof text[i] - used, "add dword [rsp-4],7\n");
     }
     used += snprintf(text[i] + used, sizeof text[i] - used,
-                     "mov edi,[rel local_data]\nmov eax,value\nsyscall\nret\nsection "
+                     "mov edi,[rel local_data]\nmov eax,%s\nsyscall\nret\nsection "
                      ".data\nlocal_data: dd %u\n",
-                     i);
+                     qualified ? ".code" : "value", i);
     assert((size_t)used < sizeof text[i]);
     inputs[i] = (ZiranNasmSource){text[i], (size_t)used, NULL};
   }
@@ -762,7 +763,8 @@ int main(void) {
   arithmetic.version = 2;
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
-  check_patterns();
+  check_patterns(0);
+  check_patterns(1);
   check_linked_pool();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "

@@ -101,14 +101,18 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
       continue;
     }
     /* Only an EQU can replace a lone identifier. Filter common register and
-     * mnemonic misses by first byte and length. Qualified local references
-     * and label differences always need the full symbol lookup. Keep the
+     * mnemonic misses by first byte and length, including the scope of a
+     * local name. Differences always need the full symbol lookup. Keep the
      * filter across units for imported constants. Collisions only cost a probe. */
     const char *minus = gas_space(end);
-    if (*minus != '-' && *p != '.' &&
-        !(a->equ_lengths[*p & 31] & (UINT64_C(1) << ((end - p) & 63)))) {
-      p = end;
-      continue;
+    if (*minus != '-') {
+      const char *scope = *p == '.' && p[1] != '.' ? a->scope : NULL;
+      size_t length = (size_t)(end - p) + (scope ? strlen(scope) : 0);
+      unsigned first = (scope ? *scope : *p) & 31;
+      if (!(a->equ_lengths[first] & (UINT64_C(1) << (length & 63)))) {
+        p = end;
+        continue;
+      }
     }
     const ziran_elf_symbol *sym = nasm_known(a, p, (size_t)(end - p));
     int64_t value;

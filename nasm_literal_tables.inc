@@ -117,10 +117,16 @@ static int nasm_literal_statement(Assembler *a, NasmLiteralCursor *pool, char *l
     *end = 0;
     return nasm_literal_begin(a, pool, line, !nasm_keyword(next, "db"));
   }
-  if (!pool->section) {
-    return nasm_data_statement(a, line);
+  /* The expander has already isolated this text label. It cannot be a
+   * declaration or an EQU, and no instruction follows it on this line. */
+  if (label) {
+    *pool = (NasmLiteralCursor){0};
+    *end = 0;
+    unsigned id = as_label(a, line, 1);
+    return id && lower_label(a, id);
   }
-  if (label || nasm_keyword(line, "section") || nasm_keyword(line, "segment")) {
+  if (!pool->section || nasm_keyword(line, "section") ||
+      nasm_keyword(line, "segment")) {
     *pool = (NasmLiteralCursor){0};
     return nasm_data_statement(a, line);
   }
