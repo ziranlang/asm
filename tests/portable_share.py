@@ -73,6 +73,22 @@ failed:
         compare(api, work, 'shared vector operands and immediate widths',
                 [vectors, 'global filler\nfiller:\n' + body + 'ret\n'], 40)
 
+        # Exercise partial and full address groups and indirect calls across
+        # their boundaries. Use high register numbers on both sides of an
+        # immediate displacement, including two uses of the same register.
+        calls = ''.join(f'    lea r11,[rel step{i}]\n    call r11\n' for i in range(130))
+        steps = ''.join(f'step{i}: lea r10,[r10+r9*2+{i}]\n    ret\n' for i in range(130))
+        grouped = ('global main\nmain: xor r10d,r10d\n    mov r9d,3\n' + calls +
+                   '    mov eax,r10d\n    ret\n' + steps)
+        compare(api, work, 'grouped continuations and packed register pairs',
+                [grouped, 'global filler\nfiller:\n' + body + 'ret\n'],
+                sum(i + 6 for i in range(130)) % 256)
+
+        # A large gap in the first group requires full-width offsets.
+        sparse = ('global main\nmain: lea r11,[rel distant]\n    call r11\n    ret\n'
+                  'gap:\n' + body * 6 + '    ret\ndistant: mov eax,91\n    ret\n')
+        compare(api, work, 'sparse indirect targets', [sparse], 91)
+
         # No stack, helpers or indirect targets. Exercise a backwards edge,
         # a full-width constant, and arithmetic on every pass.
         source = work / 'loop.s'

@@ -1,3 +1,5 @@
+#include <limits.h>
+
 /* Factor repeated, complete generated statements before the C frontend
  * allocates tokens and expression trees. Each unique template becomes one
  * ordinary switch arm. Its parameters and continuations live in immutable
@@ -10,9 +12,9 @@ typedef struct SharedArm {
 
 typedef struct {
   SharedArm **buckets;
-  unsigned count;
-  GasBuffer rows, text, returns, patches;
-  uint32_t *targets;
+  unsigned count, branch_bytes;
+  GasBuffer rows, operands, text, patches;
+  uint32_t *targets, *returns;
 } SharedBody;
 
 static int shared_word(GasBuffer *b, uint64_t value, unsigned width) {
@@ -21,12 +23,12 @@ static int shared_word(GasBuffer *b, uint64_t value, unsigned width) {
   return gas_append(b, (const char *)bytes, width);
 }
 
-static int shared_arm(SharedBody *s, size_t start) {
+static int shared_arm(SharedBody *s) {
   unsigned hash = 0;
   for (size_t i = 0; i < s->text.len; ++i) {
     hash = 31 * hash + (unsigned char)s->text.data[i];
   }
-  unsigned width = (unsigned)(s->rows.len - start - 2);
+  unsigned width = (unsigned)s->operands.len;
   SharedArm **head = s->buckets + (hash & 4095), *arm = *head;
   while (arm && (arm->width != width || strcmp(arm->text, s->text.data))) {
     arm = arm->next;
@@ -41,8 +43,16 @@ static int shared_arm(SharedBody *s, size_t start) {
     arm->next = *head;
     *head = arm;
   }
-  as_put((unsigned char *)s->rows.data + start, arm->id, 2);
-  return 1;
+  /* Reserve 255 as an escape for the full 16-bit ID. Common statements
+   * get a single byte without a preliminary pass over the entire program. */
+  if (arm->id < 255) {
+    if (!shared_word(&s->rows, arm->id, 1)) {
+      return 0;
+    }
+  } else if (!shared_word(&s->rows, 255, 1) || !shared_word(&s->rows, arm->id, 2)) {
+    return 0;
+  }
+  return !width || gas_append(&s->rows, s->operands.data, width);
 }
 
 /* Choose widths while interning, so the arm knows each offset and needs
@@ -51,7 +61,7 @@ static int shared_immediate(SharedBody *s, uint64_t value, unsigned off, char *b
                             size_t capacity) {
   unsigned width = value <= UINT16_MAX ? 2 : value <= UINT32_MAX ? 4 : 8;
   snprintf(buf, capacity, "((unsigned long long)GET%u(rows,at+%u))", width * 8, off);
-  return shared_word(&s->rows, value, width);
+  return shared_word(&s->operands, value, width);
 }
 
 /* The lane helpers receive the same register-file indices as direct z[]
@@ -85,13 +95,10 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
   if (!*p) {
     return 1;
   }
-  size_t start = s->rows.len;
-  if (!shared_word(&s->rows, 0, 2)) {
-    return 0;
-  }
-  s->text.len = 0;
+  unsigned branch = 0, destination = 0, continuation = 0, half = UINT_MAX;
+  s->operands.len = s->text.len = 0;
   while (*p) {
-    unsigned off = (unsigned)(s->rows.len - start - 2);
+    unsigned off = (unsigned)s->operands.len;
     char buf[96];
     size_t prefix = shared_vector_prefix(p);
     if (prefix && isdigit((unsigned char)p[prefix])) {
@@ -105,33 +112,45 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
       if (index > UINT8_MAX) {
         continue;
       }
-      if (!shared_word(&s->rows, index, 1)) {
+      if (!shared_word(&s->operands, index, 1)) {
         return 0;
       }
       snprintf(buf, sizeof buf, "rows[at+%u]", off);
       p = end;
     } else if (!strncmp(p, "goto L", 6)) {
       unsigned id = (unsigned)strtoul(p + 6, &p, 10);
-      uint32_t patch[2] = {(uint32_t)s->rows.len, id};
-      if (!id || id > a->nsym ||
-          !gas_append(&s->patches, (const char *)patch, sizeof patch) ||
-          !shared_word(&s->rows, 0, 4)) {
+      if (destination || !id || id > a->nsym ||
+          !shared_word(&s->operands, 0, s->branch_bytes)) {
         return 0;
       }
-      snprintf(buf, sizeof buf, "pc=GET32(rows,at+%u)", off);
+      branch = off;
+      destination = id;
+      snprintf(buf, sizeof buf, "pc=GET%u(rows,at+%u)", s->branch_bytes * 8, off);
     } else if (*p == 'C' && isdigit((unsigned char)p[1])) {
       unsigned id = (unsigned)strtoul(p + 1, &p, 10);
       if (!id || id > a->portable->calls || *p++ != ':') {
         return 0;
       }
-      as_put((unsigned char *)s->returns.data + 4 * id, s->rows.len, 4);
+      continuation = id;
       continue;
     } else if (*p == 'r' && isdigit((unsigned char)p[1])) {
       unsigned id = (unsigned)strtoul(p + 1, &p, 10);
-      if (id >= 16 || !shared_word(&s->rows, id, 1)) {
+      if (id >= 16) {
         return 0;
       }
-      snprintf(buf, sizeof buf, "regs[rows[at+%u]]", off);
+      /* Register numbers are four bits. Pair them even when an immediate
+       * lies between the two uses. Each arm knows which half to select. */
+      if (half == UINT_MAX) {
+        if (!shared_word(&s->operands, id, 1)) {
+          return 0;
+        }
+        half = off;
+        snprintf(buf, sizeof buf, "regs[rows[at+%u]&15]", off);
+      } else {
+        ((unsigned char *)s->operands.data)[half] |= (unsigned char)(id << 4);
+        snprintf(buf, sizeof buf, "regs[rows[at+%u]>>4]", half);
+        half = UINT_MAX;
+      }
     } else if (!strncmp(p, "MS", 2) && isdigit((unsigned char)p[2])) {
       unsigned id = (unsigned)strtoul(p + 2, &p, 10);
       uint64_t value;
@@ -163,12 +182,52 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
       return 0;
     }
   }
-  return shared_arm(s, start);
+  if (!shared_arm(s)) {
+    return 0;
+  }
+  /* The tag length is known only after interning the completed arm. */
+  if (continuation) {
+    s->returns[continuation] = (uint32_t)s->rows.len;
+  }
+  if (destination) {
+    uint32_t patch[2] = {(uint32_t)(s->rows.len - s->operands.len + branch),
+                         destination};
+    return gas_append(&s->patches, (const char *)patch, sizeof patch);
+  }
+  return 1;
 }
 
 static int shared_array(Assembler *a, const char *name, GasBuffer b) {
   return lower_emit(a, "static const unsigned char %s[%zu]=\n", name, b.len) &&
          lower_bytes(a, (const unsigned char *)b.data, b.len) && lower_emit(a, ";\n");
+}
+
+/* Each group has a full base followed by 64 unsigned deltas. A direct
+ * lookup takes two reads regardless of the target's position. Choose the
+ * width independently for each table, including sparse address spaces. */
+static int shared_index(Assembler *a, const char *name, const uint32_t *values,
+                        size_t count, const char **reader) {
+  GasBuffer data = {0};
+  int compact = count > 2, ok = 1;
+  for (size_t i = 0; compact && i < count; ++i) {
+    if (values[i] - values[i & ~(size_t)63] > UINT16_MAX) {
+      compact = 0;
+    }
+  }
+  *reader = compact ? "INDEX16" : "INDEX32";
+  for (size_t i = 0; ok && i < count; ++i) {
+    if (compact) {
+      if (!(i & 63)) {
+        ok = shared_word(&data, values[i], 4);
+      }
+      ok = ok && shared_word(&data, values[i] - values[i & ~(size_t)63], 2);
+    } else {
+      ok = shared_word(&data, values[i], 4);
+    }
+  }
+  ok = ok && shared_array(a, name, data);
+  free(data.data);
+  return ok;
 }
 
 typedef struct {
@@ -197,45 +256,66 @@ static int shared_indirect(Assembler *a, const SharedBody *s) {
     }
   }
   qsort(targets, n, sizeof *targets, shared_compare);
-  GasBuffer pairs = {0};
-  int ok = 1;
-  for (size_t i = 0; ok && i < n; ++i) {
-    ok = shared_word(&pairs, targets[i].address, 4) &&
-         shared_word(&pairs, s->targets[targets[i].id], 4);
+  uint32_t *values = calloc(n, sizeof *values);
+  if (!values) {
+    free(targets);
+    return 0;
   }
-  free(targets);
-  ok = ok && lower_emit(a, "indirect:{\n") && shared_array(a, "pairs", pairs) &&
+  const char *keys, *offsets;
+  for (size_t i = 0; i < n; ++i) {
+    values[i] = targets[i].address;
+  }
+  int ok = lower_emit(a, "indirect:{\n") && shared_index(a, "keys", values, n, &keys);
+  for (size_t i = 0; i < n; ++i) {
+    values[i] = s->targets[targets[i].id];
+  }
+  ok = ok && shared_index(a, "offsets", values, n, &offsets) &&
        lower_emit(a,
                   "unsigned lo=0,hi=%zu,mid;while(lo<hi){mid=(lo+hi)/2;"
-                  "if(GET32(pairs,8*mid)<x)lo=mid+1;else hi=mid;}"
-                  "if(lo==%zu||GET32(pairs,8*lo)!=x)abort();"
-                  "pc=GET32(pairs,8*lo+4);goto resume;}\n",
-                  n, n);
-  free(pairs.data);
+                  "if(%s(keys,mid)<x)lo=mid+1;else hi=mid;}"
+                  "if(lo==%zu||%s(keys,lo)!=x)abort();"
+                  "pc=%s(offsets,lo);goto resume;}\n",
+                  n, keys, n, keys, offsets);
+  free(values);
+  free(targets);
   return ok;
 }
 
 static int shared_prelude(Assembler *a) {
-  return lower_emit(
-      a, "static unsigned GET16(const unsigned char *d,unsigned k){"
-         "return (unsigned)d[k]|((unsigned)d[k+1]<<8);}\n"
-         "static unsigned GET32(const unsigned char *d,unsigned k){"
-         "return GET16(d,k)|(GET16(d,k+2)<<16);}\n"
-         "static unsigned long long GET64(const unsigned char *d,unsigned k){"
-         "return (unsigned long long)GET32(d,k)|((unsigned long "
-         "long)GET32(d,k+4)<<32);}\n");
+  if (!lower_emit(a, "static unsigned GET16(const unsigned char *d,unsigned k){"
+                     "return (unsigned)d[k]|((unsigned)d[k+1]<<8);}\n"
+                     "static unsigned GET24(const unsigned char *d,unsigned k){"
+                     "return d[k]|((unsigned)d[k+1]<<8)|((unsigned)d[k+2]<<16);}\n"
+                     "static unsigned GET32(const unsigned char *d,unsigned k){"
+                     "return d[k]|((unsigned)d[k+1]<<8)|((unsigned)d[k+2]<<16)|"
+                     "((unsigned)d[k+3]<<24);}\n")) {
+    return 0;
+  }
+  if (!lower_emit(a,
+                  "static unsigned long long GET64(const unsigned char *d,unsigned k){"
+                  "return (unsigned long long)GET32(d,k)|((unsigned long "
+                  "long)GET32(d,k+4)<<32);}\n")) {
+    return 0;
+  }
+  return lower_emit(a,
+                    "static unsigned INDEX16(const unsigned char *d,unsigned i){"
+                    "unsigned k=(i>>6)*132;return GET32(d,k)+GET16(d,k+4+2*(i&63));}\n"
+                    "static unsigned INDEX32(const unsigned char *d,unsigned i){"
+                    "return GET32(d,4*i);}\n");
 }
 
 static int shared_emit(Assembler *a, SharedBody *s, int process) {
   Portable *p = a->portable;
+  const char *returns = NULL;
   if (!shared_array(a, "rows", s->rows) ||
-      (p->stack && !shared_array(a, "returns", s->returns)) ||
-      !lower_emit(a,
-                  "unsigned long long regs[16]={0};regs[4]=r4;"
-                  "unsigned "
-                  "at,pc=%u;resume:for(;;){at=pc+2;switch(rows[pc]|((unsigned)rows[pc+"
-                  "1]<<8)){\n",
-                  s->targets[p->entry])) {
+      (p->stack &&
+       !shared_index(a, "returns", s->returns, (size_t)p->calls + 1, &returns)) ||
+      !lower_emit(
+          a,
+          "unsigned long long regs[16]={0};regs[4]=r4;"
+          "unsigned at,tag,pc=%u;resume:for(;;){at=pc+1;tag=rows[pc];"
+          "if(tag==255){tag=rows[at]|((unsigned)rows[at+1]<<8);at+=2;}switch(tag){\n",
+          s->targets[p->entry])) {
     return 0;
   }
   for (unsigned i = 0; i < 4096; ++i) {
@@ -255,11 +335,27 @@ static int shared_emit(Assembler *a, SharedBody *s, int process) {
   if (p->stack &&
       !lower_emit(a,
                   "if(r4!=32768){x=guest_pop(stack,r4);regs[4]=r4+8;"
-                  "if(!x||x>%u)abort();pc=GET32(returns,4*x);goto resume;}\n",
-                  p->calls)) {
+                  "if(!x||x>%u)abort();pc=%s(returns,(unsigned)x);goto resume;}\n",
+                  p->calls, returns)) {
     return 0;
   }
   return lower_emit(a, "return (int)regs[0];}\n");
+}
+
+/* Bound the packed stream before assigning offsets. Each fragment has at
+ * most three tag bytes. All operands fit in their spelling except an MSn
+ * symbol, which can expand from three characters to eight bytes. */
+static unsigned shared_branch_width(GasBuffer fragments) {
+  size_t bound = fragments.len + 3;
+  for (size_t i = 0; i < fragments.len && bound < (1u << 24); ++i) {
+    if (fragments.data[i] == '\f') {
+      bound += 3;
+    }
+    if (fragments.data[i] == 'M') {
+      bound += 5;
+    }
+  }
+  return bound < (1u << 24) ? 3 : 4;
 }
 
 static int lower_shared(Assembler *a, GasBuffer body, int process) {
@@ -270,12 +366,12 @@ static int lower_shared(Assembler *a, GasBuffer body, int process) {
   GasBuffer fragments = p->code;
   p->code = prelude;
   SharedBody s = {0};
+  s.branch_bytes = shared_branch_width(fragments);
   s.buckets = calloc(4096, sizeof *s.buckets);
 
-  s.returns.len = 4 * ((size_t)p->calls + 1);
   s.targets = calloc(a->nsym + 1, sizeof *s.targets);
-  s.returns.data = calloc(1, s.returns.len);
-  ok = ok && s.buckets && s.targets && s.returns.data;
+  s.returns = calloc((size_t)p->calls + 1, sizeof *s.returns);
+  ok = ok && s.buckets && s.targets && s.returns;
   for (char *b = fragments.data; ok && b && *b;) {
     char *next = strchr(b, '\f');
     if (next) {
@@ -290,9 +386,14 @@ static int lower_shared(Assembler *a, GasBuffer body, int process) {
     for (size_t i = 0; i < s.patches.len; i += 2 * sizeof(uint32_t)) {
       uint32_t patch[2];
       memcpy(patch, s.patches.data + i, sizeof patch);
-      as_put((unsigned char *)s.rows.data + patch[0], s.targets[patch[1]], 4);
+      uint32_t offset = s.targets[patch[1]];
+      if (s.branch_bytes == 3 && offset >= (1u << 24)) {
+        ok = 0;
+        break;
+      }
+      as_put((unsigned char *)s.rows.data + patch[0], offset, s.branch_bytes);
     }
-    ok = shared_emit(a, &s, process);
+    ok = ok && shared_emit(a, &s, process);
   }
   if (s.buckets) {
     for (unsigned i = 0; i < 4096; ++i) {
@@ -306,8 +407,9 @@ static int lower_shared(Assembler *a, GasBuffer body, int process) {
   free(s.buckets);
   free(s.targets);
   free(s.patches.data);
-  free(s.returns.data);
+  free(s.returns);
   free(s.rows.data);
+  free(s.operands.data);
   free(s.text.data);
   return ok || as_fail(a, "cannot share generated statements");
 }

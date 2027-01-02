@@ -36,3 +36,19 @@ Peak memory was 86,864, 87,824, 86,532, 86,088 and 86,492 KiB respectively.
 The medians were 0.647 s and 86,532 KiB. All five images and the warm-up had
 SHA-256 prefix `c0c212ab8a92f8da`. A separate run that rebuilt the SDK during
 measurement was excluded by the benchmark.
+
+## Compact operation IDs, registers and branch tables
+
+The same 63-source build now occupies 1,976,920 bytes (1.89 MiB), 17.1%
+smaller than the preceding 2,384,796-byte image. No unpacking phase is
+required. All six runs produced SHA-256 prefix `bb7747b2fb2e112b` without
+rebuilding the SDK. After warm-up the five builds took 0.701, 0.658, 0.643,
+0.641 and 0.658 s and peaked at 82,804, 83,840, 84,476, 83,980 and 84,192 KiB.
+The medians were 0.658 s and 83,980 KiB.
+
+On this Linux host, seven timed invocations after one warm-up of
+`build/ziran-run` with the saved image and `--version` had median elapsed
+time 17.48 ms, previously 16.51 ms. With `--headless --text voyager://about`
+the median was 49.03 ms, previously 45.90 ms. Each sample used a temporary
+home and XDG directories with captured output. These small, separately timed
+samples include process startup and exit and do not establish rendering speed.
