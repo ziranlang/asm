@@ -73,6 +73,10 @@ int main(int argc, char **argv) {
   check("%define _x 8\n%macro emit 0\ndb _x\n%endmacro\n"
         "label_x: emit\nlabel_x2:\ndb 'a_x',`a_x`,@_x,#_x,?_x,$_x,_x",
         "label_x:\ndb 8\nlabel_x2:\ndb 'a_x',`a_x`,@_x,#_x,?_x,$_x,8\n");
+  check("%define A 7\n%define B A+A\n%define _A 8\n"
+        "db B,A+_A,plain_A,ABC,foo.A,'A',\"B\",`_A`,A\n"
+        "%undef A\ndb B,A,_A\n",
+        "db 7+7,7+8,plain_A,ABC,foo.A,'A',\"B\",`_A`,7\ndb A+A,A,8\n");
   check("%define MASK 0x08\nand al, ~MASK", "and al, ~0x08\n");
   check("%ifndef ABI\r\n%define ABI\n%define H (A + B)\n%define A 30\n%define B "
         "44\n%endif\n%ifndef ABI\n%error duplicate\n%endif\nmov eax, H ; H\n",

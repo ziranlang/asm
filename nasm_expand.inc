@@ -30,7 +30,7 @@ typedef struct NasmDef {
   char name[];
 } NasmDef;
 
-enum { NASM_DEFINE = 1, NASM_MACRO = 2, NASM_BOUNDARY = 4 };
+enum { NASM_DEFINE = 1, NASM_MACRO = 2, NASM_BOUNDARY = 4, NASM_STRING = 8, NASM_END = 16 };
 
 typedef struct {
   NasmDef *table[1024];
@@ -334,6 +334,16 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
    * punctuation and quoted text. Do not split a token at a macro initial. */
   const char *start = p;
   while (*p) {
+    if (!call) {
+      /* Skip operands and punctuation until a possible definition or a
+       * string. A matching initial inside a token cannot start a name. */
+      while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_STRING | NASM_END))) {
+        ++p;
+      }
+      if (!*p) {
+        break;
+      }
+    }
     const char *q = p + 1, *value = NULL;
     char number[40];
     size_t n = 0;
@@ -367,19 +377,21 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
       value = index ? call->args[index - 1] : number;
       n = strlen(value);
     } else if (!call) {
-      const char *end = nasm_token(p);
-      if (end != p) {
-        q = end;
-        if (s->initial[(unsigned char)*p] & NASM_DEFINE) {
-          NasmDef *d = *nasm_lookup(s, p, (size_t)(q - p), 0);
-          if (d) {
-            if (++s->steps > GAS_STEPS || !gas_append(b, start, p - start) ||
-                !nasm_subst(s, b, d->value, NULL, depth + 1)) {
-              return 0;
-            }
-            start = q;
-          }
+      if (p != start) {
+        const char *stop = nasm_token(p - 1);
+        if (stop > p) {
+          p = stop;
+          continue;
         }
+      }
+      q = nasm_token(p);
+      NasmDef *d = *nasm_lookup(s, p, (size_t)(q - p), 0);
+      if (d) {
+        if (++s->steps > GAS_STEPS || !gas_append(b, start, p - start) ||
+            !nasm_subst(s, b, d->value, NULL, depth + 1)) {
+          return 0;
+        }
+        start = q;
       }
     }
     if (value) {
@@ -655,7 +667,7 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
     if (active && !call &&
         !(s->initial[(unsigned char)*line] & (NASM_MACRO | NASM_BOUNDARY))) {
       for (;;) {
-        while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_BOUNDARY))) {
+        while (!(s->initial[(unsigned char)*p] & (NASM_DEFINE | NASM_BOUNDARY | NASM_END))) {
           ++p;
         }
         /* A definition such as __OUTPUT_FORMAT__ cannot expand inside
@@ -784,7 +796,9 @@ static int nasm_expand_headers(NasmHeaders *headers, const char *text, size_t le
                                const ZiranAsmIncludes *includes, ZiranNasmRead read,
                                char **out, char *error, size_t capacity) {
   NasmState s = {0};
-  s.initial[0] = s.initial[':'] = s.initial['%'] = NASM_BOUNDARY;
+  s.initial[0] = NASM_END;
+  s.initial[':'] = s.initial['%'] = NASM_BOUNDARY;
+  s.initial['\''] = s.initial['"'] = s.initial['`'] = NASM_STRING;
   s.headers = headers;
   s.includes = includes;
   s.path = includes ? includes->path : NULL;
