@@ -390,7 +390,24 @@ static int packed_words(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int wide_products(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 4 && !count);
+  assert(s[0].op == ZIRAN_ASM_LOAD && s[1].op == ZIRAN_ASM_PRODUCT &&
+         s[1].reg == ZIRAN_ASM_TEMP && s[1].width == 64 && !s[1].condition);
+  assert(s[2].op == ZIRAN_ASM_PRODUCT && s[2].reg == 16 && s[2].width == 8 &&
+         s[2].condition == ZIRAN_ASM_SIGNED);
+  return 1;
+}
+
 int main(void) {
+  const char *wide_mul = "global main\nmain: mul qword [rsp]\nimul ah\nret\n";
+  ZiranAsmUnit mul_unit = {21, NULL, wide_products};
+  assert(!ziran_asm_unit_x86_64(wide_mul, strlen(wide_mul), 1, &mul_unit, NULL, 0));
+  mul_unit.version = 22;
+  assert(ziran_asm_unit_x86_64(wide_mul, strlen(wide_mul), 1, &mul_unit, NULL, 0));
   const char *words = "global main\nmain: pshuflw xmm2,[rsp],27\npmullw "
                       "xmm2,xmm1\npsraw xmm2,6\npackuswb xmm2,xmm2\nret\n";
   ZiranAsmUnit words_unit = {20, NULL, packed_words};

@@ -508,8 +508,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
                               .reg = dst.reg,
                               .condition = dst.reg ? 0 : ZIRAN_ASM_SIGNED | src.width});
     }
+    int product = p->flow->unit && p->flow->unit->version >= 22 &&
+                  (!strcmp(op, "mul") || !strcmp(op, "imul"));
     if (p->flow->unit && p->flow->unit->version >= 4 && n == 1 &&
-        (!strcmp(op, "div") || (signed_ops && !strcmp(op, "idiv")))) {
+        (product || !strcmp(op, "div") || (signed_ops && !strcmp(op, "idiv")))) {
       Operand x = v[0];
       if (x.kind == MEM) {
         Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
@@ -519,10 +521,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
         x = tmp;
       } else if (x.kind != REG || (unsigned)x.reg >= (x.width == 8 ? 20u : 16u) ||
                  (x.width != 8 && x.width != 16 && x.width != 32 && x.width != 64)) {
-        return as_fail(a, "unsupported IR divisor");
+        return as_fail(a, "unsupported IR multiplicative operand");
       }
       return flow_step(
-          a, (ZiranAsmStep64){.op = ZIRAN_ASM_DIV,
+          a, (ZiranAsmStep64){.op = product ? ZIRAN_ASM_PRODUCT : ZIRAN_ASM_DIV,
                               .reg = x.reg,
                               .width = x.width,
                               .condition = *op == 'i' ? ZIRAN_ASM_SIGNED : 0});

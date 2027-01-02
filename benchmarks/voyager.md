@@ -202,3 +202,11 @@ Both reported 12,580 KiB via wait4, which can include the launcher peak.
 With a constant initial register instead, the plain optimizer reduced the
 whole program to a 248-byte image. The compact image took 13,172 bytes.
 Instruction count alone cannot predict which layout gives the smaller file.
+
+With compiler 49472321 and ASM 6100e2f, two five-build batches on the
+production C path had medians of 666 ms / 77,340 KiB and 650 ms / 76,012 KiB.
+The first batch ranged from 594 to 2,720 ms, the second from 633 to 698 ms.
+Only the first warm-up rebuilt the SDK. All measured images retained digest
+prefix f209af3258037415, 1,979,264 bytes, 179 functions and 87,195 instructions.
+Both passed the independent checker. The second passed the Linux version,
+help, about, file and exports comparisons. These runs do not measure direct IR.
