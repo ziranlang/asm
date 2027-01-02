@@ -493,6 +493,29 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
   }
 
+  if (!wide && version >= 46 && a32_in(A32_PARALLEL, op)) {
+    if (n != 3) {
+      return 0;
+    }
+    int d = a32_reg(v[0]), x = a32_reg(v[1]), y = a32_reg(v[2]);
+    if (d < 0 || d >= 13 || x < 0 || x >= 13 || y < 0 || y >= 13) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_OR;
+    r->width = 32;
+    r->dst = d;
+    r->left = x;
+    r->operand = y;
+    r->transform = ZIRAN_ARM_SEL;
+    if (strcmp(op, "sel")) {
+      a32_lanes f = a32_lane_form(op);
+      r->transform = ZIRAN_ARM_LANES | (f.sign ? ZIRAN_ARM_LANE_SIGNED : 0) |
+                     (f.half ? ZIRAN_ARM_LANE_HALF : 0) | (f.sat ? ZIRAN_ARM_LANE_SAT : 0) |
+                     (f.width == 16 ? ZIRAN_ARM_LANE_16 : 0) |
+                     (f.sub ? ZIRAN_ARM_LANE_SUB : 0) | (f.cross ? ZIRAN_ARM_LANE_CROSS : 0);
+    }
+    return 1;
+  }
   if (!wide && version >= 41 && a32_in("pkhbt pkhtb", op)) {
     int top = op[3] == 't';
     unsigned shift;
@@ -819,10 +842,21 @@ static int arm_ir32(const char *source, size_t length, const ZiranAsmUnit *unit,
       }
       continue;
     }
+    if (unit->version >= 46 && !strncmp(l->op, "it", 2)) {
+      if (l->close || l->write || !a32_it_block(&s, l, l->op)) {
+        goto done;
+      }
+      continue;
+    }
     ZiranArmStep *r = rows + count++;
     r->line = line;
     if (l->close || l->write ||
         !arm_ir_step(r, l->op, l->arg, l->count, 0, unit->version, l->thumb)) {
+      goto done;
+    }
+    if (s.left && (r->op == ZIRAN_ASM_RETURN ||
+                   (r->op == ZIRAN_ASM_JUMP && r->width) ||
+                   arm_ir_predicate(s.it[--s.left]) != r->predicate)) {
       goto done;
     }
     if (r->op == ZIRAN_ASM_JUMP) {
@@ -833,7 +867,7 @@ static int arm_ir32(const char *source, size_t length, const ZiranAsmUnit *unit,
       r->operand = dest;
     }
   }
-  if (!count) {
+  if (!count || s.left) {
     goto done;
   }
   for (unsigned i = 0; i < count; i++) {
@@ -941,7 +975,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 44) {
+  if (!unit || unit->version > 46) {
     return 0;
   }
   if (error && capacity) {

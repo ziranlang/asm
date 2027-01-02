@@ -4,6 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_lanes(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                     unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && bits == 32 && n == 6);
+  for (unsigned i = 0; i < 4; ++i) {
+    assert(rows[i].op == ZIRAN_ASM_OR && rows[i].width == 32);
+    assert(rows[i].dst == 0 && rows[i].left == 1 && rows[i].operand == 2);
+  }
+  assert(rows[0].transform == (ZIRAN_ARM_LANES | ZIRAN_ARM_LANE_SIGNED));
+  assert(rows[1].transform ==
+         (ZIRAN_ARM_LANES | ZIRAN_ARM_LANE_HALF | ZIRAN_ARM_LANE_SUB |
+          ZIRAN_ARM_LANE_CROSS | ZIRAN_ARM_LANE_16));
+  assert(rows[2].transform ==
+         (ZIRAN_ARM_LANES | ZIRAN_ARM_LANE_SAT | ZIRAN_ARM_LANE_16));
+  assert(rows[3].transform == ZIRAN_ARM_SEL && rows[3].predicate == 1);
+  return 1;
+}
+
 static int arm_dsp_words(void *context, const ZiranArmStep *rows, size_t n,
                          unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -1839,8 +1857,24 @@ int main(void) {
       assert(ziran_asm_direct_file(dsp, strlen(dsp), 0, &input, &shifted, arm_dsp_words,
                                    problem, sizeof problem));
       assert(received == 1);
+      const char *packed = "main: sadd8 r0,r1,r2\nuhasx r0,r1,r2\n"
+                           "uqadd16 r0,r1,r2\nit ne\nselne r0,r1,r2\nbx lr\n";
+      received = 0;
+      shifted.version = 45;
+      assert(!ziran_asm_direct_file(packed, strlen(packed), 0, &input, &shifted,
+                                    arm_lanes, problem, sizeof problem));
+      shifted.version = 46;
+      assert(ziran_asm_direct_file(packed, strlen(packed), 0, &input, &shifted,
+                                   arm_lanes, problem, sizeof problem));
+      assert(received == 1);
     }
-    const char *invalid[] = {"mrs r0,cpsr\nbx lr\n",
+    const char *invalid[] = {"it ne\nseleq r0,r1,r2\nbx lr\n",
+                             "it eq\n",
+                             "it eq\nit ne\nselne r0,r1,r2\n",
+                             "sel r0,r1,pc\nbx lr\n",
+                             "uqadd8 r0,r1,#1\nbx lr\n",
+                             "shsax r1,r2\nbx lr\n",
+                             "mrs r0,cpsr\nbx lr\n",
                              "msr apsr_nzcvq,#1\nbx lr\n",
                              "smlabb r0,r1,r2\nbx lr\n",
                              "smlaltt r0,r0,r1,r2\nbx lr\n",

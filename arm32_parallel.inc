@@ -7,6 +7,19 @@
   A32_LANES("s")                                                                       \
   A32_LANES("u") A32_LANES("sh") A32_LANES("uh") A32_LANES("q") A32_LANES("uq") "sel"
 
+typedef struct {
+  int sign, half, sat, width, cross, sub;
+} a32_lanes;
+
+/* Both emitters have already checked membership in A32_PARALLEL. */
+static a32_lanes a32_lane_form(const char *op) {
+  int half = op[1] == 'h';
+  const char *kind = op + 1 + (half || op[1] == 'q');
+  return (a32_lanes){op[0] != 'u', half, op[0] == 'q' || op[1] == 'q',
+                     strchr(kind, '8') ? 8 : 16, a32_in("asx sax", kind),
+                     !strncmp(kind, "sub", 3) || !strcmp(kind, "asx")};
+}
+
 static int a32_parallel(a32_state *s, const char *op, char **a, int count) {
   if (count != 3) {
     return 0;
@@ -24,16 +37,15 @@ static int a32_parallel(a32_state *s, const char *op, char **a, int count) {
     }
     return a32_emit(s, "r%d=h;", d);
   }
-  int sign = op[0] != 'u', half = op[1] == 'h', sat = op[0] == 'q' || op[1] == 'q';
-  const char *kind = op + 1 + (half || op[1] == 'q');
-  int cross = a32_in("asx sax", kind), width = strchr(kind, '8') ? 8 : 16;
+  a32_lanes form = a32_lane_form(op);
+  int sign = form.sign, half = form.half, sat = form.sat, width = form.width;
   unsigned mask = (1u << width) - 1, bias = sign ? 1u << (width - 1) : 0;
   if (!half && !sat) {
     A32_OUT("ge=0;");
   }
   for (int shift = 0; shift < 32; shift += width) {
-    int sub = cross ? (shift == 0) == !strcmp(kind, "asx") : !strncmp(kind, "sub", 3);
-    int other = cross ? 16 - shift : shift;
+    int sub = form.sub ^ (form.cross && shift != 0);
+    int other = form.cross ? 16 - shift : shift;
     A32_OUT("x=(((r%d>>%d)&%u)^%u)-%u;y=(((r%d>>%d)&%u)^%u)-%u;t=x%sy;", lhs, shift,
             mask, bias, bias, rhs, other, mask, bias, bias, sub ? "-" : "+");
     if (half) {

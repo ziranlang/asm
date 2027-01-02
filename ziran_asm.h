@@ -504,6 +504,21 @@ enum {
   ZIRAN_ARM_MSR_NZCVQG
 };
 
+/* Unit v46. ARM32 packed OR rows read left and operand before writing dst.
+ * SEL reads APSR.GE. Other rows combine the LANES marker with these bits.
+ * CROSS exchanges the right halfwords and reverses SUB in the high lane.
+ * Plain arithmetic updates GE. HALF and SAT preserve it. */
+enum {
+  ZIRAN_ARM_SEL = 191,
+  ZIRAN_ARM_LANES = 192,
+  ZIRAN_ARM_LANE_SIGNED = 1,
+  ZIRAN_ARM_LANE_HALF = 2,
+  ZIRAN_ARM_LANE_SAT = 4,
+  ZIRAN_ARM_LANE_16 = 8,
+  ZIRAN_ARM_LANE_SUB = 16,
+  ZIRAN_ARM_LANE_CROSS = 32
+};
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

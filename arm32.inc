@@ -1313,6 +1313,25 @@ static int a32_table_branch(a32_state *s, a32_line *l) {
   return slot && a32_emit(s, "abort();\n");
 }
 
+static int a32_it_block(a32_state *s, const a32_line *l, const char *op) {
+  size_t len = strlen(op);
+  if (s->left || len > 5 || l->count != 1) {
+    return 0;
+  }
+  int cc = a32_condition(l->arg[0]);
+  if (cc < 0 || cc == 14) {
+    return 0;
+  }
+  for (size_t i = 1; i < len; i++) {
+    if (op[i] != 't' && op[i] != 'e') {
+      return 0;
+    }
+    s->it[len - 1 - i] = cc ^ (op[i] == 'e');
+  }
+  s->left = (int)len - 1;
+  return 1;
+}
+
 static int a32_instruction(a32_state *s, a32_line *l) {
   char *op = l->op;
 #ifdef ZIRAN_ASM_ARM32_VECTOR
@@ -1335,21 +1354,7 @@ static int a32_instruction(a32_state *s, a32_line *l) {
     op[len] = 0;
   }
   if (!strncmp(op, "it", 2)) {
-    if (s->left || len > 5 || l->count != 1) {
-      return 0;
-    }
-    int cc = a32_condition(l->arg[0]);
-    if (cc < 0 || cc == 14) {
-      return 0;
-    }
-    for (size_t i = 1; i < len; i++) {
-      if (op[i] != 't' && op[i] != 'e') {
-        return 0;
-      }
-      s->it[len - 1 - i] = cc ^ (op[i] == 'e');
-    }
-    s->left = (int)len - 1;
-    return 1;
+    return a32_it_block(s, l, op);
   }
   int cc = 14;
   if (len > 2 &&
