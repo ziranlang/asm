@@ -45,6 +45,30 @@ static int shared_arm(SharedBody *s, size_t start) {
   return 1;
 }
 
+/* Choose widths while interning, so the arm knows each offset and needs
+ * no runtime width tag. Preserve unsigned 64-bit arithmetic after loading. */
+static int shared_immediate(SharedBody *s, uint64_t value, unsigned off, char *buf,
+                            size_t capacity) {
+  unsigned width = value <= UINT16_MAX ? 2 : value <= UINT32_MAX ? 4 : 8;
+  snprintf(buf, capacity, "((unsigned long long)GET%u(rows,at+%u))", width * 8, off);
+  return shared_word(&s->rows, value, width);
+}
+
+/* The lane helpers receive the same register-file indices as direct z[]
+ * accesses. Keep their other arguments (element and vector widths) fixed. */
+static size_t shared_vector_prefix(const char *p) {
+  if (!strncmp(p, "z[", 2)) {
+    return 2;
+  }
+  if (!strncmp(p, "write_lanes(", 12)) {
+    return 12;
+  }
+  if (!strncmp(p, "read_lanes(", 11) && p[11] && p[12] == ',') {
+    return 13;
+  }
+  return 0;
+}
+
 /* Only inspect compiler-owned spellings, never user text. Registers and
  * literals become parameters. Keep the type of each expression unchanged. */
 static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
@@ -69,7 +93,24 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
   while (*p) {
     unsigned off = (unsigned)(s->rows.len - start - 2);
     char buf[96];
-    if (!strncmp(p, "goto L", 6)) {
+    size_t prefix = shared_vector_prefix(p);
+    if (prefix && isdigit((unsigned char)p[prefix])) {
+      char *end;
+      unsigned long index = strtoul(p + prefix, &end, 10);
+      if (!gas_append(&s->text, p, prefix)) {
+        return 0;
+      }
+      p += prefix;
+      /* Leave the eight MMX slots above 255 as constants. */
+      if (index > UINT8_MAX) {
+        continue;
+      }
+      if (!shared_word(&s->rows, index, 1)) {
+        return 0;
+      }
+      snprintf(buf, sizeof buf, "rows[at+%u]", off);
+      p = end;
+    } else if (!strncmp(p, "goto L", 6)) {
       unsigned id = (unsigned)strtoul(p + 6, &p, 10);
       uint32_t patch[2] = {(uint32_t)s->rows.len, id};
       if (!id || id > a->nsym ||
@@ -95,10 +136,9 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
       unsigned id = (unsigned)strtoul(p + 2, &p, 10);
       uint64_t value;
       if (!id || id > a->nsym || !lower_symbol_address(a, a->symbols[id - 1], &value) ||
-          !shared_word(&s->rows, value, 8)) {
+          !shared_immediate(s, value, off, buf, sizeof buf)) {
         return 0;
       }
-      snprintf(buf, sizeof buf, "GET64(rows,at+%u)", off);
     } else if (isdigit((unsigned char)*p)) {
       char *end;
       unsigned long long value = strtoull(p, &end, 0);
@@ -109,11 +149,10 @@ static int shared_fragment(Assembler *a, SharedBody *s, char *p) {
         p = end;
         continue;
       }
-      if (!shared_word(&s->rows, value, 8)) {
+      if (!shared_immediate(s, value, off, buf, sizeof buf)) {
         return 0;
       }
       p = end + 3;
-      snprintf(buf, sizeof buf, "GET64(rows,at+%u)", off);
     } else {
       if (!gas_append(&s->text, p++, 1)) {
         return 0;

@@ -39,6 +39,40 @@ expected: dd {count * (count + 1) // 2 + 1}
                 [start + body + end, 'global add_one\nadd_one: inc eax\nret\n'], 73)
         assert (work / 'program.zx').stat().st_size < 200000
 
+        # Force the shared path and cross both immediate-width boundaries.
+        # Check full-width results and vary the vector source and destination.
+        vectors = '''global main
+main:
+    mov rax,65535
+    mov rdx,65536
+    inc rax
+    cmp rax,rdx
+    jne failed
+    mov rax,0xffffffff
+    mov rdx,0x100000000
+    inc rax
+    cmp rax,rdx
+    jne failed
+    mov eax,17
+    movd xmm1,eax
+    mov eax,23
+    movd xmm12,eax
+    paddd xmm12,xmm1
+    paddd xmm1,xmm12
+    movd eax,xmm1
+    cmp eax,57
+    jne failed
+    movd eax,xmm12
+    cmp eax,40
+    jne failed
+    ret
+failed:
+    xor eax,eax
+    ret
+'''
+        compare(api, work, 'shared vector operands and immediate widths',
+                [vectors, 'global filler\nfiller:\n' + body + 'ret\n'], 40)
+
         # No stack, helpers or indirect targets. Exercise a backwards edge,
         # a full-width constant, and arithmetic on every pass.
         source = work / 'loop.s'
