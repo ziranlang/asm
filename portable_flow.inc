@@ -114,6 +114,46 @@ static int flow_compound(Assembler *a, const char *op, Operand d, Operand s) {
   return as_fail(a, "unsupported IR compound operation");
 }
 
+/* Normalize three-operand IMUL to a source move and a multiply. Only the
+ * immediate remains to be read, so replacing the destination is safe. */
+static int flow_imul(Assembler *a, Operand *v, int n) {
+  Operand d = v[0], x = v[1];
+  if (d.kind != REG || (unsigned)d.reg >= 16 ||
+      (d.width != 16 && d.width != 32 && d.width != 64) ||
+      (n == 3 && (v[2].kind != IMM || v[2].symbol)) ||
+      (x.kind == REG && ((unsigned)x.reg >= 16 || x.width != d.width)) ||
+      (x.kind == MEM && x.width && x.width != d.width) ||
+      (x.kind != MEM && x.kind != REG && (n != 2 || x.kind != IMM || x.symbol))) {
+    return as_fail(a, "unsupported IR multiply operands");
+  }
+  if (x.kind == MEM) {
+    Operand target = d;
+    if (n == 2) {
+      target.reg = ZIRAN_ASM_TEMP;
+    }
+    if (!flow_memory(a, "mov", target, x)) {
+      return 0;
+    }
+    x = target;
+  }
+  if (n == 3) {
+    if (d.reg != x.reg && !flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_MOV,
+                                                         .reg = d.reg,
+                                                         .width = d.width,
+                                                         .operand = x.reg})) {
+      return 0;
+    }
+    x = v[2];
+  }
+  ZiranAsmStep64 step = {
+      .op = ZIRAN_ASM_IMUL, .reg = d.reg, .width = d.width, .operand = x.reg};
+  if (x.kind == IMM) {
+    step.reg |= ZIRAN_ASM_IMMEDIATE;
+    step.operand = (uint64_t)x.value;
+  }
+  return flow_step(a, step);
+}
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal) {
@@ -124,6 +164,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 5 && (n == 2 || n == 3) &&
+        !strcmp(op, "imul")) {
+      return flow_imul(a, v, n);
+    }
     if (p->flow->unit && p->flow->unit->version >= 4 && n == 1 && !strcmp(op, "div")) {
       Operand x = v[0];
       if (x.kind == MEM) {

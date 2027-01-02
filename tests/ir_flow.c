@@ -161,7 +161,26 @@ static int divisions(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int products(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                    const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 6 && !count);
+  assert(s[0].op == ZIRAN_ASM_MOV && s[0].reg == 0 && s[0].operand == 1);
+  assert(s[1].op == ZIRAN_ASM_IMUL && s[1].operand == 7 && s[1].width == 64);
+  assert(s[2].op == ZIRAN_ASM_LOAD && s[3].op == ZIRAN_ASM_IMUL &&
+         s[3].operand == ZIRAN_ASM_TEMP);
+  assert(s[4].op == ZIRAN_ASM_IMUL && s[4].operand == 2);
+  return 1;
+}
+
 int main(void) {
+  const char *mul =
+      "global main\nmain: imul rax,rcx,7\nimul eax,[rsp-4]\nimul ax,dx\nret\n";
+  ZiranAsmUnit product = {4, NULL, products};
+  assert(!ziran_asm_unit_x86_64(mul, strlen(mul), 1, &product, NULL, 0));
+  product.version = 5;
+  assert(ziran_asm_unit_x86_64(mul, strlen(mul), 1, &product, NULL, 0));
   const char *divide = "global main\nmain: div rcx\ndiv ch\ndiv dword [rsp-4]\nret\n";
   ZiranAsmUnit divided = {3, NULL, divisions};
   assert(!ziran_asm_unit_x86_64(divide, strlen(divide), 1, &divided, NULL, 0));
