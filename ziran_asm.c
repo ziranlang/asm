@@ -1968,6 +1968,21 @@ static int as_path_suffix(const char *path, const char *suffix) {
   return n >= m && !memcmp(path + n - m, suffix, m);
 }
 
+typedef enum { ASM_X86, ASM_ARM, ASM_AARCH64 } AsmArchitecture;
+
+static AsmArchitecture as_architecture(const ZiranAsmIncludes *includes) {
+  const char *path = includes ? includes->path : NULL;
+  if (path &&
+      (as_path_suffix(path, ".aarch64.s") || as_path_suffix(path, ".arm64.s"))) {
+    return ASM_AARCH64;
+  }
+  if (path && (as_path_suffix(path, ".arm.s") || as_path_suffix(path, ".arm32.s") ||
+               as_path_suffix(path, ".armv7.s"))) {
+    return ASM_ARM;
+  }
+  return ASM_X86;
+}
+
 ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int intel,
                                        const ZiranAsmIncludes *includes, char **program,
                                        char *error, size_t capacity) {
@@ -1975,15 +1990,12 @@ ZIRAN_ASM_API int ziran_asm_lower_file(const char *source, size_t length, int in
     return 0;
   }
   *program = NULL;
-  if (includes && includes->path) {
-    const char *path = includes->path;
-    if (as_path_suffix(path, ".aarch64.s") || as_path_suffix(path, ".arm64.s")) {
-      return ziran_asm_lower_aarch64(source, length, program, error, capacity);
-    }
-    if (as_path_suffix(path, ".arm.s") || as_path_suffix(path, ".arm32.s") ||
-        as_path_suffix(path, ".armv7.s")) {
-      return ziran_asm_lower_arm(source, length, program, error, capacity);
-    }
+  AsmArchitecture arch = as_architecture(includes);
+  if (arch == ASM_AARCH64) {
+    return ziran_asm_lower_aarch64(source, length, program, error, capacity);
+  }
+  if (arch == ASM_ARM) {
+    return ziran_asm_lower_arm(source, length, program, error, capacity);
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, program, intel,
                      includes, NULL);
@@ -2022,12 +2034,27 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
 ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int intel,
                                         const ZiranAsmUnit *unit, char *error,
                                         size_t capacity) {
+  return ziran_asm_unit_file(source, length, intel, NULL, unit, error, capacity);
+}
+
+ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int intel,
+                                      const ZiranAsmIncludes *includes,
+                                      const ZiranAsmUnit *unit, char *error,
+                                      size_t capacity) {
+  AsmArchitecture arch = as_architecture(includes);
+  if (arch != ASM_X86) {
+    if (error && capacity) {
+      snprintf(error, capacity, "direct IR unavailable for %s",
+               arch == ASM_ARM ? "ARM32" : "AArch64");
+    }
+    return 0;
+  }
   if (!unit || (!unit->version || unit->version > 27) || !unit->emit) {
     return 0;
   }
   ZiranAsmFlow64 wide = {.version = 3};
-  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
-                     &(AsmSink){.wide = &wide, .unit = unit});
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel,
+                     includes, &(AsmSink){.wide = &wide, .unit = unit});
 }
 
 #include "nasm_link.inc"

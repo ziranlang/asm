@@ -388,6 +388,13 @@ typedef struct {
               size_t sections);
 } ZiranAsmUnit;
 
+/* Direct single-source lowering uses the same architecture selection and
+ * include origins as lower_file. Unsupported architectures fail before emit. */
+ZIRAN_ASM_API int ziran_asm_unit_file(const char *source, size_t length, int intel,
+                                      const ZiranAsmIncludes *includes,
+                                      const ZiranAsmUnit *unit, char *error,
+                                      size_t capacity);
+
 ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int intel,
                                         const ZiranAsmUnit *unit, char *error,
                                         size_t capacity);

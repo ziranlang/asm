@@ -641,10 +641,22 @@ int main(void) {
     fprintf(stderr, "%s\n", problem);
   }
   assert(units == 1);
+  const char *paths[] = {"main.arm.s",     "main.armv7.s", "main.arm32.s",
+                         "main.aarch64.s", "main.arm64.s", "main.s"};
+  for (int i = 0; i < 6; ++i) {
+    ZiranAsmIncludes input = {.path = paths[i]};
+    int result = ziran_asm_unit_file(layout, strlen(layout), 0, &input, &unit, problem,
+                                     sizeof problem);
+    assert(result == (i == 5));
+    if (!result) {
+      assert(strstr(problem, i < 3 ? "ARM32" : "AArch64"));
+    }
+  }
+  assert(units == 2);
   const char *unknown = ".text\n.globl main\nmain: movl absent(%rip),%eax\nret\n";
   assert(!ziran_asm_unit_x86_64(unknown, strlen(unknown), 0, &unit, problem,
                                 sizeof problem));
-  assert(units == 1);
+  assert(units == 2);
   const char *local = "global main\nmain: call helper\nret\nhelper: call main\nret\n";
   const char *missing = "global main\nmain: call missing\nret\n";
   const char *last = "global main\nmain: call main\n";
