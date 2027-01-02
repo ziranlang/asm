@@ -235,34 +235,35 @@ static int nasm_eval(const char *p, int64_t *value) {
 /* Keep body ranges in the input for the lifetime of this translation unit. */
 static char *nasm_lines(char *src) {
   /* Classify whitespace once per input. High bytes follow the active locale. */
+  enum { SPACE = 1, END, COMMENT, QUOTE };
   unsigned char special[256] = {
-      [0] = 1,    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['\f'] = 1,
-      ['\v'] = 1, [';'] = 1, ['\''] = 1, ['"'] = 1,  ['`'] = 1};
+      [0] = END,      [' '] = SPACE, ['\t'] = SPACE, ['\r'] = SPACE,
+      ['\n'] = END,   ['\f'] = SPACE, ['\v'] = SPACE, [';'] = COMMENT,
+      ['\''] = QUOTE, ['"'] = QUOTE, ['`'] = QUOTE};
   for (unsigned i = 128; i < 256; ++i) {
-    special[i] = !!isspace(i);
+    special[i] = isspace(i) ? SPACE : 0;
   }
   char *dst = src;
   while (*src) {
     char *line = dst;
+    while (special[(unsigned char)*src] == SPACE) {
+      ++src;
+    }
     for (;;) {
-      unsigned char c;
-      while (!special[c = (unsigned char)*src]) {
+      unsigned char kind;
+      while (!(kind = special[(unsigned char)*src])) {
         *dst++ = *src++;
       }
-      if (!c || c == '\n') {
-        break;
-      }
-      if (c == ';') {
-        src += strcspn(src, "\n");
-        break;
-      }
-      if (!nasm_is_quote(*src)) {
+      if (kind == SPACE) {
         do {
           ++src;
-        } while (*src == ' ' || *src == '\t');
-        if (dst != line && dst[-1] != ' ') {
-          *dst++ = ' ';
-        }
+        } while (special[(unsigned char)*src] == SPACE);
+        *dst++ = ' ';
+      } else if (kind == END) {
+        break;
+      } else if (kind == COMMENT) {
+        src += strcspn(src, "\n");
+        break;
       } else {
         const char *end = nasm_quote(src);
         if (!end) {

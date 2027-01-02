@@ -88,6 +88,9 @@ int main(int argc, char **argv) {
     return !ok;
   }
   check_runs();
+  check("\v \t\f\r\n\t ; blank\r\n \r\tmov\f \v eax,\t \r1 \f; first\n"
+        "\tdb \t' ;  ',\v`a  b`\r\n\v\t ",
+        "mov eax, 1\ndb ' ;  ', `a  b`\n");
   check("", "");
   check(
       "  mov eax,1 ; plain\n%define K 42\n%macro emit 0\nmov ebx,K\n%endmacro\n"
