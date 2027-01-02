@@ -9,7 +9,7 @@ for name in encoding expand nasm_expand x87 evex half vex_extra system x87_extra
   "$cc" "$@" "tests/$name.c" -o "$tmp/$name"
   "$tmp/$name"
 done
-for name in nasm_lower xop mvex seh branch vector_alternates; do
+for name in nasm_lower ir_flow xop mvex seh branch vector_alternates; do
   "$cc" "$@" "tests/$name.c" ziran_asm.c ../elf/ziran_elf.c -lm -o "$tmp/$name"
   "$tmp/$name"
 done
