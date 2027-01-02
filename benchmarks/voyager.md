@@ -81,3 +81,25 @@ The independent image checker and Voyager Linux reference checks passed.
 Seven launches after warm-up with isolated home and XDG directories gave
 medians of 19.93 ms for `--version` and 49.26 ms for `--headless --text
 voyager://about`. No paired launch baseline was collected in this run.
+
+## Direct scalar image verification and NASM parsing
+
+The ASM tree through `36e3f1d` includes the in-place NASM parser change in
+`4c283b7`. The compiler through `fa26cf75` links typed bodies with register
+producers and validates scalar operands before folding. Voyager still uses
+its generated C path. The separate direct tests cover 68 scalar programs
+in GNU and NASM syntax, each with a direct and a mixed wrapper.
+
+| Batch | Full builds in milliseconds | Largest process peak in KiB |
+| --- | --- | --- |
+| 1 | 775, 596, 566, 568, 591 | 79900, 79180, 80240, 79252, 80032 |
+| 2 | 606, 562, 609, 540, 527 | 80892, 81400, 80188, 80980, 81440 |
+| 3 | 623, 572, 590, 529, 524 | 79948, 79908, 80808, 82056, 81880 |
+
+An intervening batch rebuilt the SDK during measurement and was excluded.
+The shared checkout changed between batches. The medians of batch medians
+were 572 ms and 80,808 KiB, versus the 625 ms and 79,792 KiB baseline.
+This is an observed 1.09× ratio with a 1.3% higher peak. It does not isolate
+an individual change. All accepted images retained the 1,976,920-byte size
+and `bb7747b2fb2e112b` digest prefix. All 63 units reached linkage in the
+strict Linux integration test. The complete saved image passed its checks.
