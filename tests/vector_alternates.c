@@ -9,7 +9,8 @@ static void check(const char *source, const char *bytes, size_t n) {
   unsigned char *object;
   size_t size;
   char error[256];
-  int ok = ziran_asm_x86_64(source, strlen(source), &object, &size, error, sizeof error);
+  int ok =
+      ziran_asm_x86_64(source, strlen(source), &object, &size, error, sizeof error);
   if (!bytes) {
     assert(!ok && !object && !size);
     return;
@@ -133,6 +134,8 @@ int main(void) {
   INTEL("vmovsd xmm10,[r12+128]", "\xc4\x41\x7b\x10\x94\x24\x80\x00\x00\x00");
   INTEL("vmovss [r13-4],xmm9", "\xc4\x41\x7a\x11\x4d\xfc");
   BAD("movss xmm1,qword ptr [r12]");
+  BAD("vmovsd dword ptr [r13-4],xmm9");
+  BAD("vmovss xmm1,xmm2");
   BAD("movsd xmm1,xmm2,xmm3");
   BAD("vmovsd xmm1,xmm2,xmm3,xmm4");
   INTEL("movsd.store xmm1,xmm2", "\xf2\x0f\x11\xd1");
