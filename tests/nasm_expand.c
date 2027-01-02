@@ -15,6 +15,31 @@ static void check(const char *text, const char *expected) {
   free(out);
 }
 
+static const char *collect(void *context, char *line) {
+  static const char *expected[] = {"global main", "ExTeRn helper", "global extra"};
+  unsigned *count = context;
+  assert(*count < 3 && !strcmp(line, expected[*count]));
+  ++*count;
+  line[0] = '!';
+  return NULL;
+}
+
+static void check_runs(void) {
+  const char text[] = "mov eax,1\ninc eax\nglobal main\nmain:\nmov ebx,2\nExTeRn helper\n"
+                      "%define K 42\nmov ecx,K\n%macro emit 0\nglobal extra\nextra: nop\n"
+                      "%endmacro\nmov edi,3\nemit\n%if 0\nskip\n%endif\nmov esi,4\nret";
+  const char expected[] = "mov eax,1\0inc eax\0!lobal main\0main:\0mov ebx,2\0!xTeRn helper\0"
+                          "mov ecx,42\0mov edi,3\0!lobal extra\0extra:\0nop\0mov esi,4\0ret\0";
+  unsigned count = 0;
+  NasmStatements list = {.context = &count, .declare = collect};
+  char error[128], *out = NULL;
+  assert(nasm_expand_headers(NULL, text, sizeof text - 1, NULL, NULL, &list, &out,
+                             error, sizeof error));
+  assert(!list.error && count == 3 && list.length == sizeof expected - 1);
+  assert(!memcmp(out, expected, sizeof expected));
+  free(out);
+}
+
 int main(int argc, char **argv) {
   (void)argv;
   for (unsigned i = 0; i < 256; ++i) {
@@ -62,6 +87,7 @@ int main(int argc, char **argv) {
     free(out);
     return !ok;
   }
+  check_runs();
   check("", "");
   check(
       "  mov eax,1 ; plain\n%define K 42\n%macro emit 0\nmov ebx,K\n%endmacro\n"

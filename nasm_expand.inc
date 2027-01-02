@@ -688,7 +688,7 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
   unsigned level = 0;
   int active = 1;
   GasBuffer params = {0}, expanded = {0};
-  const char *line = "";
+  const char *line = "", *plain = NULL;
   while (p < end) {
     line = p;
     if (++s->steps > GAS_STEPS) {
@@ -720,13 +720,30 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
       }
       if (!*p) {
         ++p;
-        size_t start = s->output.len;
-        if (!gas_append(&s->output, line, p - line)) {
+        /* The linker uses the same NUL separators as normalized input.
+         * Copy a run in one append, stopping at declarations because the
+         * declaration collector edits its own copy of the statement. */
+        if (!plain) {
+          plain = line;
+        }
+        unsigned first = (unsigned char)*line | 32u;
+        if (s->statements && p < end && first != 'g' && first != 'e' &&
+            (size_t)(p - plain) < GAS_BYTES - s->output.len) {
+          continue;
+        }
+        if (!gas_append(&s->output, plain, p - plain)) {
           goto fail;
         }
-        nasm_finish_line(s, start);
+        plain = NULL;
+        nasm_finish_line(s, s->output.len - (p - line));
         continue;
       }
+    }
+    if (plain) {
+      if (!gas_append(&s->output, plain, line - plain)) {
+        goto fail;
+      }
+      plain = NULL;
     }
     p = gas_next(p);
     params.len = expanded.len = 0;
