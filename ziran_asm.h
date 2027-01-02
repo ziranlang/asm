@@ -414,6 +414,11 @@ enum { ZIRAN_ARM_SET_FLAGS = 1, ZIRAN_ARM_INVERT_RIGHT = 2 };
  * divisors produce zero and signed minimum divided by -1 wraps to minimum. */
 enum { ZIRAN_ARM_SIGNED_DIV = 4 };
 
+/* Unit v33. Field transforms take a register or immediate in the low word
+ * and three bytes (source offset, destination offset, width) above it.
+ * MOV replaces the register. OR keeps left outside the destination field. */
+enum { ZIRAN_ARM_FIELD_U = 136, ZIRAN_ARM_FIELD_S };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

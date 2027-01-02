@@ -4,6 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_fields(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                      unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u));
+  assert(rows[0].op == ZIRAN_ASM_OR && rows[0].immediate && rows[0].width == bits);
+  assert(rows[0].dst == 1 && rows[0].left == 1 &&
+         rows[0].transform == ZIRAN_ARM_FIELD_U);
+  assert(rows[0].operand == (UINT64_C(16) << 48 | (uint64_t)(bits - 16) << 40 | 42));
+  assert(rows[1].op == ZIRAN_ASM_MOV && rows[1].transform == ZIRAN_ARM_FIELD_S);
+  assert(rows[1].operand == (UINT64_C(5) << 48 | UINT64_C(7) << 32 | 1));
+  return 1;
+}
+
 static int arm_division(void *context, const ZiranArmStep *rows, size_t n,
                         unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -949,7 +962,28 @@ int main(void) {
     assert(ziran_asm_direct_file(division, strlen(division), 0, &input, &shifted,
                                  arm_division, problem, sizeof problem));
     assert(received == 1);
-    const char *invalid[] = {"udiv x0,x1,w2\nret\n",
+    const char *fields = i < 3 ? "main: movt r1,#42\nsbfx r0,r1,#7,#5\nbx lr\n"
+                               : "main: movk x1,#42,lsl #48\nsbfx x0,x1,#7,#5\nret\n";
+    assert(!ziran_asm_direct_file(fields, strlen(fields), 0, &input, &shifted,
+                                  arm_fields, problem, sizeof problem));
+    shifted.version = 33;
+    assert(ziran_asm_direct_file(fields, strlen(fields), 0, &input, &shifted,
+                                 arm_fields, problem, sizeof problem));
+    assert(received == 2);
+    const char *invalid[] = {"movk w0,#1,lsl #32\nret\n",
+                             "movn x0,#1,lsl #4\nret\n",
+                             "movz x0,#65536\nret\n",
+                             "movt r0,#-1\nbx lr\n",
+                             "movw r0,#65536\nbx lr\n",
+                             "bfi r0,r1,#30,#3\nbx lr\n",
+                             "ubfx r0,r1,#0,#0\nbx lr\n",
+                             "bfc r14,#1,#4\nbx lr\n",
+                             "bfm w0,w1,#1,#32\nret\n",
+                             "sbfiz x0,x1,#63,#2\nret\n",
+                             "bfxil x0,w1,#1,#1\nret\n",
+                             "ubfx x0,x1,#0,#0\nret\n",
+                             "bfc x0,#64,#1\nret\n",
+                             "udiv x0,x1,w2\nret\n",
                              "sdiv x30,x1,x2\nret\n",
                              "sdiv x0,x1,#2\nret\n",
                              "udiv r0,r1,r2,lsl #1\nbx lr\n",

@@ -174,6 +174,65 @@ static int arm_ir_extend(ZiranArmStep *r, const char *name, const char *source) 
   return 1;
 }
 
+/* Normalize literal construction and register slices to the same operation.
+ * The old destination is an explicit input for every preserving insert. */
+static int arm_ir_field(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
+  if (n < 2) {
+    return 0;
+  }
+  int d = wide ? a64_reg(v[0]) : a32_reg(v[0]);
+  if (d < 0 || (wide ? d == 30 || d == 31 : d >= 13)) {
+    return 0;
+  }
+  r->dst = d;
+  r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
+  ArmField field;
+  if (*op == 'm') {
+    uint64_t shift = !strcmp(op, "movt") ? 16 : 0;
+    if ((n != 2 && !(wide && n == 3)) || !a64_num(v[1], &r->operand) ||
+        r->operand > UINT16_MAX ||
+        (n == 3 && (strncmp(v[2], "lsl#", 4) || !a64_num(v[2] + 3, &shift) ||
+                    shift % 16 || shift >= r->width))) {
+      return 0;
+    }
+    r->immediate = 1;
+    if (op[3] != 'k' && op[3] != 't') {
+      r->op = ZIRAN_ASM_MOV;
+      r->operand <<= shift;
+      if (op[3] == 'n') {
+        r->operand = ~r->operand;
+        if (r->width == 32) {
+          r->operand &= UINT32_MAX;
+        }
+      }
+      return 1;
+    }
+    field = (ArmField){0, shift, 16};
+  } else {
+    int clear = !strcmp(op, "bfc");
+    uint64_t x, y;
+    if (n != 4 - clear || !a64_num(v[n - 2], &x) || !a64_num(v[n - 1], &y) ||
+        !arm_field_layout(op, r->width, x, y, &field)) {
+      return 0;
+    }
+    if (clear) {
+      r->immediate = 1;
+    } else {
+      int reg = wide ? a64_reg(v[1]) : a32_reg(v[1]);
+      if (reg < 0 || (wide ? !a64_gpr(v[1], r->width) : reg >= 13)) {
+        return 0;
+      }
+      r->operand = reg;
+    }
+  }
+  r->op = *op == 'b' || *op == 'm' ? ZIRAN_ASM_OR : ZIRAN_ASM_MOV;
+  r->left = d;
+  r->transform = *op == 's' ? ZIRAN_ARM_FIELD_S : ZIRAN_ARM_FIELD_U;
+  r->operand |= (uint64_t)field.src << 32 | (uint64_t)field.dst << 40 |
+                (uint64_t)field.bits << 48;
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
                        unsigned version) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
@@ -245,6 +304,13 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       op = base;
       r->predicate = arm_ir_predicate(cc);
     }
+  }
+
+  if (version >= 33 &&
+      (a32_in("bfc bfi ubfx sbfx", op) ||
+       (wide ? a32_in("bfm ubfm sbfm bfxil ubfiz sbfiz movz movn movk", op)
+             : a32_in("movw movt", op)))) {
+    return arm_ir_field(r, op, v, n, wide);
   }
 
   if (version >= 32 && a32_in("sdiv udiv", op)) {
@@ -506,7 +572,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 32) {
+  if (!unit || unit->version > 33) {
     return 0;
   }
   if (error && capacity) {

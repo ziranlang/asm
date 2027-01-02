@@ -1024,17 +1024,13 @@ static int a64_mem(a64_unit *u, char *op, char **v, int n) {
 #endif
 /* Normalize both BFM encodings and assembler aliases to a source slice,
  * destination shift and width. Avoid every shift by 64, including full masks. */
-static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsigned w) {
-  int clear = !strcmp(op, "bfc");
-  uint64_t x, y;
-  if (d == 31 || (!clear && !a64_gpr(v[1], w)) || n != 4 - clear ||
-      !a64_immediate(u, v[n - 2], &x) || !a64_immediate(u, v[n - 1], &y) || x >= w ||
-      y > w) {
-    return 0;
-  }
-  if (clear) {
-    a64_emit(u, "a=0;");
-  } else if (!a64_value(u, v[1], "a")) {
+typedef struct {
+  unsigned src, dst, bits;
+} ArmField;
+
+static int arm_field_layout(const char *op, unsigned w, uint64_t x, uint64_t y,
+                            ArmField *field) {
+  if (x >= w || y > w) {
     return 0;
   }
   unsigned src = 0, dst = 0, bits = y;
@@ -1057,6 +1053,25 @@ static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsign
   if (!bits || src + bits > w || dst + bits > w) {
     return 0;
   }
+  *field = (ArmField){src, dst, bits};
+  return 1;
+}
+
+static int a64_field(a64_unit *u, const char *op, char **v, int n, int d, unsigned w) {
+  int clear = !strcmp(op, "bfc");
+  uint64_t x, y;
+  ArmField field;
+  if (n != 4 - clear || d == 31 || (!clear && !a64_gpr(v[1], w)) ||
+      !a64_immediate(u, v[n - 2], &x) || !a64_immediate(u, v[n - 1], &y) ||
+      !arm_field_layout(op, w, x, y, &field)) {
+    return 0;
+  }
+  if (clear) {
+    a64_emit(u, "a=0;");
+  } else if (!a64_value(u, v[1], "a")) {
+    return 0;
+  }
+  unsigned src = field.src, dst = field.dst, bits = field.bits;
   a64_emit(u, "b=~0ULL>>%u;t=(a>>%u)&b;", 64 - bits, src);
   if (*op == 's') {
     a64_emit(u, "t=(t^(1ULL<<%u))-(1ULL<<%u);", bits - 1, bits - 1);
