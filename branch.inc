@@ -83,8 +83,13 @@ static int as_relative(Assembler *a, const char *op, Operand target, unsigned id
   if (target.symbol) {
     unsigned type = size == 1 ? RX_PC8 : size == 2 ? RX_PC16 :
                     a->mode == 64 && !begin ? RX_PLT32 : RX_PC32;
+    /* A direct IR branch carries its own symbol ID. With no addend, every
+     * displacement inside the bounded object fits rel32. Keep narrow range
+     * checks and references that participate in import binding. */
+    int local = a->measure_text && a->section == 1 && size == 4 && !target.value &&
+                id && !a->symbols[id - 1].bind;
     if (target.value < INT64_MIN + size ||
-        !as_fix(a, id, type, start + n, target.value - size)) {
+        (!local && !as_fix(a, id, type, start + n, target.value - size))) {
       return 0;
     }
     delta = 0;

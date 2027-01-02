@@ -55,7 +55,7 @@ typedef struct {
   unsigned numbers[10];
   AsmCFI cfi;
   AsmSEH seh;
-  int intel, mode, coff, nasm;
+  int intel, mode, coff, nasm, measure_text;
   const char *scope;
   struct Portable *portable;
   const char *reason;
@@ -216,7 +216,9 @@ static int as_emit(Assembler *a, const unsigned char *data, size_t n, int fill) 
     if (data || fill) {
       return as_fail(a, "initialized data in NOBITS section");
     }
-  } else {
+  } else if (!a->measure_text || a->section != 1) {
+    /* Direct NASM uses native text offsets for labels and code pointers.
+     * Only the distinct literal and data sections need backing bytes. */
     size_t *capacity = &a->sections.info[a->section].capacity;
     if (s->size + n > *capacity) {
       size_t next = *capacity ? *capacity * 2 : 128;
@@ -384,8 +386,10 @@ static int as_finish(Assembler *a) {
       if (r.addend < min - d || r.addend > max - d) {
         return as_fail(a, "relative offset out of range");
       }
-      as_put((unsigned char *)a->sections.items[r.section - 1].data + r.offset,
-             (uint64_t)(d + r.addend), size);
+      if (!a->measure_text || r.section != 1) {
+        as_put((unsigned char *)a->sections.items[r.section - 1].data + r.offset,
+               (uint64_t)(d + r.addend), size);
+      }
     } else {
       a->relocs[keep++] = r;
     }
@@ -1496,7 +1500,7 @@ static int as_select(Assembler *a, char **p, int n) {
     s->comdat = group;
   }
   if (n >= 3 && !strcmp(p[2], "@nobits")) {
-    if (s->data) {
+    if (s->data || (a->measure_text && idx == 1 && s->size && s->type != 8)) {
       return 0;
     }
     s->type = 8;

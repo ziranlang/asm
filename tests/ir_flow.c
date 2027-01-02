@@ -383,6 +383,35 @@ static void check_local_jumps(void) {
   assert(emitted == 1);
 }
 
+static int measured_offsets(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                            const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 7 && s[3].op == ZIRAN_ASM_JUMP && s[3].operand == 4);
+  /* Two five-byte moves and a five-byte near jump, then a one-byte RET. */
+  assert(count == 1 && sections[0].size == 8 && sections[0].bytes);
+  assert(!memcmp(sections[0].bytes, "\x0f\0\0\0\x10\0\0\0", 8));
+  return 1;
+}
+
+static void check_measured_text(void) {
+  const char *a =
+      "section .data\ndd main.done-main,main.end-main\nsection .text\n"
+      "global main\nmain: mov eax,42\nmov eax,42\njmp .done\n.done: ret\n.end: ret\n";
+  const char *b = "helper: ret\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {33, &emitted, measured_offsets};
+  char error[256];
+  if (!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error)) {
+    fprintf(stderr, "%s\n", error);
+    assert(0);
+  }
+  const char *far = "global main\nmain: jmp short .exit\nalign 256\n.exit: ret\n";
+  inputs[0] = (ZiranNasmSource){far, strlen(far), NULL};
+  assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+  assert(strstr(error, "relative offset out of range") && emitted == 1);
+}
+
 static void check_link(void) {
   const char *start = "global _start\n_start: mov eax,60\nsyscall\n";
   const char *ordinary = "global main\nmain: ret\n";
@@ -916,6 +945,7 @@ int main(void) {
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
   check_local_jumps();
+  check_measured_text();
   check_step_growth();
   check_patterns(0);
   check_patterns(1);

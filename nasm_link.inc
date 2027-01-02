@@ -322,6 +322,7 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   Assembler a = {0};
   Portable portable = {0};
   a.nasm = 1;
+  a.measure_text = unit != NULL;
   a.portable = &portable;
   a.section = as_section(&a, ".text", 6, 16);
   int ok = a.section != 0;

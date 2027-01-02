@@ -362,7 +362,6 @@ enum { NASM_PATTERNS = 8192 };
 typedef struct NasmPattern {
   uint32_t first;
   unsigned char count, length, size, terminal;
-  unsigned char bytes[15];
   char text[32];
 } NasmPattern;
 
@@ -388,7 +387,7 @@ static int nasm_code(Assembler *a, char *line) {
       }
     }
     p->terminal = slot->terminal;
-    if (!as_emit(a, slot->bytes, slot->size, 0)) {
+    if (!as_emit(a, NULL, slot->size, 0)) {
       return 0;
     }
     p->text_end = as_here(a);
@@ -401,8 +400,8 @@ static int nasm_code(Assembler *a, char *line) {
     return 0;
   }
   size_t size = as_here(a) - start;
-  if (!size || size > sizeof slot->bytes || a->nrel != relocations ||
-      first == p->used || p->used - first > 4) {
+  if (!size || size > 15 || a->nrel != relocations || first == p->used ||
+      p->used - first > 4) {
     return 1;
   }
   /* Never reuse fixups, label IDs, branch targets or inferred syscall
@@ -419,7 +418,6 @@ static int nasm_code(Assembler *a, char *line) {
   slot->size = size;
   slot->terminal = p->terminal;
   memcpy(slot->text, original, length);
-  memcpy(slot->bytes, (const unsigned char *)a->sections.items[0].data + start, size);
   return 1;
 }
 
