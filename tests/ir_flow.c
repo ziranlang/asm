@@ -804,6 +804,17 @@ static void check_weak_branches(void) {
   assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
   unit.version = 11;
   assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  /* A strong use of an earlier weak import must still force resolution,
+   * even for direct instructions that do not need native text patches. */
+  unit.version = 45;
+  const char *uses[] = {"call missing", "lea rax,[rel missing]", "mov eax,[rel missing]"};
+  for (size_t i = 0; i < sizeof uses / sizeof *uses; ++i) {
+    char user[128];
+    snprintf(user, sizeof user, "extern missing\nuser: %s\nret\n", uses[i]);
+    inputs[1] = (ZiranNasmSource){user, strlen(user), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+    assert(strstr(error, "unresolved extern: missing"));
+  }
   b = "extern missing\nsection .data\ndq missing\n";
   inputs[1] = (ZiranNasmSource){b, strlen(b), NULL};
   assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));

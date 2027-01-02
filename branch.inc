@@ -33,11 +33,11 @@ static int branch_loop(const char *op, int *address) {
 
 /* A direct IR branch carries its own symbol ID. With no addend, every
  * displacement inside the bounded object fits rel32. Keep narrow range
- * checks and references that participate in import binding. */
+ * checks and weak references that a later strong import can upgrade. */
 static int branch_fix(Assembler *a, unsigned id, unsigned type, size_t offset,
                       int64_t addend, int size) {
   if (a->measure_text && a->section == 1 && size == 4 && !addend && id &&
-      !a->symbols[id - 1].bind) {
+      a->symbols[id - 1].bind != 2) {
     return 1;
   }
   return addend >= INT64_MIN + size && as_fix(a, id, type, offset, addend - size);

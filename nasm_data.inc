@@ -444,8 +444,11 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length, int folde
    * ModR/M byte. REX.W selects 64 bits and REX.R extends the destination. */
   size_t disp = 2 + (d.width == 64 || d.reg >= 8);
   a->portable->terminal = 0;
+  /* flow_memory_bound records the symbol for layout and import binding.
+   * Measured text has no native displacement to patch, and a bare rel32
+   * reference within the bounded text section always fits. */
   if (!flow_memory_bound(a, op, d, m, id) ||
-      !as_fix(a, id, RX_PC32, as_here(a) + disp, -4) ||
+      (!a->measure_text && !as_fix(a, id, RX_PC32, as_here(a) + disp, -4)) ||
       !as_emit(a, NULL, disp + 4, 0)) {
     return 0;
   }
