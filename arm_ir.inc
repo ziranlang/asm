@@ -329,6 +329,52 @@ static int arm_ir_nz(ZiranArmStep *r, const char *op, char **v, int n, int thumb
   return 1;
 }
 
+static int arm_ir_extend32(ZiranArmStep *r, const char *op, char **v, int n) {
+  int add = op[3] == 'a', count = 2 + add;
+  unsigned rot = 0;
+  if (n != count &&
+      (n != count + 2 || strcmp(v[count], "ror") || *v[count + 1] == '=' ||
+       !a32_number(v[count + 1], &rot) || rot > 24 || (rot & 7))) {
+    return 0;
+  }
+  int dst = a32_reg(v[0]), left = add ? a32_reg(v[1]) : 0, src = a32_reg(v[count - 1]);
+  if (dst < 0 || dst >= 13 || left < 0 || left >= 13 || src < 0 || src >= 13) {
+    return 0;
+  }
+  r->op = add ? ZIRAN_ASM_ADD : ZIRAN_ASM_MOV;
+  r->width = 32;
+  r->dst = dst;
+  r->left = left;
+  r->operand = ((uint64_t)rot << 32) | (unsigned)src;
+  r->transform =
+      (*op == 's' ? ZIRAN_ARM_SXTB : ZIRAN_ARM_UXTB) + (op[count + 1] == 'h');
+  return 1;
+}
+
+static int arm_ir_minmax(ZiranArmStep *r, const char *op, char **v, int n) {
+  if (n != 3) {
+    return 0;
+  }
+  int sign = *op == 's';
+  r->width = a64_word_reg(v[0]) ? 32 : 64;
+  if (!a64_gpr(v[0], r->width) || a64_reg(v[0]) == 30 || !a64_gpr(v[1], r->width)) {
+    return 0;
+  }
+  r->op = ZIRAN_ASM_CMOV;
+  r->dst = a64_reg(v[0]);
+  r->left = a64_reg(v[1]);
+  r->transform = (sign ? ZIRAN_ARM_SMIN : ZIRAN_ARM_UMIN) + (op[2] == 'a');
+  if (a64_gpr(v[2], r->width)) {
+    r->operand = a64_reg(v[2]);
+  } else {
+    if (!a64_num(v[2], &r->operand) || r->operand + (sign ? 128 : 0) > 255) {
+      return 0;
+    }
+    r->immediate = 1;
+  }
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
                        unsigned version, int thumb) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
@@ -347,6 +393,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->dst = dst;
     r->width = a64_word_reg(v[0]) ? 32 : 64;
     return arm_ir_extend(r, op, v[1]);
+  }
+  if (wide && version >= 39 && a32_in("smin smax umin umax", op)) {
+    return arm_ir_minmax(r, op, v, n);
   }
   if (wide && a32_in("cset csetm csel csinc csinv csneg cinc cinv cneg", op)) {
     return arm_ir_select(r, op, v, n);
@@ -403,6 +452,10 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     }
   }
 
+  if (!wide && version >= 39 &&
+      a32_in("uxtb uxth sxtb sxth uxtab uxtah sxtab sxtah", op)) {
+    return arm_ir_extend32(r, op, v, n);
+  }
   if (!wide && version >= 37 && a32_in("rrx rrxs", op)) {
     if (n != 2) {
       return 0;
@@ -795,7 +848,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 38) {
+  if (!unit || unit->version > 39) {
     return 0;
   }
   if (error && capacity) {

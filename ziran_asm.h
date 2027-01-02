@@ -462,6 +462,11 @@ enum { ZIRAN_ARM_RRX = 149 };
  * operands after shifting. SUB with carry subtracts an extra (1 - C). */
 enum { ZIRAN_ARM_CARRY_IN = 4, ZIRAN_ARM_REVERSE = 8 };
 
+/* Unit v39. ARM32 byte/halfword extensions rotate the source right by the
+ * high operand word before extending. A64 min/max use unconditional CMOV
+ * comparing left and operand without changing the condition flags. */
+enum { ZIRAN_ARM_SMIN = 4, ZIRAN_ARM_SMAX, ZIRAN_ARM_UMIN, ZIRAN_ARM_UMAX };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

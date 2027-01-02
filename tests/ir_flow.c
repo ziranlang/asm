@@ -4,6 +4,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_extension(void *context, const ZiranArmStep *rows, size_t n,
+                         unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u));
+  assert(!rows[0].flags && !rows[1].flags && rows[0].left == 1);
+  if (bits == 32) {
+    assert(rows[0].op == ZIRAN_ASM_ADD && rows[0].predicate == 1 &&
+           rows[0].transform == ZIRAN_ARM_SXTB && rows[0].operand == (8ULL << 32 | 2));
+    assert(rows[1].op == ZIRAN_ASM_MOV && rows[1].transform == ZIRAN_ARM_UXTH &&
+           rows[1].operand == 24ULL << 32);
+  } else {
+    assert(rows[0].op == ZIRAN_ASM_CMOV && rows[0].transform == ZIRAN_ARM_SMIN &&
+           rows[0].immediate && rows[0].operand == (uint64_t)-128);
+    assert(rows[1].width == 32 && rows[1].transform == ZIRAN_ARM_UMAX &&
+           !rows[1].immediate && rows[1].operand == 2);
+  }
+  return 1;
+}
+
 static int arm_carry(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                      unsigned bits) {
   ++*(int *)context;
@@ -1404,7 +1423,24 @@ int main(void) {
     assert(ziran_asm_direct_file(carry, strlen(carry), 0, &input, &shifted, arm_carry,
                                  problem, sizeof problem));
     assert(received == 1);
-    const char *invalid[] = {"adc r0,r1,#256,#2\nbx lr\n",
+    const char *extension =
+        i < 3 ? "main: sxtabne r0,r1,r2,ror #8\nuxth r1,r0,ror #24\nbx lr\n"
+              : "main: smin x0,x1,#-128\numax w1,w0,w2\nret\n";
+    received = 0;
+    assert(!ziran_asm_direct_file(extension, strlen(extension), 0, &input, &shifted,
+                                  arm_extension, problem, sizeof problem));
+    shifted.version = 39;
+    assert(ziran_asm_direct_file(extension, strlen(extension), 0, &input, &shifted,
+                                 arm_extension, problem, sizeof problem));
+    assert(received == 1);
+    const char *invalid[] = {"sxtb r0,r1,ror #7\nbx lr\n",
+                             "uxth r0,r1,ror #32\nbx lr\n",
+                             "uxtab r0,sp,r1\nbx lr\n",
+                             "smin x0,x1,#-129\nret\n",
+                             "smax w0,w1,#128\nret\n",
+                             "umin x0,x1,#256\nret\n",
+                             "umax x0,w1,x2\nret\n",
+                             "adc r0,r1,#256,#2\nbx lr\n",
                              "adc r0,r1,#1,#32\nbx lr\n",
                              "adc r0,r1,#1,#3\nbx lr\n",
                              "adc r0,r1,r2,#2\nbx lr\n",
