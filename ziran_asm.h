@@ -101,7 +101,8 @@ enum {
   ZIRAN_ASM_STORE,
   ZIRAN_ASM_LEA,
   ZIRAN_ASM_PUSH,
-  ZIRAN_ASM_POP
+  ZIRAN_ASM_POP,
+  ZIRAN_ASM_CALL
 };
 
 typedef struct {
@@ -132,7 +133,10 @@ typedef struct {
  * in reg is clear. Branches always name an instruction index. */
 enum { ZIRAN_ASM_IMMEDIATE = 128 };
 
-/* Flow64 version 2 adds register transfers to guest memory and stack
+/* Flow64 version 3 also accepts local calls. CALL names the first step of
+ * the callee. Its continuation is the next step, and its guest stack token
+ * is the one-based ordinal of the call in source order.
+ * Flow64 version 2 adds register transfers to guest memory and stack
  * operations. Memory operands store signed disp32 followed by four bytes
  * for base+1, index+1, scale and address size. A zero register field means
  * absent. Addresses are guest integers, never pointers into this stream. */

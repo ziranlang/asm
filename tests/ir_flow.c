@@ -54,7 +54,25 @@ static int memory(void *ctx, const ZiranAsmStep64 *s, size_t n) {
   return 1;
 }
 
+static int calls(void *ctx, const ZiranAsmStep64 *s, size_t n) {
+  ++*(int *)ctx;
+  assert(n == 4 && s[0].op == ZIRAN_ASM_CALL && s[0].operand == 2);
+  assert(s[2].op == ZIRAN_ASM_CALL && s[2].operand == 0);
+  return 1;
+}
+
 int main(void) {
+  const char *local = "global main\nmain: call helper\nret\nhelper: call main\nret\n";
+  const char *missing = "global main\nmain: call missing\nret\n";
+  const char *last = "global main\nmain: call main\n";
+  int emitted = 0;
+  ZiranAsmFlow64 targets = {2, &emitted, calls};
+  assert(!ziran_asm_flow64_x86_64(local, strlen(local), 1, &targets, NULL, 0));
+  targets.version = 3;
+  assert(ziran_asm_flow64_x86_64(local, strlen(local), 1, &targets, NULL, 0));
+  assert(!ziran_asm_flow64_x86_64(missing, strlen(missing), 1, &targets, NULL, 0));
+  assert(!ziran_asm_flow64_x86_64(last, strlen(last), 1, &targets, NULL, 0));
+  assert(emitted == 1);
   const char *mem = "global main\nmain: push rax\nmov [rsp],eax\nmov "
                     "eax,[rsp+rcx*2-4]\nlea rdx,[rsp+8]\npop rcx\nret\n";
   ZiranAsmFlow64 transfer = {2, NULL, memory};

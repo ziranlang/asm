@@ -145,6 +145,10 @@ static int lower_branch(Assembler *a, const char *op, Operand target) {
   Portable *p = a->portable;
   p->terminal = !strcmp(op, "jmp");
   if (p->flow) {
+    if (p->flow->wide && p->flow->wide->version >= 3 && !strcmp(op, "call")) {
+      return id && p->entry &&
+             flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CALL, .operand = id});
+    }
     int cc = p->terminal ? 16 : *op == 'j' ? x86_condition(op + 1) : -1;
     if (!id || !p->entry || cc < 0) {
       return as_fail(a, "unsupported scalar IR transfer");

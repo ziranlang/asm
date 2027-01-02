@@ -2000,7 +2000,7 @@ ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int i
 ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int intel,
                                           const ZiranAsmFlow64 *flow, char *error,
                                           size_t capacity) {
-  if (!flow || (flow->version != 1 && flow->version != 2) || !flow->emit) {
+  if (!flow || !flow->version || flow->version > 3 || !flow->emit) {
     return 0;
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,

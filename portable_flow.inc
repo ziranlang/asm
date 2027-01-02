@@ -121,7 +121,11 @@ static int flow_finish(Assembler *a) {
   }
   for (uint32_t i = 0; i < count; i++) {
     ZiranAsmStep64 *step = p->steps + i;
-    if (step->op == ZIRAN_ASM_JUMP) {
+    if (step->op == ZIRAN_ASM_CALL && i + 1 == count) {
+      free(labels);
+      return as_fail(a, "missing IR call continuation");
+    }
+    if (step->op == ZIRAN_ASM_JUMP || step->op == ZIRAN_ASM_CALL) {
       uint32_t target = labels[step->operand];
       if (!target || target > count) {
         free(labels);
