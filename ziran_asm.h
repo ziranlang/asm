@@ -449,7 +449,20 @@ ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t cou
 typedef int (*ZiranAsmEdit)(void *, ZiranAsmStep64 *, size_t count, size_t capacity,
                             const ZiranAsmSection *, size_t sections);
 ZIRAN_ASM_API int ziran_asm_edit_nasm(const ZiranNasmSource *sources, size_t count,
-                                      unsigned version, void *context, ZiranAsmEdit emit,
-                                      char *error, size_t capacity);
+                                      unsigned version, void *context,
+                                      ZiranAsmEdit emit, char *error, size_t capacity);
+
+/* Ordered link with bounded source lookahead. The host may run consume on
+ * a worker while it runs expand on the calling thread. Both tasks must be
+ * called exactly once and finish before pair returns. Include providers
+ * must tolerate reads from later units before a preceding error. The
+ * final emitter always runs on the caller after the last pair has joined. */
+typedef void (*ZiranAsmTask)(void *);
+typedef void (*ZiranAsmPair)(void *host, ZiranAsmTask consume, void *current,
+                             ZiranAsmTask expand, void *next);
+ZIRAN_ASM_API int ziran_asm_pipeline_nasm(const ZiranNasmSource *sources, size_t count,
+                                          unsigned version, void *context,
+                                          ZiranAsmEdit emit, ZiranAsmPair pair,
+                                          void *host, char *error, size_t capacity);
 
 #endif

@@ -192,6 +192,15 @@ static int edit_pool(void *ctx, ZiranAsmStep64 *s, size_t n, size_t capacity,
   return ok;
 }
 
+/* Complete the speculative expansion first, even when the earlier input
+ * will fail. The link must still report the same first error as serial. */
+static void expand_first(void *host, ZiranAsmTask consume, void *current,
+                         ZiranAsmTask expand, void *next) {
+  ++*(int *)host;
+  expand(next);
+  consume(current);
+}
+
 static void check_linked_pool(void) {
   const char *text =
       "global main\nmain: mov eax,':'\nmov ecx,[rel .msg]\nret\n.msg: db 'x:'\n"
@@ -213,6 +222,31 @@ static void check_linked_pool(void) {
   assert(ziran_asm_edit_nasm(&input, 1, 27, &calls, edit_pool, error, sizeof error));
   assert(!ziran_asm_edit_nasm(&input, 1, 27, &calls, edit_pool, error, sizeof error));
   assert(calls == 2 && *error);
+
+  ZiranNasmSource inputs[19];
+  for (unsigned i = 0; i < 19; i++) {
+    inputs[i] = (ZiranNasmSource){"%define X 1\n", 12, NULL};
+  }
+  inputs[18] = input;
+  int pairs = 0;
+  calls = 0;
+  assert(ziran_asm_pipeline_nasm(inputs, 19, 30, &calls, edit_pool, expand_first,
+                                 &pairs, error, sizeof error));
+  assert(calls == 1 && pairs >= 2);
+  const char *bad = "%include \"missing.inc\"\n";
+  inputs[11] = (ZiranNasmSource){bad, strlen(bad), NULL};
+  for (unsigned i = 0; i < 3; i++) {
+    if (i) {
+      inputs[i == 1 ? 9 : 5] = (ZiranNasmSource){"broken\n", 7, NULL};
+    }
+    char serial[256];
+    assert(
+        !ziran_asm_edit_nasm(inputs, 19, 30, &calls, edit_pool, serial, sizeof serial));
+    assert(!ziran_asm_pipeline_nasm(inputs, 19, 30, &calls, edit_pool, expand_first,
+                                    &pairs, error, sizeof error));
+    assert(!strcmp(error, serial) && calls == 1);
+    assert(strstr(error, i == 0 ? "source 12 " : i == 1 ? "source 10 " : "source 6 "));
+  }
 }
 
 static void check_patterns(int qualified) {

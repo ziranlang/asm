@@ -205,37 +205,84 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
   return 1;
 }
 
-static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t *budget,
-                            NasmHeaders *headers, AsmNames *globals, char *detail,
-                            size_t capacity) {
-  char *lines = NULL;
-  if (source->length > *budget ||
-      !nasm_expand_headers(headers, source->source, source->length, source->includes,
-                           &lines, detail, capacity)) {
-    return 0;
+/* The caller expands a bounded group of inputs while the consumer owns
+ * all symbol, section and instruction state for the preceding group. */
+enum { NASM_BATCH_FILES = 8, NASM_BATCH_TARGET = 128 * 1024 };
+
+typedef struct {
+  const ZiranNasmSource *sources;
+  Assembler *assembler;
+  NasmHeaders *headers;
+  AsmNames *globals;
+  size_t first, end, limit, budget, failed;
+  char *lines[NASM_BATCH_FILES];
+  size_t lengths[NASM_BATCH_FILES];
+  char detail[320];
+} NasmBatch;
+
+static void nasm_prepare(void *context) {
+  NasmBatch *batch = context;
+  size_t initial = batch->budget;
+  batch->end = batch->first;
+  while (batch->end < batch->limit && batch->end - batch->first < NASM_BATCH_FILES &&
+         initial - batch->budget < NASM_BATCH_TARGET) {
+    size_t j = batch->end - batch->first;
+    const ZiranNasmSource *source = batch->sources + batch->end;
+    char **lines = &batch->lines[j];
+    if (source->length > batch->budget ||
+        !nasm_expand_headers(batch->headers, source->source, source->length,
+                             source->includes, lines, batch->detail,
+                             sizeof batch->detail)) {
+      batch->failed = batch->end + 1;
+      return;
+    }
+    size_t length = strlen(*lines);
+    batch->lengths[j] = length;
+    if (length > batch->budget) {
+      batch->failed = batch->end + 1;
+      return;
+    }
+    batch->budget -= length > source->length ? length : source->length;
+    ++batch->end;
   }
-  size_t length = strlen(lines);
-  NasmDeclarations list = {0};
-  /* Sections in different object files have independent offsets and
-   * alignment, including $-$$. Only the executable section is shared. */
-  a->sections.first_private = a->sections.count;
-  int ok = length <= *budget && nasm_declarations(a, lines, &list) &&
-           nasm_unit(a, lines, length, &list, globals, detail, capacity);
-  if (ok) {
-    *budget -= length > source->length ? length : source->length;
+}
+
+static void nasm_consume(void *context) {
+  NasmBatch *batch = context;
+  Assembler *a = batch->assembler;
+  for (size_t i = batch->first; i < batch->end; i++) {
+    size_t j = i - batch->first;
+    NasmDeclarations list = {0};
+    /* Preserve an expansion failure from a later source unless a preceding
+     * statement fails. Declaration diagnostics use the assembler reason. */
+    char detail[320] = {0};
+    /* Data offsets are private to the unit. Only text is shared. */
+    a->sections.first_private = a->sections.count;
+    int ok = nasm_declarations(a, batch->lines[j], &list) &&
+             nasm_unit(a, batch->lines[j], batch->lengths[j], &list, batch->globals,
+                       detail, sizeof detail);
+    while (list.head) {
+      NasmDeclaration *next = list.head->next;
+      free(list.head);
+      list.head = next;
+    }
+    if (!ok) {
+      batch->failed = i + 1;
+      memcpy(batch->detail, detail, sizeof detail);
+      return;
+    }
   }
-  while (list.head) {
-    NasmDeclaration *next = list.head->next;
-    free(list.head);
-    list.head = next;
+}
+
+static void nasm_release_batch(NasmBatch *batch) {
+  for (unsigned j = 0; j < NASM_BATCH_FILES; j++) {
+    free(batch->lines[j]);
   }
-  free(lines);
-  return ok;
 }
 
 static int nasm_link(const ZiranNasmSource *sources, size_t count, char **program,
-                     const ZiranAsmUnit *unit, ZiranAsmEdit edit, char *error,
-                     size_t capacity) {
+                     const ZiranAsmUnit *unit, ZiranAsmEdit edit, ZiranAsmPair pair,
+                     void *host, char *error, size_t capacity) {
   if (program) {
     *program = NULL;
   }
@@ -255,7 +302,6 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   a.nasm = 1;
   a.portable = &portable;
   a.section = as_section(&a, ".text", 6, 16);
-  size_t budget = ASM_LIMIT;
   int ok = a.section != 0;
   ZiranAsmFlow64 wide = {.version = 3};
   AsmSink sink = {.wide = &wide, .unit = unit, .edit = edit, .linked = 1};
@@ -269,16 +315,56 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
   }
   NasmHeaders headers = {0};
   AsmNames globals = {0};
-  for (size_t i = 0; ok && i < count; ++i) {
-    char detail[320] = {0};
-    ok = nasm_link_source(&a, &sources[i], &budget, &headers, &globals, detail,
-                          sizeof detail);
-    if (!ok && error && capacity) {
-      const char *path = sources[i].includes ? sources[i].includes->path : NULL;
-      snprintf(error, capacity, "source %zu (%s): %s", i + 1, path ? path : "memory",
-               *detail    ? detail
-               : a.reason ? a.reason
-                          : "source limit exceeded");
+  NasmBatch slots[2];
+  NasmBatch *current = slots, *next = slots + 1;
+  if (ok) {
+    *current = (NasmBatch){.sources = sources,
+                           .headers = &headers,
+                           .assembler = &a,
+                           .globals = &globals,
+                           .limit = pair ? count : 1,
+                           .budget = ASM_LIMIT};
+    nasm_prepare(current);
+  }
+  while (ok) {
+    int more = !current->failed && current->end < count;
+    if (more) {
+      *next = (NasmBatch){.sources = sources,
+                          .headers = &headers,
+                          .assembler = &a,
+                          .globals = &globals,
+                          .first = current->end,
+                          .limit = pair ? count : current->end + 1,
+                          .budget = current->budget};
+    }
+    if (more && pair) {
+      pair(host, nasm_consume, current, nasm_prepare, next);
+    } else {
+      nasm_consume(current);
+    }
+    nasm_release_batch(current);
+    if (current->failed) {
+      ok = 0;
+      if (more && pair) {
+        nasm_release_batch(next);
+      }
+      if (error && capacity) {
+        const ZiranAsmIncludes *inc = sources[current->failed - 1].includes;
+        snprintf(error, capacity, "source %zu (%s): %s", current->failed,
+                 inc && inc->path ? inc->path : "memory",
+                 *current->detail ? current->detail
+                 : a.reason       ? a.reason
+                                  : "source limit exceeded");
+      }
+    } else if (!more) {
+      break;
+    } else {
+      if (!pair) {
+        nasm_prepare(next);
+      }
+      NasmBatch *previous = current;
+      current = next;
+      next = previous;
     }
   }
   free(portable.patterns);
@@ -329,18 +415,26 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
 
 ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
                                        char **program, char *error, size_t capacity) {
-  return nasm_link(sources, count, program, NULL, NULL, error, capacity);
+  return nasm_link(sources, count, program, NULL, NULL, NULL, NULL, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
                                       const ZiranAsmUnit *unit, char *error,
                                       size_t capacity) {
-  return nasm_link(sources, count, NULL, unit, NULL, error, capacity);
+  return nasm_link(sources, count, NULL, unit, NULL, NULL, NULL, error, capacity);
 }
 
 ZIRAN_ASM_API int ziran_asm_edit_nasm(const ZiranNasmSource *sources, size_t count,
                                       unsigned version, void *context,
                                       ZiranAsmEdit emit, char *error, size_t capacity) {
   ZiranAsmUnit unit = {version, context, NULL};
-  return nasm_link(sources, count, NULL, &unit, emit, error, capacity);
+  return nasm_link(sources, count, NULL, &unit, emit, NULL, NULL, error, capacity);
+}
+
+ZIRAN_ASM_API int ziran_asm_pipeline_nasm(const ZiranNasmSource *sources, size_t count,
+                                          unsigned version, void *context,
+                                          ZiranAsmEdit emit, ZiranAsmPair pair,
+                                          void *host, char *error, size_t capacity) {
+  ZiranAsmUnit unit = {version, context, NULL};
+  return nasm_link(sources, count, NULL, &unit, emit, pair, host, error, capacity);
 }
