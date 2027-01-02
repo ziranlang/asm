@@ -1876,7 +1876,7 @@ static int as_assemble(const char *source, size_t length, unsigned char **object
   Portable portable = {0};
   if (ok && (program || ir)) {
     portable.ir = ir ? ir->scalar : NULL;
-    portable.flow = ir ? ir->flow : NULL;
+    portable.flow = ir && !ir->scalar ? ir : NULL;
     a.portable = &portable;
   }
   NasmLiteralCursor cursor = {0};
@@ -1995,6 +1995,16 @@ ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int i
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
                      &(AsmSink){.flow = flow});
+}
+
+ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int intel,
+                                          const ZiranAsmFlow64 *flow, char *error,
+                                          size_t capacity) {
+  if (!flow || flow->version != 1 || !flow->emit) {
+    return 0;
+  }
+  return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,
+                     &(AsmSink){.wide = flow});
 }
 
 #include "nasm_link.inc"

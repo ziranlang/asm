@@ -34,7 +34,21 @@ static int narrow(void *ctx, const ZiranAsmStep *s, size_t n) {
   return 1;
 }
 
+static int wide(void *ctx, const ZiranAsmStep64 *s, size_t n) {
+  (void)ctx;
+  assert(n == 4 && s[0].width == 64 && s[0].reg == ZIRAN_ASM_IMMEDIATE &&
+         s[0].operand == UINT64_C(0x123456789abcdef0));
+  assert(s[1].width == 64 && s[1].operand == UINT64_MAX);
+  assert(s[2].width == 32 && s[2].reg == 0 && s[2].operand == 1);
+  return 1;
+}
+
 int main(void) {
+  const char *full =
+      "global main\nmain: mov rax,0x123456789abcdef0\nadd rax,-1\nmov eax,ecx\nret\n";
+  check(full, 1, 0);
+  ZiranAsmFlow64 sink = {1, NULL, wide};
+  assert(ziran_asm_flow64_x86_64(full, strlen(full), 1, &sink, NULL, 0));
   const char *source = "global main\nmain: mov ax,123\nmov ah,al\nret\n";
   check(source, 1, 0);
   char error[512] = {0};

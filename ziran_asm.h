@@ -114,4 +114,27 @@ ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int i
                                         const ZiranAsmFlow *flow, char *error,
                                         size_t capacity);
 
+/* Full-width scalar stream. The callback borrows all records for the
+ * duration of emit. Arithmetic width and branch condition are independent.
+ * Immediate operands carry the exact bits, including 64-bit movabs. */
+typedef struct {
+  uint64_t operand;
+  uint32_t line;
+  unsigned char op, reg, width, condition;
+} ZiranAsmStep64;
+
+/* Source registers are encoded as 0..19 in operand when the immediate bit
+ * in reg is clear. Branches always name an instruction index. */
+enum { ZIRAN_ASM_IMMEDIATE = 128 };
+
+typedef struct {
+  unsigned version;
+  void *context;
+  int (*emit)(void *, const ZiranAsmStep64 *, size_t count);
+} ZiranAsmFlow64;
+
+ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int intel,
+                                          const ZiranAsmFlow64 *flow, char *error,
+                                          size_t capacity);
+
 #endif

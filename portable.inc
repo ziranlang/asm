@@ -6,13 +6,14 @@
 typedef struct {
   const ZiranAsmIr *scalar;
   const ZiranAsmFlow *flow;
+  const ZiranAsmFlow64 *wide;
 } AsmSink;
 
 typedef struct Portable {
   GasBuffer code;
   const ZiranAsmIr *ir;
-  const ZiranAsmFlow *flow;
-  ZiranAsmStep *steps;
+  const AsmSink *flow;
+  ZiranAsmStep64 *steps;
   size_t used, capacity;
   unsigned line;
   uint32_t registers[16];
@@ -113,7 +114,7 @@ static int lower_label(Assembler *a, unsigned id) {
       p->entry = id;
     }
     p->terminal = 0;
-    return flow_step(a, (ZiranAsmStep){.op = FLOW_LABEL, .operand = id});
+    return flow_step(a, (ZiranAsmStep64){.op = FLOW_LABEL, .operand = id});
   }
   if (p->ir) {
     if (p->entry || strcmp(a->symbols[id - 1].name, "main")) {
@@ -148,9 +149,9 @@ static int lower_branch(Assembler *a, const char *op, Operand target) {
     if (!id || !p->entry || cc < 0) {
       return as_fail(a, "unsupported scalar IR transfer");
     }
-    return flow_step(a, (ZiranAsmStep){.op = ZIRAN_ASM_JUMP,
-                                       .condition = (unsigned char)cc,
-                                       .operand = id});
+    return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP,
+                                         .condition = (unsigned char)cc,
+                                         .operand = id});
   }
   /* Delay each call until we know if its target is a local definition. Keep
    * an output byte so a call alone still counts as code in a linked unit. */
