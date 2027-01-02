@@ -3,6 +3,17 @@
 #include <stdio.h>
 #include <string.h>
 
+static int arm_logical(void *context, const ZiranArmStep *rows, size_t n,
+                       unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == 3 && bits == 64);
+  assert(rows[0].op == ZIRAN_ASM_AND && rows[0].flags && rows[0].dst == 32);
+  assert(rows[0].width == 32 && rows[0].immediate && rows[0].operand == 1);
+  assert(rows[1].op == ZIRAN_ASM_AND && rows[1].flags && rows[1].dst == 0);
+  assert(rows[1].width == 64 && rows[1].transform == ZIRAN_ASM_ROR);
+  return 1;
+}
+
 static int arm_extended(void *context, const ZiranArmStep *rows, size_t n,
                         unsigned entry, unsigned bits) {
   ++*(int *)context;
@@ -818,8 +829,18 @@ int main(void) {
       assert(ziran_asm_direct_file(extended, strlen(extended), 0, &input, &shifted,
                                    arm_extended, problem, sizeof problem));
       assert(received == 2);
+      const char *logical = "main: tst w1,#1\nands x0,x1,x2,ror #3\nret\n";
+      assert(!ziran_asm_direct_file(logical, strlen(logical), 0, &input, &shifted,
+                                    arm_logical, problem, sizeof problem));
+      shifted.version = 30;
+      assert(ziran_asm_direct_file(logical, strlen(logical), 0, &input, &shifted,
+                                   arm_logical, problem, sizeof problem));
+      assert(received == 3);
     }
-    const char *invalid[] = {"add x0,x1,x2,sxtw\nret\n",
+    const char *invalid[] = {"tst x0,w1\nret\n",
+                             "ands x0,x1,w2,uxtw\nret\n",
+                             "tst x0,x1,lsr #64\nret\n",
+                             "add x0,x1,x2,sxtw\nret\n",
                              "sub x0,x1,w2,uxtx\nret\n",
                              "add x0,x1,w2,sxth #5\nret\n",
                              "add x0,x1,w2,uxt\nret\n",

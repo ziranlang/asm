@@ -259,11 +259,15 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
              {"orr", ZIRAN_ASM_OR},  {"eor", ZIRAN_ASM_XOR},  {NULL, 0}};
 
   int cmn = !strcmp(op, "cmn");
-  r->flags = cmn || a32_in("cmp adds subs", op);
+  int test = wide && version >= 30 && !strcmp(op, "tst");
+  int logical = test || (wide && version >= 30 && !strcmp(op, "ands"));
+  r->flags = logical || cmn || a32_in("cmp adds subs", op);
   if (cmn || !strcmp(op, "adds")) {
     op = "add";
   } else if (!strcmp(op, "subs")) {
     op = "sub";
+  } else if (logical) {
+    op = "and";
   }
   unsigned k = 0;
   while (ops[k].name && strcmp(op, ops[k].name)) {
@@ -273,7 +277,7 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     return 0;
   }
   r->op = ops[k].op;
-  int mov = r->op == ZIRAN_ASM_MOV, cmp = cmn || r->op == ZIRAN_ASM_CMP;
+  int mov = r->op == ZIRAN_ASM_MOV, cmp = test || cmn || r->op == ZIRAN_ASM_CMP;
   if (cmp) {
     r->dst = 32;
   }
@@ -473,7 +477,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 29) {
+  if (!unit || unit->version > 30) {
     return 0;
   }
   if (error && capacity) {

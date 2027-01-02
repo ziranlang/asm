@@ -404,6 +404,9 @@ enum {
   ZIRAN_ARM_SXTB, ZIRAN_ARM_SXTH, ZIRAN_ARM_SXTW, ZIRAN_ARM_SXTX
 };
 
+/* Unit v30. AArch64 AND with flags sets N and Z from the width-truncated
+ * result and clears C and V. TST discards the result using destination 32. */
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit
