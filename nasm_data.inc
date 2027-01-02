@@ -45,6 +45,15 @@ static const ziran_elf_symbol *nasm_known(Assembler *a, const char *name, size_t
   return id && a->symbols[id - 1].section ? &a->symbols[id - 1] : NULL;
 }
 
+static inline int nasm_maybe_equ(const Assembler *a, const char *p, size_t length) {
+  const char *scope = *p == '.' && p[1] != '.' ? a->scope : NULL;
+  if (scope) {
+    length += strlen(scope);
+  }
+  unsigned first = (scope ? *scope : *p) & 31;
+  return (a->equ_lengths[first] >> (length & 63)) & 1;
+}
+
 /* Fold absolute names and differences only. A lone address still needs an
  * ELF relocation, even if its section-relative offset is already known. */
 static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scalar) {
@@ -105,14 +114,9 @@ static int nasm_constants(Assembler *a, GasBuffer *out, const char *p, int scala
      * local name. Differences always need the full symbol lookup. Keep the
      * filter across units for imported constants. Collisions only cost a probe. */
     const char *minus = gas_space(end);
-    if (*minus != '-') {
-      const char *scope = *p == '.' && p[1] != '.' ? a->scope : NULL;
-      size_t length = (size_t)(end - p) + (scope ? strlen(scope) : 0);
-      unsigned first = (scope ? *scope : *p) & 31;
-      if (!(a->equ_lengths[first] & (UINT64_C(1) << (length & 63)))) {
-        p = end;
-        continue;
-      }
+    if (*minus != '-' && !nasm_maybe_equ(a, p, (size_t)(end - p))) {
+      p = end;
+      continue;
     }
     const ziran_elf_symbol *sym = nasm_known(a, p, (size_t)(end - p));
     int64_t value;

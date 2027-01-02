@@ -84,6 +84,28 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
   return 1;
 }
 
+/* Expanded local jumps have neither storage directives nor expressions.
+ * Only bypass constant folding when neither token can name an EQU. */
+static int nasm_link_statement(Assembler *a, char *line, size_t length) {
+  if (*line == 'j' && a->portable->flow && a->section == 1 && a->intel) {
+    char *end = (char *)nasm_token(line);
+    if (*end == ' ' && end[1] == '.' && as_ident(end + 1) &&
+        !nasm_maybe_equ(a, line, end - line) &&
+        !nasm_maybe_equ(a, end + 1, length - (end + 1 - line))) {
+      *end = 0;
+      if (!strcmp(line, "jmp") || x86_condition(line + 1) >= 0) {
+        if (!as_local_jump(a, line, end + 1)) {
+          return 0;
+        }
+        a->portable->text_end = as_here(a);
+        return 1;
+      }
+      *end = ' ';
+    }
+  }
+  return nasm_data_statement(a, line);
+}
+
 static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations *list,
                      AsmNames *globals, char *detail, size_t capacity) {
   /* Only declared external symbols enter this unit's name index. Previously
@@ -134,7 +156,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
     int literal = cursor.section || (next > p + 1 && next[-2] == ':');
     int ok = literal ? nasm_literal_statement(a, &cursor, p,
                                               next < lines + length ? next : NULL)
-                     : nasm_data_statement(a, p);
+                     : nasm_link_statement(a, p, (size_t)(next - p - 1));
     if (!ok) {
       snprintf(detail, capacity, "expanded line %u: %s: %s", number,
                a->reason ? a->reason : "invalid statement", original);

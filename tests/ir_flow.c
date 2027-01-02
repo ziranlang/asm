@@ -349,6 +349,40 @@ static void check_patterns(int qualified) {
   assert(calls == 1);
 }
 
+static int local_jumps(void *context, const ZiranAsmStep64 *s, size_t n,
+                       const ZiranAsmSection *sections, size_t count) {
+  (void)sections;
+  ++*(int *)context;
+  assert(!count && n == 7);
+  for (unsigned i = 1; i < 7; i += 3) {
+    assert(s[i].op == ZIRAN_ASM_JUMP && s[i].condition == 5 && s[i].operand == i + 2);
+    assert(s[i + 1].op == ZIRAN_ASM_JUMP && s[i + 1].condition == 16 &&
+           s[i + 1].operand == i);
+    assert(s[i + 2].op == ZIRAN_ASM_RETURN);
+  }
+  return 1;
+}
+
+static void check_local_jumps(void) {
+  const char *a = "global main\nmain:\n.loop: jne .exit\njmp .loop\n.exit: ret\n";
+  const char *b = "global helper\nhelper:\n.loop: jnz .exit\nJMP .loop\n.exit: ret\n";
+  ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {33, &emitted, local_jumps};
+  char error[256];
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  const char *bad[] = {"global main\nmain:\n.exit equ 4\njmp .exit\n",
+                       "global main\njmp equ 4\nmain: jmp .exit\n.exit: ret\n",
+                       "global main\nmain: jmp .exit+1\n.exit: ret\n",
+                       "global main\nmain: jbogus .exit\n.exit: ret\n"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
+    assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+    assert(strstr(error, "expanded line") && strstr(error, ".exit"));
+  }
+  assert(emitted == 1);
+}
+
 static void check_link(void) {
   const char *start = "global _start\n_start: mov eax,60\nsyscall\n";
   const char *ordinary = "global main\nmain: ret\n";
@@ -881,6 +915,7 @@ int main(void) {
   arithmetic.version = 2;
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
+  check_local_jumps();
   check_step_growth();
   check_patterns(0);
   check_patterns(1);
