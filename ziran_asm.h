@@ -127,7 +127,8 @@ enum {
   ZIRAN_ASM_XMM,
   ZIRAN_ASM_X87,
   /* Unit v14 adds the high sign word and ZIRAN_ASM_SIGNED on DIV. */
-  ZIRAN_ASM_SIGN_HIGH
+  ZIRAN_ASM_SIGN_HIGH,
+  ZIRAN_ASM_SCAN /* Unit v15, condition is one for reverse. */
 };
 
 typedef struct {
@@ -241,6 +242,14 @@ enum {
   ZIRAN_XMM_MIN,
   ZIRAN_XMM_MAX,
   ZIRAN_XMM_SQRT,
+  /* Unit v15. Packed transfers carry the full memory descriptor in operand.
+   * Register 16 is private to a memory-source instruction. SHUFFLE stores
+   * the source in bits 0..7 and the immediate in bits 8..15. */
+  ZIRAN_XMM_LOAD,
+  ZIRAN_XMM_STORE,
+  ZIRAN_XMM_SHUFFLE,
+  ZIRAN_XMM_EQ_BYTE,
+  ZIRAN_XMM_BYTE_MASK,
   ZIRAN_XMM_KIND = 63,
   ZIRAN_XMM_INT64 = 64,
   ZIRAN_XMM_GPR = 128

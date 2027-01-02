@@ -314,10 +314,33 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
       (*op == 'f' || !strcmp(op, "emms"))) {
     return flow_x87(a, op, v, n);
   }
+  if (p->flow->unit && p->flow->unit->version >= 15) {
+    if (n == 3 && !strcmp(op, "pshufd") && v[2].kind == IMM && !v[2].symbol) {
+      return flow_xmm(a, op, v[0], v[1], v[2].value & 255);
+    }
+    if (n == 2 && (!strcmp(op, "bsf") || !strcmp(op, "bsr")) && v[0].kind == REG &&
+        (unsigned)v[0].reg < 16) {
+      Operand src = v[1];
+      if (src.kind == MEM) {
+        Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = v[0].width};
+        if (!flow_memory(a, "mov", tmp, src)) {
+          return 0;
+        }
+        src = tmp;
+      } else if (src.kind != REG || (unsigned)src.reg >= 16) {
+        return as_fail(a, "unsupported scan source");
+      }
+      return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_SCAN,
+                                           .reg = v[0].reg,
+                                           .operand = src.reg,
+                                           .width = v[0].width,
+                                           .condition = op[2] == 'r'});
+    }
+  }
   if (n == 2 && p->flow->unit && p->flow->unit->version >= 12 &&
       (v[0].kind == XMM || v[1].kind == XMM || !strcmp(op, "cvttsd2si") ||
        !strcmp(op, "cvttss2si"))) {
-    return flow_xmm(a, op, v[0], v[1]);
+    return flow_xmm(a, op, v[0], v[1], -1);
   }
   if (!n && p->flow->unit && p->flow->unit->version >= 11) {
     if (!strcmp(op, "syscall")) {

@@ -298,7 +298,29 @@ static int signed_division(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int scanner(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                   const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 8 && !count);
+  assert(s[0].condition == ZIRAN_XMM_SHUFFLE && s[0].operand == 0x1b01);
+  assert(s[1].condition == ZIRAN_XMM_LOAD && ziran_asm_base(s[1].operand) == 7 &&
+         s[1].width == 128);
+  assert(s[2].condition == ZIRAN_XMM_EQ_BYTE && s[3].condition == ZIRAN_XMM_BYTE_MASK);
+  assert(s[4].op == ZIRAN_ASM_SCAN && !s[4].condition && s[5].op == ZIRAN_ASM_SCAN &&
+         s[5].condition);
+  assert(s[6].condition == ZIRAN_XMM_STORE);
+  return 1;
+}
+
 int main(void) {
+  const char *scan = "global main\nmain: pshufd xmm1,xmm1,27\nmovdqu "
+                     "xmm0,[rdi+rax]\npcmpeqb xmm0,xmm1\npmovmskb r9d,xmm0\nbsf "
+                     "r9d,r9d\nbsr eax,r9d\nmovdqu [rdi],xmm0\nret\n";
+  ZiranAsmUnit packed = {14, NULL, scanner};
+  assert(!ziran_asm_unit_x86_64(scan, strlen(scan), 1, &packed, NULL, 0));
+  packed.version = 15;
+  assert(ziran_asm_unit_x86_64(scan, strlen(scan), 1, &packed, NULL, 0));
   const char *sd = "global main\nmain: cdqe\ncqo\nidiv rcx\nret\n";
   ZiranAsmUnit signed_unit = {13, NULL, signed_division};
   assert(!ziran_asm_unit_x86_64(sd, strlen(sd), 1, &signed_unit, NULL, 0));

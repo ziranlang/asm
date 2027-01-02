@@ -1,32 +1,69 @@
+static int flow_packed_memory(Assembler *a, Operand m, int reg, int store) {
+  Operand temp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = 64};
+  if (!flow_memory(a, "mov", store ? m : temp, store ? temp : m)) {
+    return 0;
+  }
+  ZiranAsmStep64 *step = a->portable->steps + a->portable->used - 1;
+  step->op = ZIRAN_ASM_XMM;
+  step->condition = store ? ZIRAN_XMM_STORE : ZIRAN_XMM_LOAD;
+  step->width = 128;
+  step->reg = reg;
+  return 1;
+}
+
 /* Legacy scalar SSE reads the low lane and preserves the destination's
  * other lanes, except memory loads and MOVD/MOVQ which zero the rest.
  * Normalize memory through TEMP to retain the ordinary relocation and
  * bounds checks, including a faulting source whose result is unused. */
-static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s) {
+static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuffle) {
   static const struct {
     const char *name;
     unsigned kind, bits;
-  } ops[] = {{"movsd", ZIRAN_XMM_MERGE, 64},       {"movss", ZIRAN_XMM_MERGE, 32},
-             {"movd", ZIRAN_XMM_INSERT, 32},       {"movq", ZIRAN_XMM_INSERT, 64},
-             {"movaps", ZIRAN_XMM_COPY, 128},      {"movups", ZIRAN_XMM_COPY, 128},
-             {"movapd", ZIRAN_XMM_COPY, 128},      {"movupd", ZIRAN_XMM_COPY, 128},
-             {"movdqa", ZIRAN_XMM_COPY, 128},      {"movdqu", ZIRAN_XMM_COPY, 128},
-             {"pxor", ZIRAN_XMM_XOR, 128},         {"xorpd", ZIRAN_XMM_XOR, 128},
-             {"xorps", ZIRAN_XMM_XOR, 128},        {"pand", ZIRAN_XMM_AND, 128},
-             {"andpd", ZIRAN_XMM_AND, 128},        {"andps", ZIRAN_XMM_AND, 128},
-             {"por", ZIRAN_XMM_OR, 128},           {"orpd", ZIRAN_XMM_OR, 128},
-             {"orps", ZIRAN_XMM_OR, 128},          {"cvtsi2sd", ZIRAN_XMM_FROM_INT, 64},
-             {"cvtsi2ss", ZIRAN_XMM_FROM_INT, 32}, {"cvttsd2si", ZIRAN_XMM_TRUNC, 64},
-             {"cvttss2si", ZIRAN_XMM_TRUNC, 32},   {"cvtsd2ss", ZIRAN_XMM_CONVERT, 32},
-             {"cvtss2sd", ZIRAN_XMM_CONVERT, 64},  {"ucomisd", ZIRAN_XMM_COMPARE, 64},
-             {"ucomiss", ZIRAN_XMM_COMPARE, 32},   {"comisd", ZIRAN_XMM_COMPARE, 64},
-             {"comiss", ZIRAN_XMM_COMPARE, 32},    {"addsd", ZIRAN_XMM_ADD, 64},
-             {"addss", ZIRAN_XMM_ADD, 32},         {"subsd", ZIRAN_XMM_SUB, 64},
-             {"subss", ZIRAN_XMM_SUB, 32},         {"mulsd", ZIRAN_XMM_MUL, 64},
-             {"mulss", ZIRAN_XMM_MUL, 32},         {"divsd", ZIRAN_XMM_DIV, 64},
-             {"divss", ZIRAN_XMM_DIV, 32},         {"minsd", ZIRAN_XMM_MIN, 64},
-             {"minss", ZIRAN_XMM_MIN, 32},         {"maxsd", ZIRAN_XMM_MAX, 64},
-             {"maxss", ZIRAN_XMM_MAX, 32},         {"sqrtsd", ZIRAN_XMM_SQRT, 64},
+  } ops[] = {{"pshufd", ZIRAN_XMM_SHUFFLE, 128},
+             {"pcmpeqb", ZIRAN_XMM_EQ_BYTE, 128},
+             {"pmovmskb", ZIRAN_XMM_BYTE_MASK, 128},
+             {"movsd", ZIRAN_XMM_MERGE, 64},
+             {"movss", ZIRAN_XMM_MERGE, 32},
+             {"movd", ZIRAN_XMM_INSERT, 32},
+             {"movq", ZIRAN_XMM_INSERT, 64},
+             {"movaps", ZIRAN_XMM_COPY, 128},
+             {"movups", ZIRAN_XMM_COPY, 128},
+             {"movapd", ZIRAN_XMM_COPY, 128},
+             {"movupd", ZIRAN_XMM_COPY, 128},
+             {"movdqa", ZIRAN_XMM_COPY, 128},
+             {"movdqu", ZIRAN_XMM_COPY, 128},
+             {"pxor", ZIRAN_XMM_XOR, 128},
+             {"xorpd", ZIRAN_XMM_XOR, 128},
+             {"xorps", ZIRAN_XMM_XOR, 128},
+             {"pand", ZIRAN_XMM_AND, 128},
+             {"andpd", ZIRAN_XMM_AND, 128},
+             {"andps", ZIRAN_XMM_AND, 128},
+             {"por", ZIRAN_XMM_OR, 128},
+             {"orpd", ZIRAN_XMM_OR, 128},
+             {"orps", ZIRAN_XMM_OR, 128},
+             {"cvtsi2sd", ZIRAN_XMM_FROM_INT, 64},
+             {"cvtsi2ss", ZIRAN_XMM_FROM_INT, 32},
+             {"cvttsd2si", ZIRAN_XMM_TRUNC, 64},
+             {"cvttss2si", ZIRAN_XMM_TRUNC, 32},
+             {"cvtsd2ss", ZIRAN_XMM_CONVERT, 32},
+             {"cvtss2sd", ZIRAN_XMM_CONVERT, 64},
+             {"ucomisd", ZIRAN_XMM_COMPARE, 64},
+             {"ucomiss", ZIRAN_XMM_COMPARE, 32},
+             {"comisd", ZIRAN_XMM_COMPARE, 64},
+             {"comiss", ZIRAN_XMM_COMPARE, 32},
+             {"addsd", ZIRAN_XMM_ADD, 64},
+             {"addss", ZIRAN_XMM_ADD, 32},
+             {"subsd", ZIRAN_XMM_SUB, 64},
+             {"subss", ZIRAN_XMM_SUB, 32},
+             {"mulsd", ZIRAN_XMM_MUL, 64},
+             {"mulss", ZIRAN_XMM_MUL, 32},
+             {"divsd", ZIRAN_XMM_DIV, 64},
+             {"divss", ZIRAN_XMM_DIV, 32},
+             {"minsd", ZIRAN_XMM_MIN, 64},
+             {"minss", ZIRAN_XMM_MIN, 32},
+             {"maxsd", ZIRAN_XMM_MAX, 64},
+             {"maxss", ZIRAN_XMM_MAX, 32},
+             {"sqrtsd", ZIRAN_XMM_SQRT, 64},
              {"sqrtss", ZIRAN_XMM_SQRT, 32}};
 
   unsigned kind = 0, bits = 0;
@@ -43,8 +80,44 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s) {
       s.rounding) {
     return as_fail(a, "unsupported IR vector form");
   }
-  if (bits == 128 && (d.kind != XMM || s.kind != XMM)) {
-    return as_fail(a, "unsupported IR packed memory");
+  if (bits == 128) {
+    int extended = a->portable->flow->unit->version >= 15;
+    if (!extended && (kind >= ZIRAN_XMM_LOAD || d.kind != XMM || s.kind != XMM)) {
+      return as_fail(a, "unsupported packed IR form");
+    }
+    if (kind == ZIRAN_XMM_BYTE_MASK && d.kind == REG && (unsigned)d.reg < 16 &&
+        s.kind == XMM) {
+      return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_XMM,
+                                           .reg = d.reg,
+                                           .operand = s.reg,
+                                           .width = 128,
+                                           .condition = kind});
+    }
+    if (kind == ZIRAN_XMM_COPY && d.kind == MEM && s.kind == XMM) {
+      return flow_packed_memory(a, d, s.reg, 1);
+    }
+    if (d.kind != XMM || (s.kind != XMM && s.kind != MEM) ||
+        kind == ZIRAN_XMM_BYTE_MASK || (kind == ZIRAN_XMM_SHUFFLE && shuffle < 0)) {
+      return as_fail(a, "unsupported packed IR operands");
+    }
+    if (s.kind == MEM) {
+      if (kind == ZIRAN_XMM_COPY) {
+        return flow_packed_memory(a, s, d.reg, 0);
+      }
+      if (!flow_packed_memory(a, s, 16, 0)) {
+        return 0;
+      }
+      s.reg = 16;
+    }
+    unsigned src = s.reg;
+    if (kind == ZIRAN_XMM_SHUFFLE) {
+      src |= (unsigned)shuffle << 8;
+    }
+    return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_XMM,
+                                         .reg = d.reg,
+                                         .operand = src,
+                                         .width = 128,
+                                         .condition = kind});
   }
   if (kind == ZIRAN_XMM_MERGE && s.kind == MEM) {
     kind = ZIRAN_XMM_INSERT;
