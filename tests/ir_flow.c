@@ -638,6 +638,9 @@ static void check_base_pairs(void) {
                   "test word [r10],128\nmovzx ecx,al\nmovsx eax,dx\n"
                   "mov byte ptr [rdi],dl\nmovzx eax,byte [rax+rcx*2]\n"
                   "shl eax,3\nror r9,cl\nsar r11d,1\nrcl dl,1\n"
+                  "mov r15, [r13 + r12 * 8 - 129]\nmov [rbx+rsi*2+127], r14w\n"
+                  "lea r9, [r10 + rsp + 8]\nmov edx, [r15+rbp*1]\n"
+                  "mov [r8+r11], dl\nmov eax, [rax+rcx*(2+2)]\n"
                   "mov eax, [rcx + rdx*4]\nmov [esp + 12], eax\n.done: ret\n"
                   "section .data\ndd main.done-main\n";
   const char *b = "helper: MOV r8, [rsp + 128]\nMOV [rbp - 128], r8w\n"
@@ -648,6 +651,9 @@ static void check_base_pairs(void) {
                   "TEST word [r10],128\nMOVZX ecx,al\nMOVSX eax,dx\n"
                   "MOV byte ptr [rdi],dl\nMOVZX eax,byte [rax+rcx*2]\n"
                   "SHL eax,3\nROR r9,cl\nSAR r11d,1\nRCL dl,1\n"
+                  "MOV r15, [r13 + r12 * 8 - 129]\nMOV [rbx+rsi*2+127], r14w\n"
+                  "LEA r9, [r10 + rsp + 8]\nMOV edx, [r15+rbp*1]\n"
+                  "MOV [r8+r11], dl\nMOV eax, [rax+rcx*(2+2)]\n"
                   "MOV eax, [rcx + rdx*4]\nMOV [esp + 12], eax\n.done: ret\n"
                   "section .rodata\ndd helper.done-helper\n";
   ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
@@ -658,6 +664,10 @@ static void check_base_pairs(void) {
   const char *bad[] = {"global main\nmain: mov ah,[r12]\nret\n",
                        "global main\nmain: mov eax,[rsp + 2147483648]\nret\n",
                        "global main\nmain: mov eax,[rsp + 1]junk\nret\n",
+                       "global main\nmain:\nmov eax,[rax+rcx*3]\nret\n",
+                       "global main\nmain:\nmov eax,[rax+rcx*4+rdx]\nret\n",
+                       "global main\nmain:\nmov eax,[rax+ecx*2]\nret\n",
+                       "global main\nmain:\nmov eax,[rax+rdi*8]junk\nret\n",
                        "global main\nmain: add rax,ebx\nret\n",
                        "global main\nmain: cmp byte [r8],256\nret\n",
                        "global main\nmain: movzx eax,dword [rax]\nret\n",

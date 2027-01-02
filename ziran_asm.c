@@ -622,6 +622,29 @@ static int nasm_scaled_index(Operand *v, char *group, char *scale) {
   return 1;
 }
 
+/* An unscaled stack pointer must occupy the base field, even when
+ * written second. Use the same ordering for direct NASM operands. */
+static int as_intel_reg_term(Operand *v, int reg) {
+  if (reg >= 32) {
+    if (v->index >= 0) {
+      return 0;
+    }
+    v->index = reg;
+  } else if (v->base < 0) {
+    v->base = reg;
+  } else if (v->index < 0) {
+    if (reg == 4) {
+      v->index = v->base;
+      v->base = reg;
+    } else {
+      v->index = reg;
+    }
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
 static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
   int64_t constant;
   char *star = strchr(s, '*');
@@ -662,24 +685,7 @@ static int as_intel_term(Assembler *a, Operand *v, char *s, int sign) {
     if (sign < 0) {
       return 0;
     }
-    if (reg >= 32) {
-      if (v->index >= 0) {
-        return 0;
-      }
-      v->index = reg;
-    } else if (v->base < 0) {
-      v->base = reg;
-    } else if (v->index < 0) {
-      if (reg == 4) {
-        v->index = v->base;
-        v->base = reg;
-      } else {
-        v->index = reg;
-      }
-    } else {
-      return 0;
-    }
-    return 1;
+    return as_intel_reg_term(v, reg);
   }
   Operand x = as_empty();
   if (!as_value(a, s, &x, 0)) {

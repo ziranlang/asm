@@ -441,25 +441,51 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length, int folde
   return 1;
 }
 
-/* Recognize a single 64-bit base with an optional folded decimal offset.
- * Leave symbols, scale factors and address-size overrides to as_intel_mem.
- * A miss must preserve the statement and cannot create a symbol or fixup. */
-static int nasm_base_operand(char *text, Operand *v) {
-  char *base = (char *)gas_space(text + 1);
-  char *end = (char *)nasm_token(base);
+/* Speculative parses must restore the line and never intern a symbol. */
+static int nasm_address_register(char **text, Operand *v) {
+  char *start = *text, *end = (char *)nasm_token(start);
   char saved = *end;
   *end = 0;
-  int reg = as_address_reg(base, v);
+  int reg = as_address_reg(start, v);
   *end = saved;
-  if (reg < 0 || reg >= 16 || v->address != 64) {
+  *text = (char *)gas_space(end);
+  return reg >= 0 && reg < 16 && v->address == 64 ? reg : -1;
+}
+
+/* Recognize base + index * scale + displacement. Leave symbols, complex
+ * expressions and address-size overrides to as_intel_mem. */
+static int nasm_base_operand(char *text, Operand *v) {
+  char *p = (char *)gas_space(text + 1);
+  int reg = nasm_address_register(&p, v);
+  if (reg < 0) {
     return 0;
   }
   v->kind = MEM;
   v->base = reg;
-  const char *p = gas_space(end);
+  if (*p == '+') {
+    char *index = (char *)gas_space(p + 1);
+    if (*index == 'r') {
+      reg = nasm_address_register(&index, v);
+      if (reg < 0) {
+        return 0;
+      }
+      if (*index == '*') {
+        const char *scale = gas_space(index + 1);
+        if (*scale != '1' && *scale != '2' && *scale != '4' && *scale != '8') {
+          return 0;
+        }
+        v->index = reg;
+        v->scale = *scale - '0';
+        index = (char *)gas_space(scale + 1);
+      } else if (!as_intel_reg_term(v, reg)) {
+        return 0;
+      }
+      p = index;
+    }
+  }
   if (*p == '+' || *p == '-') {
     int negative = *p == '-';
-    p = gas_space(p + 1);
+    p = (char *)gas_space(p + 1);
     if (*p < '0' || *p > '9' || (*p == '0' && isdigit((unsigned char)p[1]))) {
       return 0;
     }
@@ -471,7 +497,7 @@ static int nasm_base_operand(char *text, Operand *v) {
       }
     } while (*p >= '0' && *p <= '9');
     v->value = negative ? -value : value;
-    p = gas_space(p);
+    p = (char *)gas_space(p);
   }
   return *p == ']' && !p[1];
 }
