@@ -815,6 +815,19 @@ static void check_link(void) {
   assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
   assert(strstr(error, "source boundary"));
   assert(emitted == 2);
+  const char *caller = "extern lib.helper, datum\nmain: mov eax,[rel datum]\ncall "
+                       "lib.helper\n.private: ret\nglobal main\n";
+  const char *callee = "global lib.helper, datum\nlib:\n.helper: add eax,7\n.private: "
+                       "ret\nsection .data\ndatum: dd 35\n";
+  inputs[0] = inputs[2] = (ZiranNasmSource){callee, strlen(callee), NULL};
+  inputs[1] = (ZiranNasmSource){caller, strlen(caller), NULL};
+  assert(ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  assert(ziran_asm_unit_nasm(inputs + 1, 2, &unit, error, sizeof error));
+  assert(emitted == 4);
+  const char *missing = "global main\nmain: jmp .missing\n";
+  inputs[0] = (ZiranNasmSource){missing, strlen(missing), NULL};
+  assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+  assert(strstr(error, "undefined local symbol (missing extern): main.missing"));
 }
 
 static int compound(void *ctx, const ZiranAsmStep64 *s, size_t n,

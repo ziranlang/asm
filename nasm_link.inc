@@ -12,6 +12,7 @@ typedef struct NasmDeclaration {
  * for repeated lookups against symbols from earlier translation units. */
 typedef struct {
   NasmDeclaration *head, *buckets[256];
+  int dotted;
 } NasmDeclarations;
 
 static NasmDeclaration **nasm_declaration_slot(NasmDeclarations *list,
@@ -47,6 +48,9 @@ static const char *nasm_declarations(char *lines, NasmDeclarations *list) {
         int bind = name && !exported ? nasm_import_binding(name) : 1;
         if (!bind || !name || !as_ident(name)) {
           return "invalid NASM declaration";
+        }
+        if (strchr(name, '.')) {
+          list->dotted = 1;
         }
         NasmDeclaration **slot = nasm_declaration_slot(list, name);
         NasmDeclaration *d = *slot;
@@ -213,7 +217,10 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations 
       i = d->id - 1;
     } else {
       i = next_symbol++;
-      d = *nasm_declaration_slot(list, a->symbols[i].name);
+      /* A qualified local can only match a declaration containing a dot.
+       * Avoid hashing the full scope again for every private label. */
+      const char *name = a->symbols[i].name;
+      d = !list->dotted && strchr(name, '.') ? NULL : *nasm_declaration_slot(list, name);
     }
     ziran_elf_symbol *sym = &a->symbols[i];
     if (!d && !sym->section) {
