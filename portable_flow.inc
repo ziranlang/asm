@@ -46,12 +46,14 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
                      ((uint64_t)(m.index + 1) << 40) |
                      ((uint64_t)(m.index < 0 ? 1 : m.scale) << 48) |
                      ((uint64_t)(m.address == 32 ? 32 : 64) << 56);
-  return flow_step(a, (ZiranAsmStep64){.op = lea     ? ZIRAN_ASM_LEA
-                                             : store ? ZIRAN_ASM_STORE
-                                                     : ZIRAN_ASM_LOAD,
-                                       .operand = address,
-                                       .reg = r.reg,
-                                       .width = r.width});
+  return flow_step(
+      a, (ZiranAsmStep64){.op = lea     ? ZIRAN_ASM_LEA
+                                : store ? ZIRAN_ASM_STORE
+                                        : ZIRAN_ASM_LOAD,
+                          .condition = a->portable->locked ? ZIRAN_ASM_LOCKED : 0,
+                          .operand = address,
+                          .reg = r.reg,
+                          .width = r.width});
 }
 
 static const char *const flow_names[] = {"mov", "add", "sub", "cmp",
@@ -196,6 +198,47 @@ static int flow_cmov(Assembler *a, Operand d, Operand s, int cc) {
                                        .condition = cc});
 }
 
+static int flow_copy_reg(Assembler *a, int d, int s, int width) {
+  return flow_step(
+      a, (ZiranAsmStep64){.op = ZIRAN_ASM_MOV, .reg = d, .operand = s, .width = width});
+}
+
+/* Save the old destination until the write completes. A memory address
+ * may itself contain the register that receives the old value. */
+static int flow_exchange(Assembler *a, Operand d, Operand s, int add) {
+  if (!add && s.kind == MEM) {
+    Operand x = d;
+    d = s;
+    s = x;
+  }
+  int width = s.width;
+  unsigned limit = width == 8 ? 20 : 16;
+  if ((width != 8 && width != 16 && width != 32 && width != 64) || s.kind != REG ||
+      (unsigned)s.reg >= limit || (d.width && d.width != width) ||
+      (d.kind != MEM && (d.kind != REG || (unsigned)d.reg >= limit))) {
+    return as_fail(a, "unsupported IR exchange operands");
+  }
+  Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = width};
+  if (d.kind == MEM && !flow_memory(a, "mov", tmp, d)) {
+    return 0;
+  }
+  int dest = d.kind == MEM ? ZIRAN_ASM_TEMP : d.reg;
+  int same = dest == s.reg;
+  if (!same && !flow_copy_reg(a, ZIRAN_ASM_SAVED, dest, width)) {
+    return 0;
+  }
+  if (!flow_step(a, (ZiranAsmStep64){.op = add ? ZIRAN_ASM_ADD : ZIRAN_ASM_MOV,
+                                     .reg = dest,
+                                     .operand = s.reg,
+                                     .width = width})) {
+    return 0;
+  }
+  if (d.kind == MEM && !flow_memory(a, "mov", d, tmp)) {
+    return 0;
+  }
+  return same || flow_copy_reg(a, s.reg, ZIRAN_ASM_SAVED, width);
+}
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal) {
@@ -206,6 +249,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 8 && n == 2 &&
+        (!strcmp(op, "xchg") || !strcmp(op, "xadd"))) {
+      return flow_exchange(a, v[0], v[1], !strcmp(op, "xadd"));
+    }
     if (p->flow->unit && p->flow->unit->version >= 7) {
       if (n == 1 && !strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
         return flow_unary(a, v[0], ZIRAN_ASM_SET, x86_condition(op + 3));

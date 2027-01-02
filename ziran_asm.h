@@ -183,6 +183,11 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit version 8 adds exchange operations. SAVED, like TEMP, is local to
+ * one instruction. Paired LOAD and STORE with LOCKED in condition must
+ * execute indivisibly, including for an implicit lock on memory XCHG.
+ * No intervening step can branch or change the address registers. */
+enum { ZIRAN_ASM_SAVED = 21, ZIRAN_ASM_LOCKED = 1 };
 /* Unit version 7 adds conditional writes and unary integer operations.
  * CMOV and SET use the same condition numbers as conditional jumps. */
 /* Unit version 6 adds CPU queries and register bit tests. */

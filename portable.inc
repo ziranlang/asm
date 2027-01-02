@@ -628,7 +628,15 @@ static int lower_scalar_ir(Assembler *a, const char *op, Operand *v, int n) {
 /* Memory XCHG always locks, with or without an explicit prefix. */
 static int lower_prefixed(Assembler *a, const char *op, Operand *v, int n, int lock) {
   if (a->portable->flow) {
-    return !lock && flow_instruction(a, op, v, n);
+    int atomic = lock || (n == 2 && !strcmp(op, "xchg") &&
+                          (v[0].kind == MEM || v[1].kind == MEM));
+    if (atomic && (!a->portable->flow->unit || a->portable->flow->unit->version < 8)) {
+      return as_fail(a, "atomic memory operation requires assembly unit v8");
+    }
+    a->portable->locked = atomic;
+    int ok = flow_instruction(a, op, v, n);
+    a->portable->locked = 0;
+    return ok;
   }
   if (a->portable->ir) {
     return !lock && lower_scalar_ir(a, op, v, n);
@@ -655,13 +663,14 @@ static const char *lower_console(const char *name) {
  * Only inline console calls if the program cannot observe the guest stack.
  * Otherwise preserve the same checked call/return protocol as local calls. */
 enum { CALL_FRAGMENT_SIZE = 96 };
+
 static int lower_call(Assembler *a, const ziran_elf_reloc *r, char *out) {
   unsigned site = (unsigned)r->addend;
   int n;
   if (a->portable->stack) {
     n = snprintf(out, CALL_FRAGMENT_SIZE,
-                 "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto L%u;C%u:;\n",
-                 site, r->symbol, site);
+                 "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto L%u;C%u:;\n", site,
+                 r->symbol, site);
   } else {
     const char *call = lower_console(a->symbols[r->symbol - 1].name);
     if (!call) {

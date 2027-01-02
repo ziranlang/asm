@@ -198,7 +198,31 @@ static int conditional(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int exchanges(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                     const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 17 && !count);
+  const int loads[] = {0, 3, 8};
+  for (unsigned i = 0; i < 3; ++i) {
+    const ZiranAsmStep64 *load = s + loads[i], *store = load + (i ? 3 : 2);
+    assert(load->op == ZIRAN_ASM_LOAD && store->op == ZIRAN_ASM_STORE);
+    assert(load->condition == ZIRAN_ASM_LOCKED && store->condition == ZIRAN_ASM_LOCKED);
+    assert(load->operand == store->operand);
+  }
+  assert(s[4].reg == ZIRAN_ASM_SAVED && s[5].op == ZIRAN_ASM_ADD &&
+         s[7].operand == ZIRAN_ASM_SAVED);
+  assert(s[13].reg == ZIRAN_ASM_SAVED && s[14].operand == 16 && s[15].reg == 16);
+  return 1;
+}
+
 int main(void) {
+  const char *ops8 = "global main\nmain: lock inc qword [rsp-8]\nlock xadd "
+                     "[rax],eax\nxchg ecx,[rcx]\nxchg al,ah\nret\n";
+  ZiranAsmUnit exchanged = {7, NULL, exchanges};
+  assert(!ziran_asm_unit_x86_64(ops8, strlen(ops8), 1, &exchanged, NULL, 0));
+  exchanged.version = 8;
+  assert(ziran_asm_unit_x86_64(ops8, strlen(ops8), 1, &exchanged, NULL, 0));
   const char *writes = "global main\nmain: cmova r14,[rsp-8]\nsetc [rsp-1]\nneg byte "
                        "[rsp-1]\nnot ah\nbswap rax\nret\n";
   ZiranAsmUnit conditional_unit = {6, NULL, conditional};
