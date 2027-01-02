@@ -391,6 +391,12 @@ typedef struct {
 enum { ZIRAN_ARM_ALWAYS = 10, ZIRAN_ARM_PREDICATES = 15 };
 enum { ZIRAN_ARM_KEEP, ZIRAN_ARM_INC, ZIRAN_ARM_INV, ZIRAN_ARM_NEG };
 
+/* Unit v28 arithmetic and logical instructions can shift a register before
+ * use. transform is SHL, SHR, SAR or ROR, the low operand word is the source
+ * register and the high word is a count or ZIRAN_ARM_COUNT_REG plus a GPR.
+ * The layout of unmodified operands and conditional selects is unchanged. */
+enum { ZIRAN_ARM_COUNT_REG = 256 };
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit

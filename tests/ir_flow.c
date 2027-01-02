@@ -3,6 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 
+static int arm_modified(void *context, const ZiranArmStep *rows, size_t n,
+                        unsigned entry, unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n >= 2 && rows->op == ZIRAN_ASM_ADD && rows->left == 1);
+  assert(rows->transform == ZIRAN_ASM_SHL && (uint32_t)rows->operand == 2);
+  assert((rows->operand >> 32) == (bits == 64 ? 3 : ZIRAN_ARM_COUNT_REG + 3));
+  return 1;
+}
+
 static int arm_stream(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                       unsigned bits) {
   ++*(int *)context;
@@ -780,7 +789,21 @@ int main(void) {
     const char *src = i < 3 ? arm32 : arm64;
     assert(ziran_asm_direct_file(src, strlen(src), 0, &input, &target, arm_stream,
                                  problem, sizeof problem));
-    const char *invalid[] = {"b unknown\n",
+    const char *modified = i < 3 ? "main: add r0,r1,r2,lsl r3\nbx lr\n"
+                                 : "main: add x0,x1,x2,lsl #3\nret\n";
+    int received = 0;
+    ZiranAsmUnit shifted = {27, &received, NULL};
+    assert(!ziran_asm_direct_file(modified, strlen(modified), 0, &input, &shifted,
+                                  arm_modified, problem, sizeof problem));
+    shifted.version = 28;
+    assert(ziran_asm_direct_file(modified, strlen(modified), 0, &input, &shifted,
+                                 arm_modified, problem, sizeof problem));
+    assert(received == 1);
+    const char *invalid[] = {"add w0,w1,w2,lsl #32\nret\n",
+                             "add x0,x1,x2,ror #1\nret\n",
+                             "add r0,r1,r2,lsl sp\nbx lr\n",
+                             "add x0,x1,#1,lsl #3\nret\n",
+                             "b unknown\n",
                              "mov w0,x1\nret\n",
                              "mov r14,#0\nbx lr\n",
                              "mov x30,#0\nret\n",
@@ -798,7 +821,7 @@ int main(void) {
                              "lsl r0,r1,#32\nbx lr\n",
                              "ror r0,r1,#32\nbx lr\n"};
     for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++) {
-      assert(!ziran_asm_direct_file(invalid[j], strlen(invalid[j]), 0, &input, &target,
+      assert(!ziran_asm_direct_file(invalid[j], strlen(invalid[j]), 0, &input, &shifted,
                                     arm_stream, problem, sizeof problem));
       assert(strstr(problem, i < 3 ? "ARM32" : "AArch64"));
     }

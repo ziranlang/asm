@@ -91,7 +91,63 @@ static int arm_ir_shift(ZiranArmStep *r, const char *op, char **v, int n, int wi
   return 1;
 }
 
-static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
+/* AArch64 keeps the modifier and count in one token. ARM32 splits them
+ * and can use a third register, including the destination, for the count. */
+static int arm_ir_modifier(ZiranArmStep *r, char **v, int n, int wide) {
+  const char *name = v[n];
+  int arithmetic =
+      r->op == ZIRAN_ASM_ADD || r->op == ZIRAN_ASM_SUB || r->op == ZIRAN_ASM_CMP;
+  if (r->op == ZIRAN_ASM_IMUL || (wide && r->op == ZIRAN_ASM_MOV) ||
+      (!wide && strlen(name) != 3)) {
+    return 0;
+  }
+  if (!strncmp(name, "lsl", 3) || (!wide && !strcmp(name, "asl"))) {
+    r->transform = ZIRAN_ASM_SHL;
+  } else if (!strncmp(name, "lsr", 3)) {
+    r->transform = ZIRAN_ASM_SHR;
+  } else if (!strncmp(name, "asr", 3)) {
+    r->transform = ZIRAN_ASM_SAR;
+  } else if (!strncmp(name, "ror", 3) && (!wide || !arithmetic)) {
+    r->transform = ZIRAN_ASM_ROR;
+  } else {
+    return 0;
+  }
+  if (wide) {
+    uint64_t amount;
+    if (!a64_num(name + 3, &amount) || amount >= r->width) {
+      return 0;
+    }
+    if (r->immediate) {
+      if (!arithmetic || r->transform != ZIRAN_ASM_SHL || (amount && amount != 12) ||
+          r->operand > 4095) {
+        return 0;
+      }
+      r->operand <<= amount;
+      r->transform = 0;
+    } else {
+      r->operand |= amount << 32;
+    }
+  } else {
+    if (r->immediate) {
+      return 0;
+    }
+    int reg = a32_reg(v[n + 1]);
+    unsigned amount;
+    if (reg >= 0 && reg < 13) {
+      amount = ZIRAN_ARM_COUNT_REG + reg;
+    } else if (reg >= 0 || *v[n + 1] == '=' || !a32_number(v[n + 1], &amount) ||
+               amount > 32 ||
+               (amount == 32 && r->transform != ZIRAN_ASM_SHR &&
+                r->transform != ZIRAN_ASM_SAR)) {
+      return 0;
+    }
+    r->operand |= (uint64_t)amount << 32;
+  }
+  return 1;
+}
+
+static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide,
+                       unsigned version) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
       (wide && !strcmp(op, "ret") &&
        (!n || (n == 1 && a64_reg(v[0]) == 30 && !a64_word_reg(v[0]))))) {
@@ -184,9 +240,12 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   if (cmp) {
     r->dst = 32;
   }
-  if (n != (mov || cmp ? 2 : 3)) {
+  int operands = mov || cmp ? 2 : 3;
+  int modified = n != operands;
+  if (modified && (version < 28 || n != operands + (wide ? 1 : 2))) {
     return 0;
   }
+  n = operands;
   r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
   for (int i = 0; i < n; i++) {
     int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
@@ -196,7 +255,10 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       }
       r->immediate = 1;
       if (wide) {
-        return a64_num(v[i], &r->operand);
+        if (!a64_num(v[i], &r->operand)) {
+          return 0;
+        }
+        continue;
       }
       unsigned imm;
       if (!a32_number(v[i], &imm)) {
@@ -218,11 +280,11 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       }
     }
   }
-  return 1;
+  return !modified || arm_ir_modifier(r, v, n, wide);
 }
 
-static int arm_ir32(const char *source, size_t length, void *context, ZiranArmEmit emit,
-                    char *error, size_t capacity) {
+static int arm_ir32(const char *source, size_t length, const ZiranAsmUnit *unit,
+                    ZiranArmEmit emit, char *error, size_t capacity) {
   a32_state s = {0};
   char *text = NULL;
   ZiranArmStep *rows = NULL;
@@ -250,7 +312,8 @@ static int arm_ir32(const char *source, size_t length, void *context, ZiranArmEm
     }
     ZiranArmStep *r = rows + count++;
     r->line = line;
-    if (l->close || l->write || !arm_ir_step(r, l->op, l->arg, l->count, 0)) {
+    if (l->close || l->write ||
+        !arm_ir_step(r, l->op, l->arg, l->count, 0, unit->version)) {
       goto done;
     }
     if (r->op == ZIRAN_ASM_JUMP) {
@@ -271,7 +334,7 @@ static int arm_ir32(const char *source, size_t length, void *context, ZiranArmEm
   }
   /* ARM32 permits falling off the last instruction. */
   rows[count++] = (ZiranArmStep){.op = ZIRAN_ASM_RETURN, .line = line};
-  ok = emit(context, rows, count, s.entry ? s.lines[s.entry - 1].rank : 0, 32);
+  ok = emit(unit->context, rows, count, s.entry ? s.lines[s.entry - 1].rank : 0, 32);
 done:
   if (!ok && error && capacity) {
     snprintf(error, capacity, "ARM32 line %u: invalid or unsupported direct assembly",
@@ -282,6 +345,11 @@ done:
   return ok;
 }
 
+typedef struct {
+  ZiranArmStep *rows;
+  unsigned version;
+} ArmIr64;
+
 static int arm_ir64_line(a64_unit *u, void *context, char *op, char **v, int n) {
   if (*op == '.') {
     return arm_ir_directive(op);
@@ -290,9 +358,10 @@ static int arm_ir64_line(a64_unit *u, void *context, char *op, char **v, int n) 
   if (!u->pass) {
     return index < 16384;
   }
-  ZiranArmStep *r = (ZiranArmStep *)context + index;
+  ArmIr64 *stream = context;
+  ZiranArmStep *r = stream->rows + index;
   r->line = u->physical;
-  if (!arm_ir_step(r, op, v, n, 1)) {
+  if (!arm_ir_step(r, op, v, n, 1, stream->version)) {
     return 0;
   }
   if (r->op == ZIRAN_ASM_JUMP) {
@@ -305,8 +374,8 @@ static int arm_ir64_line(a64_unit *u, void *context, char *op, char **v, int n) 
   return 1;
 }
 
-static int arm_ir64(const char *source, size_t length, void *context, ZiranArmEmit emit,
-                    char *error, size_t capacity) {
+static int arm_ir64(const char *source, size_t length, const ZiranAsmUnit *unit,
+                    ZiranArmEmit emit, char *error, size_t capacity) {
   a64_unit u = {0};
   char *text = NULL;
   ZiranArmStep *rows = NULL;
@@ -333,7 +402,8 @@ static int arm_ir64(const char *source, size_t length, void *context, ZiranArmEm
   u.text_end = u.pc;
   u.pass = 1;
   rows = calloc(count, sizeof *rows);
-  if (!rows || !a64_scan(&u, source, length, text, arm_ir64_line, rows)) {
+  if (!rows || !a64_scan(&u, source, length, text, arm_ir64_line,
+                         &(ArmIr64){rows, unit->version})) {
     goto done;
   }
   if (rows[count - 1].op != ZIRAN_ASM_RETURN &&
@@ -341,7 +411,8 @@ static int arm_ir64(const char *source, size_t length, void *context, ZiranArmEm
         rows[count - 1].predicate == ZIRAN_ARM_ALWAYS)) {
     goto done;
   }
-  ok = emit(context, rows, count, entry ? (entry->pc - a64_text_base) / 4 : 0, 64);
+  ok =
+      emit(unit->context, rows, count, entry ? (entry->pc - a64_text_base) / 4 : 0, 64);
 done:
   if (!ok && error && capacity) {
     snprintf(error, capacity, "AArch64 line %u: invalid or unsupported direct assembly",
@@ -361,12 +432,12 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit) {
+  if (!unit || unit->version > 28) {
     return 0;
   }
   if (error && capacity) {
     *error = 0;
   }
-  return (arch == ASM_ARM ? arm_ir32 : arm_ir64)(source, length, unit->context, arm,
-                                                 error, capacity);
+  return (arch == ASM_ARM ? arm_ir32 : arm_ir64)(source, length, unit, arm, error,
+                                                 capacity);
 }
