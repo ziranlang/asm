@@ -317,6 +317,9 @@ enum {
 /* Unit version 9 adds direction changes (operand 0 forward, 1 backward)
  * and string transfers. The latter carry address width in operand and
  * set condition to 1 when repeated by the count register. */
+/* Unit v24 SHL/SHR can receive bits from a second register. */
+enum { ZIRAN_ASM_DOUBLE_SHIFT = 16 };
+
 /* Unit v23 LOAD/STORE for memory bit strings. The low four condition
  * bits select a signed register index in bits, rounded down to a word. */
 enum { ZIRAN_ASM_BIT_STRING = 32 };

@@ -553,10 +553,21 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     }
     int rotate = v18 && (!strcmp(op, "rol") || !strcmp(op, "ror") ||
                          !strcmp(op, "rcl") || !strcmp(op, "rcr"));
-    if (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
-        (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||
-         !strcmp(op, "sar") || rotate)) {
-      Operand x = v[0], count = n == 2 ? v[1] : (Operand){.kind = IMM, .value = 1};
+    int pair = p->flow->unit && p->flow->unit->version >= 24 && n == 3 &&
+               (!strcmp(op, "shld") || !strcmp(op, "shrd"));
+    if (pair || (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
+                 (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||
+                  !strcmp(op, "sar") || rotate))) {
+      Operand x = v[0], count = n >= 2 ? v[n - 1] : (Operand){.kind = IMM, .value = 1};
+      if (pair) {
+        if (x.kind == MEM && !x.width) {
+          x.width = v[1].width;
+        }
+        if (v[1].kind != REG || (unsigned)v[1].reg >= 16 || x.width != v[1].width ||
+            x.width == 8) {
+          return as_fail(a, "unsupported double shift source");
+        }
+      }
       Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
       if (count.symbol ||
           (count.kind != IMM &&
@@ -575,6 +586,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
                              .reg = x.kind == MEM ? ZIRAN_ASM_TEMP : x.reg,
                              .width = x.width,
                              .operand = 1};
+      if (pair) {
+        step.condition = ZIRAN_ASM_DOUBLE_SHIFT | v[1].reg;
+      }
       if (rotate) {
         step.op = ZIRAN_ASM_ROL + (op[1] == 'c' ? 2 : 0) + (op[2] == 'r');
       }

@@ -415,7 +415,24 @@ static int bit_strings(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int double_shifts(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                         const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 3 && !count);
+  assert(s[0].op == ZIRAN_ASM_SHL && s[0].condition == (ZIRAN_ASM_DOUBLE_SHIFT | 9) &&
+         s[0].operand == 1);
+  assert(s[1].op == ZIRAN_ASM_SHR && s[1].condition == (ZIRAN_ASM_DOUBLE_SHIFT | 3) &&
+         s[1].reg == 15);
+  return 1;
+}
+
 int main(void) {
+  const char *pair_src = "global main\nmain: shld r8,r9,1\nshrd r15,rbx,cl\nret\n";
+  ZiranAsmUnit pair_unit = {23, NULL, double_shifts};
+  assert(!ziran_asm_unit_x86_64(pair_src, strlen(pair_src), 1, &pair_unit, NULL, 0));
+  pair_unit.version = 24;
+  assert(ziran_asm_unit_x86_64(pair_src, strlen(pair_src), 1, &pair_unit, NULL, 0));
   const char *bit_src =
       "global main\nmain: bts dword [rsp],ecx\nbt word [rsp],7\nret\n";
   ZiranAsmUnit bit_unit = {22, NULL, bit_strings};
