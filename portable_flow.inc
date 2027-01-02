@@ -323,7 +323,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CARRY, .operand = 2});
   }
   int v18 = p->flow->unit && p->flow->unit->version >= 18;
-  if (v18 && !n && !strcmp(op, "pause")) {
+  if (v18 && !n &&
+      (!strcmp(op, "pause") || !strcmp(op, "nop") || !strcmp(op, "nopq") ||
+       !strcmp(op, "endbr64"))) {
     return 1;
   }
   if (n == 1 && p->flow->unit && p->flow->unit->version >= 17 &&

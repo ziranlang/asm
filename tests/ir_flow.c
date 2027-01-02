@@ -527,8 +527,9 @@ int main(void) {
   carry_unit.version = 19;
   assert(
       ziran_asm_unit_x86_64(carry_code, strlen(carry_code), 1, &carry_unit, NULL, 0));
-  const char *rotation = "global main\nmain: rol eax,33\nror rax,cl\nrcl ax,1\nrcr "
-                         "al,cl\npush qword [rsp-8]\npop qword [rsp-8]\npause\nret\n";
+  const char *rotation =
+      "global main\nmain: rol eax,33\nror rax,cl\nrcl ax,1\nrcr "
+      "al,cl\npush qword [rsp-8]\npop qword [rsp-8]\npause\nnop\nendbr64\nret\n";
   ZiranAsmUnit rotation_unit = {17, NULL, rotates};
   assert(
       !ziran_asm_unit_x86_64(rotation, strlen(rotation), 1, &rotation_unit, NULL, 0));
