@@ -302,10 +302,20 @@ enum {
   ZIRAN_XMM_PSRLQ,
   ZIRAN_XMM_PSLLDQ,
   ZIRAN_XMM_PSRLDQ,
+  ZIRAN_XMM_EXTENDED,
   ZIRAN_XMM_ALIGNED = 64,
   ZIRAN_XMM_KIND = 63,
   ZIRAN_XMM_INT64 = 64,
   ZIRAN_XMM_GPR = 128
+};
+
+/* Unit v25 extends the packed operation space. Operand bytes from low to
+ * high are source register, control byte and operation selector. */
+enum {
+  ZIRAN_XMM_AESENC,
+  ZIRAN_XMM_AESENCLAST,
+  ZIRAN_XMM_AESKEYGENASSIST,
+  ZIRAN_XMM_PCLMULQDQ
 };
 
 /* Unit version 11 adds SYSCALL and terminal HLT/UD2 (ABORT). The low

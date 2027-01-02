@@ -351,6 +351,22 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_x87(a, op, v, n);
   }
   if (p->flow->unit && p->flow->unit->version >= 15) {
+    if (p->flow->unit->version >= 25 && (*op == 'a' || !strcmp(op, "pclmulqdq"))) {
+      static const char *const names[] = {"aesenc", "aesenclast", "aeskeygenassist",
+                                          "pclmulqdq"};
+      for (unsigned i = 0; i < sizeof names / sizeof *names; ++i) {
+        if (strcmp(op, names[i])) {
+          continue;
+        }
+        int control = i >= ZIRAN_XMM_AESKEYGENASSIST;
+        if (n != 2 + control || (control && (v[2].kind != IMM || v[2].symbol)) ||
+            (v[1].kind == MEM && v[1].width && v[1].width != 128)) {
+          return as_fail(a, "unsupported packed control operands");
+        }
+        return flow_xmm(a, "extended", v[0], v[1],
+                        (i << 8) | (control ? v[2].value & 255 : 0));
+      }
+    }
     if (n == 3 && !strcmp(op, "cmpps") && v[2].kind == IMM && !v[2].symbol &&
         (v[2].value & 7) == 1) {
       return flow_xmm(a, "cmpltps", v[0], v[1], -1);

@@ -427,7 +427,26 @@ static int double_shifts(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int extended_vectors(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                            const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 6 && !count && ZIRAN_XMM_EXTENDED <= ZIRAN_XMM_KIND);
+  assert(s[0].condition == ZIRAN_XMM_EXTENDED && s[0].operand == 0x21b02);
+  assert(s[1].condition == (ZIRAN_XMM_LOAD | ZIRAN_XMM_ALIGNED));
+  assert(s[2].condition == ZIRAN_XMM_EXTENDED && s[2].operand == 16);
+  assert(s[3].operand == 0x10001 && s[4].operand == 0x31100);
+  return 1;
+}
+
 int main(void) {
+  const char *ext_src =
+      "global main\nmain: aeskeygenassist xmm1,xmm2,27\naesenc xmm0,[rsp]\naesenclast "
+      "xmm0,xmm1\npclmulqdq xmm0,xmm0,17\nret\n";
+  ZiranAsmUnit ext_unit = {24, NULL, extended_vectors};
+  assert(!ziran_asm_unit_x86_64(ext_src, strlen(ext_src), 1, &ext_unit, NULL, 0));
+  ext_unit.version = 25;
+  assert(ziran_asm_unit_x86_64(ext_src, strlen(ext_src), 1, &ext_unit, NULL, 0));
   const char *pair_src = "global main\nmain: shld r8,r9,1\nshrd r15,rbx,cl\nret\n";
   ZiranAsmUnit pair_unit = {23, NULL, double_shifts};
   assert(!ziran_asm_unit_x86_64(pair_src, strlen(pair_src), 1, &pair_unit, NULL, 0));

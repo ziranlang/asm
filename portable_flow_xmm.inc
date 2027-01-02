@@ -117,6 +117,12 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
       break;
     }
   }
+  /* Extended operations arrive with an explicit selector and control. */
+  if (!bits && shuffle >= 0 && a->portable->flow->unit->version >= 25 &&
+      !strcmp(op, "extended")) {
+    kind = ZIRAN_XMM_EXTENDED;
+    bits = 128;
+  }
   if (!bits || (d.kind == XMM && (d.width != 128 || (unsigned)d.reg >= 16)) ||
       (s.kind == XMM && (s.width != 128 || (unsigned)s.reg >= 16)) || d.mask ||
       s.mask || d.zero || s.zero || d.broadcast || s.broadcast || d.rounding ||
@@ -131,7 +137,8 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     int mask = kind == ZIRAN_XMM_BYTE_MASK || kind == ZIRAN_XMM_MASK_PS;
     int permute = kind == ZIRAN_XMM_SHUFFLE || kind == ZIRAN_XMM_SHUF_PS ||
                   kind >= ZIRAN_XMM_PSHUFLW;
-    if (kind >= ZIRAN_XMM_PSRLW && s.kind == IMM && !s.symbol) {
+    if (kind >= ZIRAN_XMM_PSRLW && kind <= ZIRAN_XMM_PSRLDQ && s.kind == IMM &&
+        !s.symbol) {
       shuffle = s.value & 255;
       s = d;
     }
