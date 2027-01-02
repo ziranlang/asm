@@ -257,7 +257,28 @@ static int syscalls(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int xmm(void *ctx, const ZiranAsmStep64 *s, size_t n,
+               const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(!count && n == 8);
+  assert(s[0].op == ZIRAN_ASM_XMM && s[0].condition == ZIRAN_XMM_XOR &&
+         s[0].width == 128);
+  assert(s[1].condition == (ZIRAN_XMM_FROM_INT | ZIRAN_XMM_GPR));
+  assert(s[2].op == ZIRAN_ASM_LOAD && s[3].operand == ZIRAN_ASM_TEMP &&
+         s[3].condition == (ZIRAN_XMM_MUL | ZIRAN_XMM_GPR));
+  assert(s[4].condition == ZIRAN_XMM_EXTRACT && s[5].op == ZIRAN_ASM_STORE &&
+         s[6].condition == ZIRAN_XMM_TRUNC);
+  return 1;
+}
+
 int main(void) {
+  const char *simd = "global main\nmain: xorpd xmm0,xmm0\ncvtsi2sd xmm1,eax\nmulsd "
+                     "xmm1,[rsp-8]\nmovsd [rsp-8],xmm1\ncvttsd2si eax,xmm1\nret\n";
+  ZiranAsmUnit scalar_sse = {11, NULL, xmm};
+  assert(!ziran_asm_unit_x86_64(simd, strlen(simd), 1, &scalar_sse, NULL, 0));
+  scalar_sse.version = 12;
+  assert(ziran_asm_unit_x86_64(simd, strlen(simd), 1, &scalar_sse, NULL, 0));
   const char *sys =
       "global main\nmain: mov eax,1\nmov edi,2\nmov r10,rcx\nsyscall\nmov "
       "eax,39\n.join: syscall\nmov ah,0\nsyscall\nud2\n";

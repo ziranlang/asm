@@ -301,12 +301,19 @@ static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
   return 0;
 }
 
+#include "portable_flow_xmm.inc"
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal == 1) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
+  if (n == 2 && p->flow->unit && p->flow->unit->version >= 12 &&
+      (v[0].kind == XMM || v[1].kind == XMM || !strcmp(op, "cvttsd2si") ||
+       !strcmp(op, "cvttss2si"))) {
+    return flow_xmm(a, op, v[0], v[1]);
+  }
   if (!n && p->flow->unit && p->flow->unit->version >= 11) {
     if (!strcmp(op, "syscall")) {
       uint32_t nr = 0, fd = 0;

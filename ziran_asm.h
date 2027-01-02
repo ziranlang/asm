@@ -123,7 +123,8 @@ enum {
   ZIRAN_ASM_CARRY,
   ZIRAN_ASM_WRITE_IF,
   ZIRAN_ASM_SYSCALL,
-  ZIRAN_ASM_ABORT
+  ZIRAN_ASM_ABORT,
+  ZIRAN_ASM_XMM
 };
 
 typedef struct {
@@ -191,6 +192,34 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit v12 scalar SSE and packed register operations. reg is the
+ * destination, operand is the source. GPR marks an integer source and
+ * INT64 the integer precision for conversions. Width is the floating
+ * precision (destination precision for float-to-float conversions). */
+enum {
+  ZIRAN_XMM_MERGE,
+  ZIRAN_XMM_INSERT,
+  ZIRAN_XMM_EXTRACT,
+  ZIRAN_XMM_COPY,
+  ZIRAN_XMM_XOR,
+  ZIRAN_XMM_AND,
+  ZIRAN_XMM_OR,
+  ZIRAN_XMM_FROM_INT,
+  ZIRAN_XMM_TRUNC,
+  ZIRAN_XMM_CONVERT,
+  ZIRAN_XMM_COMPARE,
+  ZIRAN_XMM_ADD,
+  ZIRAN_XMM_SUB,
+  ZIRAN_XMM_MUL,
+  ZIRAN_XMM_DIV,
+  ZIRAN_XMM_MIN,
+  ZIRAN_XMM_MAX,
+  ZIRAN_XMM_SQRT,
+  ZIRAN_XMM_KIND = 63,
+  ZIRAN_XMM_INT64 = 64,
+  ZIRAN_XMM_GPR = 128
+};
+
 /* Unit version 11 adds SYSCALL and terminal HLT/UD2 (ABORT). The low
  * operand word is the guest return PC. When condition is one, the high
  * word is a proven EAX value. reg is a proven console descriptor (0..2)
