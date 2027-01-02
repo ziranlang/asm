@@ -43,6 +43,13 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
              {"cmp", ZIRAN_ASM_CMP}, {"mul", ZIRAN_ASM_IMUL}, {"and", ZIRAN_ASM_AND},
              {"orr", ZIRAN_ASM_OR},  {"eor", ZIRAN_ASM_XOR},  {NULL, 0}};
 
+  int cmn = !strcmp(op, "cmn");
+  r->flags = cmn || a32_in("cmp adds subs", op);
+  if (cmn || !strcmp(op, "adds")) {
+    op = "add";
+  } else if (!strcmp(op, "subs")) {
+    op = "sub";
+  }
   unsigned k = 0;
   while (ops[k].name && strcmp(op, ops[k].name)) {
     k++;
@@ -51,7 +58,10 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     return 0;
   }
   r->op = ops[k].op;
-  int mov = r->op == ZIRAN_ASM_MOV, cmp = r->op == ZIRAN_ASM_CMP;
+  int mov = r->op == ZIRAN_ASM_MOV, cmp = cmn || r->op == ZIRAN_ASM_CMP;
+  if (cmp) {
+    r->dst = 32;
+  }
   if (n != (mov || cmp ? 2 : 3)) {
     return 0;
   }

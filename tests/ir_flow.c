@@ -3,14 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 
-static int arm_stream(void *context, const ZiranArmStep *rows, size_t n,
-                      unsigned entry, unsigned bits) {
+static int arm_stream(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                      unsigned bits) {
   ++*(int *)context;
   assert(entry == 1 && n == (bits == 64 ? 6 : 7));
   assert(rows[1].op == ZIRAN_ASM_MOV && rows[1].operand == 8 && rows[1].width == bits);
-  assert(rows[2].op == ZIRAN_ASM_SUB && rows[2].immediate && rows[2].operand == 1);
+  assert(rows[2].flags && rows[2].op == ZIRAN_ASM_SUB && rows[2].immediate &&
+         rows[2].operand == 1);
   assert(rows[3].op == ZIRAN_ASM_CMP && rows[3].line == 4);
-  assert(rows[4].op == ZIRAN_ASM_JUMP && rows[4].predicate == 1 && rows[4].operand == 2);
+  assert(rows[4].op == ZIRAN_ASM_JUMP && rows[4].predicate == 1 &&
+         rows[4].operand == 2);
   assert(rows[5].op == ZIRAN_ASM_RETURN);
   return 1;
 }
@@ -670,9 +672,9 @@ int main(void) {
   }
   assert(units == 2);
   const char *arm32 =
-      "bx lr\nmain: mov r0,#8\n1: sub r0,r0,#1\ncmp r0,#0\nbne 1b\nbx lr\n";
+      "bx lr\nmain: mov r0,#8\n1: subs r0,r0,#1\ncmp r0,#0\nbne 1b\nbx lr\n";
   const char *arm64 =
-      "ret\nmain: mov x0,#8\n1: sub x0,x0,#1\ncmp x0,#0\nb.ne 1b\nret\n";
+      "ret\nmain: mov x0,#8\n1: subs x0,x0,#1\ncmp x0,#0\nb.ne 1b\nret\n";
   int callbacks = 0;
   ZiranAsmUnit target = {27, &callbacks, NULL};
   for (int i = 0; i < 5; ++i) {

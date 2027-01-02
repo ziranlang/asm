@@ -394,7 +394,7 @@ typedef struct {
 typedef struct {
   uint64_t operand;
   uint32_t line;
-  unsigned char op, width, dst, left, immediate, predicate;
+  unsigned char op, width, dst, left, immediate, predicate, flags;
 } ZiranArmStep;
 
 typedef int (*ZiranArmEmit)(void *, const ZiranArmStep *, size_t count,
