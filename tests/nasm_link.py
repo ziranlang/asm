@@ -206,6 +206,10 @@ helper:
     compare(api, work, 'mutual imports', [
         'global main, inc1\nextern other\nmain: call other\nret\ninc1: inc eax\nret\n',
         'extern inc1\nglobal other\nother: mov eax, 41\njmp inc1\n'], 42)
+    # These two symbols occupy the same bucket in the declaration index.
+    compare(api, work, 'colliding declaration names', [
+        'global main\nextern item15, item60\nmain: call item15\ncall item60\nret\n',
+        'global item60, item15\nitem15: mov eax, 40\nret\nitem60: add eax, 2\nret\n'], 42)
     entry = 'global main\nmain: ret\n'
     export = 'global helper\nhelper: ret\n'
     use = 'extern helper\nglobal main\nmain: call helper\nret\n'

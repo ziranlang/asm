@@ -2,23 +2,33 @@
  * Keep one set of numeric symbol IDs: emitted C branches and memory fixups
  * already refer to these IDs, including calls to later translation units. */
 typedef struct NasmDeclaration {
-  struct NasmDeclaration *next;
-  int exported, defined, bind;
+  struct NasmDeclaration *next, *collision;
+  unsigned char exported, defined, bind;
   char name[];
 } NasmDeclaration;
 
-static NasmDeclaration *nasm_declaration(NasmDeclaration *list, const char *name) {
-  for (; list; list = list->next) {
-    if (!strcmp(list->name, name)) {
-      return list;
-    }
+/* Keep declaration traversal order for diagnostics, but index spellings
+ * for repeated lookups against symbols from earlier translation units. */
+typedef struct {
+  NasmDeclaration *head, *buckets[256];
+} NasmDeclarations;
+
+static NasmDeclaration **nasm_declaration_slot(NasmDeclarations *list,
+                                               const char *name) {
+  uint32_t hash = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+    hash = (hash ^ *p) * 16777619u;
   }
-  return NULL;
+  NasmDeclaration **slot = &list->buckets[hash & 255];
+  while (*slot && strcmp((*slot)->name, name)) {
+    slot = &(*slot)->collision;
+  }
+  return slot;
 }
 
 /* A global declaration may appear after a definition or reference. Collect
  * declarations first, leaving the remaining expanded lines in source order. */
-static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) {
+static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) {
   size_t used = 0;
   for (char *line = lines; *line;) {
     char *next = strchr(line, '\n');
@@ -37,7 +47,8 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) 
         if (!bind || !name || !as_ident(name)) {
           return as_fail(a, "invalid NASM declaration");
         }
-        NasmDeclaration *d = nasm_declaration(*list, name);
+        NasmDeclaration **slot = nasm_declaration_slot(list, name);
+        NasmDeclaration *d = *slot;
         if (d) {
           if (d->exported != exported) {
             return as_fail(a, "conflicting global and extern declarations");
@@ -52,12 +63,13 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) 
           return as_fail(a, "NASM declaration limit exceeded");
         }
         used += size;
-        d->next = *list;
+        d->next = list->head;
+        d->collision = NULL;
         d->exported = exported;
         d->defined = 0;
         d->bind = bind;
         strcpy(d->name, name);
-        *list = d;
+        *slot = list->head = d;
       }
       /* nasm_argument splits in place. Preserve the line boundary for the
        * statement pass and keep line numbers accurate for diagnostics. */
@@ -71,7 +83,7 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclaration **list) 
   return 1;
 }
 
-static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *list,
+static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclarations *list,
                      char *detail, size_t capacity) {
   /* Only declared external symbols enter this unit's name index. Previously
    * assigned IDs remain valid in every relocation and instruction. */
@@ -79,7 +91,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
   as_names_clear(&a->names);
   for (size_t i = 0; i < previous; ++i) {
     ziran_elf_symbol *sym = &a->symbols[i];
-    NasmDeclaration *d = sym->bind ? nasm_declaration(list, sym->name) : NULL;
+    NasmDeclaration *d = sym->bind ? *nasm_declaration_slot(list, sym->name) : NULL;
     if (!d) {
       continue;
     }
@@ -124,7 +136,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
     if (i < previous && !sym->bind) {
       continue;
     }
-    NasmDeclaration *d = nasm_declaration(list, sym->name);
+    NasmDeclaration *d = *nasm_declaration_slot(list, sym->name);
     if (i < previous && !d) {
       continue;
     }
@@ -155,7 +167,7 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
       d->defined = sym->section != 0;
     }
   }
-  for (NasmDeclaration *d = list; d; d = d->next) {
+  for (NasmDeclaration *d = list->head; d; d = d->next) {
     if (d->exported && !d->defined) {
       snprintf(detail, capacity, "undefined global: %s", d->name);
       return 0;
@@ -173,19 +185,19 @@ static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t 
     return 0;
   }
   size_t length = strlen(lines);
-  NasmDeclaration *list = NULL;
+  NasmDeclarations list = {0};
   /* Sections in different object files have independent offsets and
    * alignment, including $-$$. Only the executable section is shared. */
   a->sections.first_private = a->sections.count;
   int ok = length <= *budget && nasm_declarations(a, lines, &list) &&
-           nasm_unit(a, lines, length, list, detail, capacity);
+           nasm_unit(a, lines, length, &list, detail, capacity);
   if (ok) {
     *budget -= length > source->length ? length : source->length;
   }
-  while (list) {
-    NasmDeclaration *next = list->next;
-    free(list);
-    list = next;
+  while (list.head) {
+    NasmDeclaration *next = list.head->next;
+    free(list.head);
+    list.head = next;
   }
   free(lines);
   return ok;
