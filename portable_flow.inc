@@ -302,6 +302,7 @@ static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
 }
 
 #include "portable_flow_xmm.inc"
+#include "portable_flow_x87.inc"
 
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
@@ -309,6 +310,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
+  if (p->flow->unit && p->flow->unit->version >= 13 &&
+      (*op == 'f' || !strcmp(op, "emms"))) {
+    return flow_x87(a, op, v, n);
+  }
   if (n == 2 && p->flow->unit && p->flow->unit->version >= 12 &&
       (v[0].kind == XMM || v[1].kind == XMM || !strcmp(op, "cvttsd2si") ||
        !strcmp(op, "cvttss2si"))) {

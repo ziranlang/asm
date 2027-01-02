@@ -124,7 +124,8 @@ enum {
   ZIRAN_ASM_WRITE_IF,
   ZIRAN_ASM_SYSCALL,
   ZIRAN_ASM_ABORT,
-  ZIRAN_ASM_XMM
+  ZIRAN_ASM_XMM,
+  ZIRAN_ASM_X87
 };
 
 typedef struct {
@@ -192,6 +193,29 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit v13 x87 stack operations use condition for the operation, reg for
+ * ST(i) and operand for a second stack index or memory descriptor. */
+enum {
+  ZIRAN_FP_CLEAR,
+  ZIRAN_FP_ONE,
+  ZIRAN_FP_LOAD,
+  ZIRAN_FP_STORE,
+  ZIRAN_FP_DUP,
+  ZIRAN_FP_POP,
+  ZIRAN_FP_SWAP,
+  ZIRAN_FP_ADD_POP,
+  ZIRAN_FP_SUB,
+  ZIRAN_FP_RSUB,
+  ZIRAN_FP_LOG,
+  ZIRAN_FP_ATAN,
+  ZIRAN_FP_ROUND,
+  ZIRAN_FP_EXP,
+  ZIRAN_FP_SCALE,
+  ZIRAN_FP_SIN,
+  ZIRAN_FP_COS,
+  ZIRAN_FP_SINCOS
+};
+
 /* Unit v12 scalar SSE and packed register operations. reg is the
  * destination, operand is the source. GPR marks an integer source and
  * INT64 the integer precision for conversions. Width is the floating

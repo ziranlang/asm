@@ -272,7 +272,27 @@ static int xmm(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int fp_stack(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                    const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(!count && n == 6);
+  assert(s[0].op == ZIRAN_ASM_X87 && s[0].condition == ZIRAN_FP_LOAD &&
+         s[0].width == 32 && ziran_asm_base(s[0].operand) == 4);
+  assert(s[1].condition == ZIRAN_FP_ONE && s[2].condition == ZIRAN_FP_SUB &&
+         s[2].reg == 1 && !s[2].operand);
+  assert(s[3].condition == ZIRAN_FP_POP && s[4].condition == ZIRAN_FP_STORE &&
+         s[4].width == 64);
+  return 1;
+}
+
 int main(void) {
+  const char *fp = "global main\nmain: fld dword [rsp-8]\nfld1\nfsub st1,st0\nfstp "
+                   "st0\nfstp qword [rsp-8]\nret\n";
+  ZiranAsmUnit floating = {12, NULL, fp_stack};
+  assert(!ziran_asm_unit_x86_64(fp, strlen(fp), 1, &floating, NULL, 0));
+  floating.version = 13;
+  assert(ziran_asm_unit_x86_64(fp, strlen(fp), 1, &floating, NULL, 0));
   const char *simd = "global main\nmain: xorpd xmm0,xmm0\ncvtsi2sd xmm1,eax\nmulsd "
                      "xmm1,[rsp-8]\nmovsd [rsp-8],xmm1\ncvttsd2si eax,xmm1\nret\n";
   ZiranAsmUnit scalar_sse = {11, NULL, xmm};
