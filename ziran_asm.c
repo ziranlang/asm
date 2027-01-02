@@ -2010,7 +2010,7 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
 ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int intel,
                                         const ZiranAsmUnit *unit, char *error,
                                         size_t capacity) {
-  if (!unit || unit->version != 1 || !unit->emit) {
+  if (!unit || (unit->version != 1 && unit->version != 2) || !unit->emit) {
     return 0;
   }
   ZiranAsmFlow64 wide = {.version = 3};

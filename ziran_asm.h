@@ -166,6 +166,12 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
                                           const ZiranAsmFlow64 *flow, char *error,
                                           size_t capacity);
 
+/* Unit version 2 decomposes memory arithmetic and immediate stores. TEMP
+ * is a full replacement scratch register private to one source instruction.
+ * No branch targets its intermediate steps. For an extending MOV, condition
+ * contains the input width with SIGNED set for sign extension. */
+enum { ZIRAN_ASM_TEMP = 20, ZIRAN_ASM_SIGNED = 128 };
+
 /* Borrowed static sections use the portable guest layout. Bytes are NULL
  * for zero-filled storage. Initializers include resolved data relocations. */
 typedef struct {
