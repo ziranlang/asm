@@ -1380,8 +1380,13 @@ static void check_target_table(unsigned destinations) {
   }
   used += snprintf(text + used, sizeof text - used, "last: ret\n");
   assert(used < sizeof text);
+  unsigned original = destinations;
   ZiranAsmUnit unit = {45, &destinations, target_table};
   ZiranNasmSource source = {text, used, NULL};
+  assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
+  assert(destinations == 0);
+  destinations = original;
+  unit.version++;
   assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
   unit.version++;
   assert(!ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
