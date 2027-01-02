@@ -116,6 +116,57 @@ static int linked_start(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+/* Identical instructions at different sites must retain their source line.
+ * EQU values, private addresses, syscall inference and PCs belong to a site. */
+static int repeated(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                    const ZiranAsmSection *sec, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 2 * (3 * 80 + 4) + 1 && count == 2);
+  for (unsigned unit = 0; unit < 2; ++unit) {
+    const ZiranAsmStep64 *row = s + 1 + unit * (3 * 80 + 4);
+    for (unsigned j = 0; j < 80; ++j, row += 3) {
+      assert(row[0].op == ZIRAN_ASM_LOAD && row[1].op == ZIRAN_ASM_ADD &&
+             row[2].op == ZIRAN_ASM_STORE && row[1].operand == 7);
+      assert(row[0].line == 4 + j && row[1].line == row[0].line &&
+             row[2].line == row[0].line);
+    }
+    assert(row[0].op == ZIRAN_ASM_LOAD && (uint32_t)row[0].operand == sec[unit].base);
+    assert(row[1].op == ZIRAN_ASM_MOV && row[1].operand == 60 + unit);
+    assert(row[2].op == ZIRAN_ASM_SYSCALL && row[2].operand >> 32 == 60 + unit);
+    assert(row[3].op == ZIRAN_ASM_RETURN && row[3].line == 87);
+    if (unit) {
+      assert((uint32_t)row[2].operand > (uint32_t)s[243].operand);
+    }
+  }
+  return 1;
+}
+
+static void check_patterns(void) {
+  char text[2][4096];
+  ZiranNasmSource inputs[2];
+  for (unsigned i = 0; i < 2; ++i) {
+    const char *name = i ? "helper" : "main";
+    int used = snprintf(text[i], sizeof text[i], "global %s\nvalue equ %u\n%s:\n", name,
+                        60 + i, name);
+    for (unsigned j = 0; j < 80; ++j) {
+      used += snprintf(text[i] + used, sizeof text[i] - used, "add dword [rsp-4],7\n");
+    }
+    used += snprintf(text[i] + used, sizeof text[i] - used,
+                     "mov edi,[rel local_data]\nmov eax,value\nsyscall\nret\nsection "
+                     ".data\nlocal_data: dd %u\n",
+                     i);
+    assert((size_t)used < sizeof text[i]);
+    inputs[i] = (ZiranNasmSource){text[i], (size_t)used, NULL};
+  }
+  int calls = 0;
+  ZiranAsmUnit unit = {27, &calls, repeated};
+  char error[256];
+  if (!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error)) {
+    fprintf(stderr, "%s\n", error);
+  }
+  assert(calls == 1);
+}
+
 static void check_link(void) {
   const char *start = "global _start\n_start: mov eax,60\nsyscall\n";
   const char *ordinary = "global main\nmain: ret\n";
@@ -648,6 +699,7 @@ int main(void) {
   arithmetic.version = 2;
   assert(ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   check_link();
+  check_patterns();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "
                        ".rodata\nitem: .long 42\n.bss\nbuf: .zero 16\n";

@@ -346,6 +346,75 @@ static size_t nasm_byte_row(const char *p, unsigned char *bytes, size_t limit) {
   return 0;
 }
 
+/* A linked unit often repeats the same register and stack operations. Keep
+ * indices into its append-only step array, never pointers across growth.
+ * Only fully expanded, constant-folded instructions can be compared here. */
+enum { NASM_PATTERNS = 4096 };
+
+typedef struct NasmPattern {
+  uint32_t first;
+  unsigned char count, length, size, terminal;
+  unsigned char bytes[15];
+  char text[32];
+} NasmPattern;
+
+static int nasm_code(Assembler *a, char *line) {
+  Portable *p = a->portable;
+  if (!p || !p->patterns || a->section != 1 || a->mode != 64 || !a->intel ||
+      !p->entry || *line == '.' || *line == 'j' || *line == 'J') {
+    return as_statement(a, line);
+  }
+  size_t length = strlen(line);
+  if (!length || length > sizeof p->patterns->text) {
+    return as_statement(a, line);
+  }
+  uint32_t hash = 0;
+  for (size_t i = 0; i < length; ++i) {
+    hash = hash * 33 + (unsigned char)line[i];
+  }
+  NasmPattern *slot = p->patterns + ((hash ^ (hash >> 16)) & (NASM_PATTERNS - 1));
+  if (slot->length == length && !memcmp(line, slot->text, length)) {
+    for (unsigned i = 0; i < slot->count; ++i) {
+      if (!flow_step(a, p->steps[slot->first + i])) {
+        return 0;
+      }
+    }
+    p->terminal = slot->terminal;
+    if (!as_emit(a, slot->bytes, slot->size, 0)) {
+      return 0;
+    }
+    p->text_end = as_here(a);
+    return 1;
+  }
+  char original[32];
+  memcpy(original, line, length);
+  size_t start = as_here(a), first = p->used, relocations = a->nrel;
+  if (!as_statement(a, line)) {
+    return 0;
+  }
+  size_t size = as_here(a) - start;
+  if (!size || size > sizeof slot->bytes || a->nrel != relocations ||
+      first == p->used || p->used - first > 4) {
+    return 1;
+  }
+  /* Never reuse fixups, label IDs, branch targets or inferred syscall
+   * arguments. A return's only other effect is the terminal marker. */
+  for (size_t i = first; i < p->used; ++i) {
+    unsigned op = p->steps[i].op;
+    if (op == ZIRAN_ASM_JUMP || op == ZIRAN_ASM_CALL || op >= ZIRAN_ASM_SYSCALL) {
+      return 1;
+    }
+  }
+  slot->first = first;
+  slot->count = p->used - first;
+  slot->length = length;
+  slot->size = size;
+  slot->terminal = p->terminal;
+  memcpy(slot->text, original, length);
+  memcpy(slot->bytes, (const unsigned char *)a->sections.items[0].data + start, size);
+  return 1;
+}
+
 static int nasm_data_statement(Assembler *a, char *line) {
   line = as_strip(line);
   if (!*line) {
@@ -448,7 +517,7 @@ static int nasm_data_statement(Assembler *a, char *line) {
         ok = as_emit(a, NULL, -as_here(a) & (size_t)(align - 1), fill);
       }
     } else if (code) {
-      ok = as_statement(a, op);
+      ok = nasm_code(a, op);
     } else {
       ok = as_fail(a, "unsupported NASM data declaration");
     }

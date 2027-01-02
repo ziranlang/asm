@@ -256,6 +256,9 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
     /* Resolve the entry after all late declarations and private labels. */
     ok = flow_step(&a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP, .condition = 16});
   }
+  if (ok && unit && unit->version >= 19 && count > 1) {
+    portable.patterns = calloc(NASM_PATTERNS, sizeof *portable.patterns);
+  }
   NasmHeaders headers = {0};
   AsmNames globals = {0};
   for (size_t i = 0; ok && i < count; ++i) {
@@ -270,6 +273,8 @@ static int nasm_link(const ZiranNasmSource *sources, size_t count, char **progra
                           : "source limit exceeded");
     }
   }
+  free(portable.patterns);
+  portable.patterns = NULL;
   free(globals.slots);
   for (size_t i = 0; i < headers.count; i++) {
     free(headers.entries[i].lines);

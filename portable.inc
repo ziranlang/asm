@@ -16,6 +16,7 @@ typedef struct Portable {
   const ZiranAsmIr *ir;
   const AsmSink *flow;
   ZiranAsmStep64 *steps;
+  struct NasmPattern *patterns;
   size_t used, capacity;
   unsigned line;
   uint32_t registers[16];
