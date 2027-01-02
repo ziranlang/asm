@@ -1206,14 +1206,68 @@ static int indirect(void *ctx, const ZiranAsmStep64 *s, size_t n,
                     const ZiranAsmSection *sec, size_t count) {
   (void)ctx;
   (void)sec;
-  assert(n == 11 && !count);
+  assert(n == 9 && !count);
   assert(s[0].op == ZIRAN_ASM_MOV && s[0].operand > 0x80000000u);
   assert(s[1].op == ZIRAN_ASM_TARGET && s[1].reg == 10);
   assert(s[2].op == ZIRAN_ASM_CALL && s[2].operand == 6);
-  assert(s[6].condition == ZIRAN_ASM_TARGET_ABOVE && (uint32_t)s[6].operand == 9);
-  assert(s[9].condition == ZIRAN_ASM_TARGET_EQ &&
-         (s[9].operand >> 32) == s[0].operand && (uint32_t)s[9].operand == 4);
+  assert(s[6].condition == ZIRAN_ASM_TARGET_EQ && (uint32_t)s[6].operand == 0);
+  assert(s[7].condition == ZIRAN_ASM_TARGET_EQ &&
+         (s[7].operand >> 32) == s[0].operand && (uint32_t)s[7].operand == 4);
+  assert(s[8].op == ZIRAN_ASM_ABORT);
   return 1;
+}
+
+/* The first forward reference names the last definition. Exercise odd
+ * splits, aliases and a tree larger than the original step allocation. */
+static int ordered_targets(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                           const ZiranAsmSection *sec, size_t count) {
+  (void)sec;
+  ++*(int *)ctx;
+  assert(!count && n == 28 + 25 + 2 * 9 && s[28].op == ZIRAN_ASM_ABORT);
+  assert(s[2].op == ZIRAN_ASM_CALL && s[2].operand == 29);
+  for (unsigned i = 0; i <= 25; ++i) {
+    uint64_t address = i ? s[0].operand - 24 + i : UINT64_C(0x80000000);
+    for (unsigned miss = 0; miss < 2; ++miss) {
+      /* A high-word alias must miss even when its low word is valid. */
+      uint64_t query = address | ((uint64_t)miss << 32);
+      size_t pc = s[2].operand;
+      for (unsigned depth = 0;; ++depth) {
+        assert(depth <= 7 && pc < n);
+        if (s[pc].op == ZIRAN_ASM_ABORT) {
+          assert(miss || i == 25);
+          break;
+        }
+        assert(s[pc].op == ZIRAN_ASM_JUMP && depth < 7);
+        uint32_t target = (uint32_t)s[pc].operand;
+        uint64_t pivot = s[pc].operand >> 32;
+        if (s[pc].condition == ZIRAN_ASM_TARGET_EQ) {
+          if (query == pivot) {
+            assert(!miss && i < 25 && target == (i ? i + 3 : 0));
+            break;
+          }
+          ++pc;
+        } else {
+          assert(s[pc].condition == ZIRAN_ASM_TARGET_ABOVE);
+          pc = query > pivot ? target : pc + 1;
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+static void check_ordered_targets(void) {
+  char source[2048] = "global main\nmain: lea r10,[rel last]\ncall r10\nret\nalias:\n";
+  size_t used = strlen(source);
+  for (unsigned i = 1; i < 24; ++i) {
+    used += snprintf(source + used, sizeof source - used, "f%u: ret\n", i);
+  }
+  used += snprintf(source + used, sizeof source - used, "last: ret\n");
+  assert(used < sizeof source);
+  int emitted = 0;
+  ZiranAsmUnit unit = {17, &emitted, ordered_targets};
+  assert(ziran_asm_unit_x86_64(source, used, 1, &unit, NULL, 0));
+  assert(emitted == 1);
 }
 
 static int rotates(void *ctx, const ZiranAsmStep64 *s, size_t n,
@@ -1394,6 +1448,7 @@ int main(void) {
   assert(ziran_asm_unit_x86_64(rotation, strlen(rotation), 1, &rotation_unit, NULL, 0));
   const char *entry =
       "global main\nmain: lea r10,[rel dest]\ncall r10\nret\nalias:\ndest: ret\n";
+  check_ordered_targets();
   ZiranAsmUnit indirect_unit = {16, NULL, indirect};
   assert(!ziran_asm_unit_x86_64(entry, strlen(entry), 1, &indirect_unit, NULL, 0));
   indirect_unit.version = 17;

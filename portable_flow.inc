@@ -2,19 +2,28 @@
  * Strip label records before publishing handles to the compiler. */
 enum { FLOW_ADDRESS = 254, FLOW_LABEL = 255 };
 
-static int flow_step(Assembler *a, ZiranAsmStep64 step) {
+static int flow_grow(Assembler *a, size_t needed) {
   Portable *p = a->portable;
-  if (p->used == p->capacity) {
-    size_t capacity = p->capacity ? p->capacity * 2 : 64;
-    if (capacity > ASM_LIMIT / sizeof step) {
+  size_t capacity = p->capacity ? p->capacity : 64;
+  while (capacity < needed) {
+    capacity *= 2;
+    if (capacity > ASM_LIMIT / sizeof *p->steps) {
       return as_fail(a, "IR input too large");
     }
-    ZiranAsmStep64 *steps = realloc(p->steps, capacity * sizeof step);
-    if (!steps) {
-      return as_fail(a, "cannot allocate IR steps");
-    }
-    p->steps = steps;
-    p->capacity = capacity;
+  }
+  ZiranAsmStep64 *steps = realloc(p->steps, capacity * sizeof *steps);
+  if (!steps) {
+    return as_fail(a, "cannot allocate IR steps");
+  }
+  p->steps = steps;
+  p->capacity = capacity;
+  return 1;
+}
+
+static int flow_step(Assembler *a, ZiranAsmStep64 step) {
+  Portable *p = a->portable;
+  if (p->used == p->capacity && !flow_grow(a, p->used + 1)) {
+    return 0;
   }
   step.line = p->line;
   p->steps[p->used++] = step;
@@ -760,12 +769,19 @@ static int flow_finish(Assembler *a) {
   if (!labels) {
     return as_fail(a, "cannot allocate IR labels");
   }
+  FlowTarget *targets = p->indirect ? malloc(a->nsym * sizeof *targets) : NULL;
+  if (p->indirect && !targets) {
+    free(labels);
+    return as_fail(a, "cannot allocate IR indirect targets");
+  }
+  size_t named = 0;
   uint32_t count = 0;
   for (size_t i = 0; i < p->used; i++) {
     ZiranAsmStep64 step = p->steps[i];
     if (step.op == FLOW_ADDRESS) {
       uint64_t base;
       if (!lower_symbol_address(a, a->symbols[step.operand - 1], &base)) {
+        free(targets);
         free(labels);
         return as_fail(a, "unresolved IR data address");
       }
@@ -790,6 +806,7 @@ static int flow_finish(Assembler *a) {
          * truncate a register sum or a signed bit-string index this way. */
         step.operand = (step.operand & (UINT64_MAX >> 8)) | (UINT64_C(32) << 56);
       } else if (at > INT32_MAX && at < UINT64_MAX - INT32_MAX) {
+        free(targets);
         free(labels);
         return as_fail(a, "IR data displacement out of range");
       }
@@ -797,6 +814,17 @@ static int flow_finish(Assembler *a) {
     }
     if (step.op == FLOW_LABEL) {
       labels[step.operand] = count + 1;
+      /* Forward references allocate symbol IDs out of order. Definitions
+       * follow the append-only text section, with aliases adjacent. */
+      if (targets) {
+        const ziran_elf_symbol *sym = &a->symbols[step.operand - 1];
+        if (sym->section == 1) {
+          uint32_t address = (uint32_t)lower_text_address(sym->value);
+          if (!named || targets[named - 1].address != address) {
+            targets[named++] = (FlowTarget){address, count};
+          }
+        }
+      }
     } else {
       p->steps[count++] = step;
     }
@@ -804,11 +832,17 @@ static int flow_finish(Assembler *a) {
   /* Place the dispatcher before private import stubs. Neither the guard
    * nor the stubs are valid named guest instruction addresses. */
   p->used = count;
-  if (p->indirect &&
-      (!flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT}) ||
-       !flow_targets(a, labels, count))) {
-    free(labels);
-    return 0;
+  if (targets) {
+    /* Labels past the final instruction cannot be entered. */
+    while (named && targets[named - 1].step == count) {
+      --named;
+    }
+    int ok = flow_targets(a, targets, named);
+    free(targets);
+    if (!ok) {
+      free(labels);
+      return 0;
+    }
   }
   uint32_t console[2] = {0};
   for (uint32_t i = 0; i < count; i++) {
