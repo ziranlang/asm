@@ -223,15 +223,20 @@ static char *nasm_lines(char *src) {
   char *dst = src;
   while (*src) {
     char *line = dst;
-    while (*src && *src != '\n') {
-      if (*src == ';') {
-        while (*src && *src != '\n') {
-          ++src;
-        }
+    for (;;) {
+      /* Skip padding in runs and keep ordinary ASCII off the locale path. */
+      unsigned char c = (unsigned char)*src;
+      if (!c || c == '\n') {
         break;
       }
-      if (isspace((unsigned char)*src)) {
-        ++src;
+      if (c == ';') {
+        src += strcspn(src, "\n");
+        break;
+      }
+      if (c == ' ' || c == '\t' || ((c < ' ' || c >= 128) && isspace(c))) {
+        do {
+          ++src;
+        } while (*src == ' ' || *src == '\t');
         if (dst != line && dst[-1] != ' ') {
           *dst++ = ' ';
         }
