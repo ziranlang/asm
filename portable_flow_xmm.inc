@@ -24,6 +24,24 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     const char *name;
     unsigned kind, bits;
   } ops[] = {{"pshufd", ZIRAN_XMM_SHUFFLE, 128},
+             {"shufps", ZIRAN_XMM_SHUF_PS, 128},
+             {"addps", ZIRAN_XMM_ADD_PS, 128},
+             {"subps", ZIRAN_XMM_SUB_PS, 128},
+             {"mulps", ZIRAN_XMM_MUL_PS, 128},
+             {"divps", ZIRAN_XMM_DIV_PS, 128},
+             {"minps", ZIRAN_XMM_MIN_PS, 128},
+             {"maxps", ZIRAN_XMM_MAX_PS, 128},
+             {"cmpltps", ZIRAN_XMM_LT_PS, 128},
+             {"andnps", ZIRAN_XMM_AND_NOT, 128},
+             {"cvtdq2ps", ZIRAN_XMM_INT_PS, 128},
+             {"cvttps2dq", ZIRAN_XMM_TRUNC_PS, 128},
+             {"cvtps2dq", ZIRAN_XMM_ROUND_PS, 128},
+             {"packssdw", ZIRAN_XMM_PACK_I16, 128},
+             {"punpcklbw", ZIRAN_XMM_UNPACK_8, 128},
+             {"punpcklwd", ZIRAN_XMM_UNPACK_16, 128},
+             {"punpckldq", ZIRAN_XMM_UNPACK_32, 128},
+             {"punpcklqdq", ZIRAN_XMM_UNPACK_64, 128},
+             {"movmskps", ZIRAN_XMM_MASK_PS, 128},
              {"pcmpeqb", ZIRAN_XMM_EQ_BYTE, 128},
              {"pmovmskb", ZIRAN_XMM_BYTE_MASK, 128},
              {"movsd", ZIRAN_XMM_MERGE, 64},
@@ -87,14 +105,18 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     return as_fail(a, "unsupported IR vector form");
   }
   if (bits == 128) {
+    if (kind >= ZIRAN_XMM_SHUF_PS && a->portable->flow->unit->version < 20) {
+      return as_fail(a, "unsupported packed SSE operation");
+    }
+    int mask = kind == ZIRAN_XMM_BYTE_MASK || kind == ZIRAN_XMM_MASK_PS;
+    int permute = kind == ZIRAN_XMM_SHUFFLE || kind == ZIRAN_XMM_SHUF_PS;
     int aligned =
         !strcmp(op, "movdqa") || !strcmp(op, "movaps") || !strcmp(op, "movapd");
     int extended = a->portable->flow->unit->version >= 15;
     if (!extended && (kind >= ZIRAN_XMM_LOAD || d.kind != XMM || s.kind != XMM)) {
       return as_fail(a, "unsupported packed IR form");
     }
-    if (kind == ZIRAN_XMM_BYTE_MASK && d.kind == REG && (unsigned)d.reg < 16 &&
-        s.kind == XMM) {
+    if (mask && d.kind == REG && (unsigned)d.reg < 16 && s.kind == XMM) {
       return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_XMM,
                                            .reg = d.reg,
                                            .operand = s.reg,
@@ -104,8 +126,8 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
     if (kind == ZIRAN_XMM_COPY && d.kind == MEM && s.kind == XMM) {
       return flow_packed_memory(a, d, s.reg, 1, aligned);
     }
-    if (d.kind != XMM || (s.kind != XMM && s.kind != MEM) ||
-        kind == ZIRAN_XMM_BYTE_MASK || (kind == ZIRAN_XMM_SHUFFLE && shuffle < 0)) {
+    if (d.kind != XMM || (s.kind != XMM && s.kind != MEM) || mask ||
+        (permute && shuffle < 0)) {
       return as_fail(a, "unsupported packed IR operands");
     }
     if (s.kind == MEM) {
@@ -118,7 +140,7 @@ static int flow_xmm(Assembler *a, const char *op, Operand d, Operand s, int shuf
       s.reg = 16;
     }
     unsigned src = s.reg;
-    if (kind == ZIRAN_XMM_SHUFFLE) {
+    if (permute) {
       src |= (unsigned)shuffle << 8;
     }
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_XMM,

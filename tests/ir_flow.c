@@ -364,7 +364,27 @@ static int carries(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int packed_float(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                        const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 7 && !count);
+  assert(s[0].condition == (ZIRAN_XMM_LOAD | ZIRAN_XMM_ALIGNED));
+  assert(s[1].condition == ZIRAN_XMM_MUL_PS && s[1].operand == 16);
+  assert(s[2].condition == ZIRAN_XMM_SHUF_PS && s[2].operand == 0x1b01);
+  assert(s[3].condition == ZIRAN_XMM_ROUND_PS && s[4].condition == ZIRAN_XMM_PACK_I16);
+  assert(s[5].condition == ZIRAN_XMM_UNPACK_8);
+  return 1;
+}
+
 int main(void) {
+  const char *simd4 =
+      "global main\nmain: mulps xmm0,[rsp]\nshufps xmm0,xmm1,27\ncvtps2dq "
+      "xmm0,xmm0\npackssdw xmm0,xmm0\npunpcklbw xmm0,xmm0\nret\n";
+  ZiranAsmUnit simd_unit = {19, NULL, packed_float};
+  assert(!ziran_asm_unit_x86_64(simd4, strlen(simd4), 1, &simd_unit, NULL, 0));
+  simd_unit.version = 20;
+  assert(ziran_asm_unit_x86_64(simd4, strlen(simd4), 1, &simd_unit, NULL, 0));
   const char *carry_code = "global main\nmain: cmc\nadc eax,1\nsbb [rsp-8],rax\nbtr "
                            "rax,63\njmp done\ntest eax,eax\ndone: ret\n";
   ZiranAsmUnit carry_unit = {18, NULL, carries};

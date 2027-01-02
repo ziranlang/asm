@@ -351,7 +351,8 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_x87(a, op, v, n);
   }
   if (p->flow->unit && p->flow->unit->version >= 15) {
-    if (n == 3 && !strcmp(op, "pshufd") && v[2].kind == IMM && !v[2].symbol) {
+    if (n == 3 && (!strcmp(op, "pshufd") || !strcmp(op, "shufps")) &&
+        v[2].kind == IMM && !v[2].symbol) {
       return flow_xmm(a, op, v[0], v[1], v[2].value & 255);
     }
     if (n == 2 && (!strcmp(op, "bsf") || !strcmp(op, "bsr")) && v[0].kind == REG &&
