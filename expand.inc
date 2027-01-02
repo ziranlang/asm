@@ -106,13 +106,26 @@ static int gas_expr(const char **text, unsigned minimum, unsigned depth,
     }
     a = (unsigned)c;
   } else if (isdigit((unsigned char)*p)) {
-    char *end;
-    errno = 0;
-    a = strtoull(p, &end, 0);
-    if (errno == ERANGE || end == p) {
-      return 0;
+    /* At most 19 decimal digits always fit a word. Keep base prefixes,
+     * leading zeros and the overflow boundary on the checked conversion. */
+    const char *start = p;
+    a = 0;
+    if (*p != '0') {
+      do {
+        a = a * 10 + (*p++ - '0');
+      } while (*p >= '0' && *p <= '9' && p - start < 20);
+    } else if (!p[1]) {
+      ++p;
     }
-    p = end;
+    if (p == start || p - start == 20) {
+      char *end;
+      errno = 0;
+      a = strtoull(start, &end, 0);
+      if (errno == ERANGE || end == start) {
+        return 0;
+      }
+      p = end;
+    }
   } else {
     return 0;
   }

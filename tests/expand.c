@@ -37,6 +37,12 @@ int main(void) {
   expression("2==2 || 0", 1);
   expression("4 + 1 | 4", 9);
   expression("0xffffffffffffffff", -1);
+  expression("0", 0);
+  expression("010 + 0x10", 24);
+  expression("9223372036854775807", INT64_MAX);
+  expression("-9223372036854775808", INT64_MIN);
+  expression("9999999999999999999 - 9999999999999999998", 1);
+  expression("18446744073709551615 + 2", 1);
   expression("10000000000000000000 >> 1", INT64_C(5000000000000000000));
   expression("(7 >= 3) & 16", 16);
   expression("!0 && (3 < 5)", 1);
@@ -48,6 +54,8 @@ int main(void) {
   assert(!asm_eval("1=", &value));
   assert(!asm_eval("1<", &value));
   assert(!asm_eval("1f", &value));
+  assert(!asm_eval("08", &value));
+  assert(!asm_eval("99999999999999999999 + 1", &value));
   assert(!asm_eval("18446744073709551616", &value));
 
   expect("", "");
