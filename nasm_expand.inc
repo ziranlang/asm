@@ -19,6 +19,7 @@ typedef struct NasmDef {
 
 typedef struct {
   NasmDef *table[1024];
+  unsigned char initial[256];
   GasBuffer output;
   const ZiranAsmIncludes *includes;
   const char *path;
@@ -267,6 +268,8 @@ static NasmDef *nasm_define(NasmState *s, const char *name, size_t n,
     strcpy(d->value, value);
   }
   *link = d;
+  /* Undefinition may leave a false positive. The exact lookup still decides. */
+  s->initial[(unsigned char)*name] |= value ? 1 : 2;
   return d;
 }
 
@@ -277,16 +280,18 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
   if (depth > GAS_DEPTH) {
     return nasm_fail(s, "recursive NASM definition", p);
   }
+  /* Copy the unchanged spans between substitutions once, including spaces,
+   * punctuation and quoted text. Do not split a token at a macro initial. */
+  const char *start = p;
   while (*p) {
-    const char *q = p + 1, *value = p;
+    const char *q = p + 1, *value = NULL;
     char number[40];
-    size_t n = 1;
+    size_t n = 0;
     if (strchr("'\"`", *p)) {
       q = nasm_quote(p);
       if (!q) {
         return 0;
       }
-      n = (size_t)(q - p);
     } else if (call && *p == '%' && *q == '%') {
       ++q;
       snprintf(number, sizeof number, "..@%u.", call->serial);
@@ -311,24 +316,31 @@ static int nasm_subst(NasmState *s, GasBuffer *b, const char *p, const NasmCall 
       snprintf(number, sizeof number, "%u", call->count);
       value = index ? call->args[index - 1] : number;
       n = strlen(value);
-    } else if (!call && nasm_token(p) != p) {
-      q = nasm_token(p);
-      n = (size_t)(q - p);
-      NasmDef *d = *nasm_lookup(s, p, n, 0);
-      if (d) {
-        if (++s->steps > GAS_STEPS || !nasm_subst(s, b, d->value, NULL, depth + 1)) {
-          return 0;
+    } else if (!call) {
+      const char *end = nasm_token(p);
+      if (end != p) {
+        q = end;
+        if (s->initial[(unsigned char)*p] & 1) {
+          NasmDef *d = *nasm_lookup(s, p, (size_t)(q - p), 0);
+          if (d) {
+            if (++s->steps > GAS_STEPS || !gas_append(b, start, p - start) ||
+                !nasm_subst(s, b, d->value, NULL, depth + 1)) {
+              return 0;
+            }
+            start = q;
+          }
         }
-        p = q;
-        continue;
       }
     }
-    if (!gas_append(b, value, n)) {
-      return 0;
+    if (value) {
+      if (!gas_append(b, start, p - start) || !gas_append(b, value, n)) {
+        return 0;
+      }
+      start = q;
     }
     p = q;
   }
-  return gas_append(b, "", 0);
+  return gas_append(b, start, p - start);
 }
 
 static char *nasm_argument(char **rest) {
@@ -509,7 +521,9 @@ static int nasm_statement(NasmState *s, char *line, unsigned depth) {
   if (!*name) {
     return 1;
   }
-  NasmDef *d = *nasm_lookup(s, name, (size_t)(q - name), 1);
+  NasmDef *d = (s->initial[(unsigned char)*name] & 2)
+                   ? *nasm_lookup(s, name, (size_t)(q - name), 1)
+                   : NULL;
   if (!d || (*q && *q != ' ')) {
     return gas_append(&s->output, name, strlen(name)) &&
            gas_append(&s->output, "\n", 1);
@@ -555,6 +569,13 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
         goto fail;
       }
       line = params.data;
+    }
+    if (*line != '%') {
+      if (active && (!nasm_subst(s, &expanded, line, NULL, 0) ||
+                     !nasm_statement(s, expanded.data, depth))) {
+        goto fail;
+      }
+      continue;
     }
     const char *args = strchr(line, ' ');
     args = args ? gas_space(args) : line + strlen(line);
@@ -622,11 +643,8 @@ static int nasm_run(NasmState *s, const char *p, const char *end, const NasmCall
             !nasm_include(s, expanded.data, depth)) {
           goto fail;
         }
-      } else if (*line == '%') {
+      } else {
         nasm_fail(s, "unsupported NASM directive", line);
-        goto fail;
-      } else if (!nasm_subst(s, &expanded, line, NULL, 0) ||
-                 !nasm_statement(s, expanded.data, depth)) {
         goto fail;
       }
     }

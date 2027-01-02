@@ -56,7 +56,14 @@ int main(int argc, char **argv) {
         "%macro emit 0b1\ndb %1, V\n%endmacro\nemit 08\n%endif",
         "db 08, 224\n");
   check("%ifidn 0644, 644\n%error spelling lost\n%endif\n%assign V "
-        "0x1_0000_0000_0000_0001\ndb V, '0644o'", "db 1, '0644o'\n");
+        "0x1_0000_0000_0000_0001\ndb V, '0644o'",
+        "db 1, '0644o'\n");
+  check("%define A 42\n%define B A\ndb xA,A+B,'A',`B`,A2\n%undef A\ndb A,B\n"
+        "%define A 5\ndb A,B\n",
+        "db xA,42+42,'A',`B`,A2\ndb A,A\ndb 5,5\n");
+  check("%macro paste 2\ndb prefix%{1},%2,'name%1'\n%endmacro\n%define prefixX 7\n"
+        "paste X,8\n",
+        "db 7,8,'name%1'\n");
   check("%if 0q8\n%endif", NULL);
   check("%assign V 0b102", NULL);
   check("%macro m 0x10000000000000001\n%endmacro", NULL);
