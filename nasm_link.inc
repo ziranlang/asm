@@ -29,7 +29,7 @@ static NasmDeclaration **nasm_declaration_slot(NasmDeclarations *list,
 
 /* A global declaration may appear after a definition or reference. Collect
  * declarations first, leaving the remaining expanded lines in source order. */
-static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) {
+static const char *nasm_declarations(char *lines, NasmDeclarations *list) {
   size_t used = 0;
   for (char *line = lines; *line;) {
     char *next = strchr(line, '\n');
@@ -40,28 +40,28 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
     if (exported || nasm_keyword(line, "extern")) {
       char *args = (char *)gas_space(line + 6);
       if (!*args || args[strlen(args) - 1] == ',') {
-        return as_fail(a, "empty NASM declaration");
+        return "empty NASM declaration";
       }
       while (*args) {
         char *name = nasm_argument(&args);
         int bind = name && !exported ? nasm_import_binding(name) : 1;
         if (!bind || !name || !as_ident(name)) {
-          return as_fail(a, "invalid NASM declaration");
+          return "invalid NASM declaration";
         }
         NasmDeclaration **slot = nasm_declaration_slot(list, name);
         NasmDeclaration *d = *slot;
         if (d) {
           if (d->exported != exported) {
-            return as_fail(a, "conflicting global and extern declarations");
+            return "conflicting global and extern declarations";
           }
           if (d->bind != bind) {
-            return as_fail(a, "conflicting NASM extern bindings");
+            return "conflicting NASM extern bindings";
           }
           continue;
         }
         size_t size = sizeof *d + strlen(name) + 1;
         if (size > ASM_LIMIT - used || !(d = malloc(size))) {
-          return as_fail(a, "NASM declaration limit exceeded");
+          return "NASM declaration limit exceeded";
         }
         used += size;
         d->next = list->head;
@@ -81,7 +81,7 @@ static int nasm_declarations(Assembler *a, char *lines, NasmDeclarations *list) 
     }
     line = next + 1;
   }
-  return 1;
+  return NULL;
 }
 
 /* Bypass directive parsing only for a bare symbolic transfer. Registers,
@@ -268,6 +268,7 @@ typedef struct {
   size_t first, end, limit, budget, failed;
   char *lines[NASM_BATCH_FILES];
   size_t lengths[NASM_BATCH_FILES];
+  NasmDeclarations *declarations[NASM_BATCH_FILES];
   char detail[320];
 } NasmBatch;
 
@@ -293,6 +294,17 @@ static void nasm_prepare(void *context) {
       batch->failed = batch->end + 1;
       return;
     }
+    /* Only spellings and binding attributes are needed here. Resolve IDs
+     * on the ordered consumer after all preceding definitions are known. */
+    NasmDeclarations *list = calloc(1, sizeof *list);
+    batch->declarations[j] = list;
+    const char *error = list ? nasm_declarations(*lines, list)
+                             : "cannot allocate NASM declaration index";
+    if (error) {
+      snprintf(batch->detail, sizeof batch->detail, "%s", error);
+      batch->failed = batch->end + 1;
+      return;
+    }
     batch->budget -= length > source->length ? length : source->length;
     ++batch->end;
   }
@@ -303,20 +315,12 @@ static void nasm_consume(void *context) {
   Assembler *a = batch->assembler;
   for (size_t i = batch->first; i < batch->end; i++) {
     size_t j = i - batch->first;
-    NasmDeclarations list = {0};
-    /* Preserve an expansion failure from a later source unless a preceding
-     * statement fails. Declaration diagnostics use the assembler reason. */
+    /* A statement error here precedes any preparation failure at end. */
     char detail[320] = {0};
     /* Data offsets are private to the unit. Only text is shared. */
     a->sections.first_private = a->sections.count;
-    int ok = nasm_declarations(a, batch->lines[j], &list) &&
-             nasm_unit(a, batch->lines[j], batch->lengths[j], &list, batch->globals,
-                       detail, sizeof detail);
-    while (list.head) {
-      NasmDeclaration *next = list.head->next;
-      free(list.head);
-      list.head = next;
-    }
+    int ok = nasm_unit(a, batch->lines[j], batch->lengths[j], batch->declarations[j],
+                       batch->globals, detail, sizeof detail);
     if (!ok) {
       batch->failed = i + 1;
       memcpy(batch->detail, detail, sizeof detail);
@@ -327,6 +331,16 @@ static void nasm_consume(void *context) {
 
 static void nasm_release_batch(NasmBatch *batch) {
   for (unsigned j = 0; j < NASM_BATCH_FILES; j++) {
+    /* Also release a partially indexed unit or an unconsumed lookahead. */
+    NasmDeclarations *list = batch->declarations[j];
+    if (list) {
+      while (list->head) {
+        NasmDeclaration *next = list->head->next;
+        free(list->head);
+        list->head = next;
+      }
+      free(list);
+    }
     free(batch->lines[j]);
   }
 }

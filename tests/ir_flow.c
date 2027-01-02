@@ -373,6 +373,25 @@ static void check_linked_pool(void) {
     assert(!strcmp(error, serial) && calls == 1);
     assert(strstr(error, i == 0 ? "source 12 " : i == 1 ? "source 10 " : "source 6 "));
   }
+  /* A partial index can fail after a previous source has already failed
+   * during consumption, including in the preceding batch. */
+  const char *conflict = "global later\nextern later\n";
+  inputs[11] = (ZiranNasmSource){conflict, strlen(conflict), NULL};
+  for (unsigned i = 0; i < 3; i++) {
+    if (i) {
+      inputs[i == 1 ? 5 : 9] = (ZiranNasmSource){"%define X 1\n", 12, NULL};
+    }
+    char serial[256];
+    assert(
+        !ziran_asm_edit_nasm(inputs, 19, 30, &calls, edit_pool, serial, sizeof serial));
+    assert(!ziran_asm_pipeline_nasm(inputs, 19, 30, &calls, edit_pool, expand_first,
+                                    &pairs, error, sizeof error));
+    assert(!strcmp(error, serial) && calls == 1);
+    assert(strstr(error, i == 0 ? "source 6 " : i == 1 ? "source 10 " : "source 12 "));
+    if (i == 2) {
+      assert(strstr(error, "conflicting global and extern declarations"));
+    }
+  }
   int reads = 0;
   ZiranAsmIncludes origin = {&reads, "unit", NULL};
   for (unsigned i = 0; i < 18; ++i) {
