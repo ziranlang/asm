@@ -124,6 +124,25 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 2 && n == 1 &&
+        (!strcmp(op, "inc") || !strcmp(op, "dec"))) {
+      Operand x = v[0];
+      Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
+      if (x.kind == MEM) {
+        if (!flow_memory(a, "mov", tmp, x)) {
+          return 0;
+        }
+      } else if (x.kind != REG || (unsigned)x.reg >= (x.width == 8 ? 20u : 16u)) {
+        return as_fail(a, "unsupported IR increment operand");
+      }
+      ZiranAsmStep64 step = {.op = *op == 'i' ? ZIRAN_ASM_ADD : ZIRAN_ASM_SUB,
+                             .reg = (x.kind == MEM ? ZIRAN_ASM_TEMP : x.reg) |
+                                    ZIRAN_ASM_IMMEDIATE,
+                             .width = x.width,
+                             .operand = 1,
+                             .condition = ZIRAN_ASM_KEEP_CARRY};
+      return flow_step(a, step) && (x.kind != MEM || flow_memory(a, "mov", x, tmp));
+    }
     if (p->flow->unit && p->flow->unit->version >= 2 && n == 2 &&
         (v[0].kind == MEM || v[1].kind == MEM || !strcmp(op, "movzx") ||
          !strcmp(op, "movsx") || !strcmp(op, "movsxd"))) {

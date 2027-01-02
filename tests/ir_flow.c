@@ -123,20 +123,23 @@ static int compound(void *ctx, const ZiranAsmStep64 *s, size_t n,
                     const ZiranAsmSection *sections, size_t count) {
   (void)ctx;
   (void)sections;
-  assert(n == 10 && !count);
+  assert(n == 14 && !count);
   assert(s[0].op == ZIRAN_ASM_MOV &&
          s[0].reg == (ZIRAN_ASM_TEMP | ZIRAN_ASM_IMMEDIATE) && s[0].operand == 42);
   assert(s[1].op == ZIRAN_ASM_STORE && s[1].width == 32);
   assert(s[2].op == ZIRAN_ASM_LOAD && s[3].op == ZIRAN_ASM_ADD &&
          s[4].op == ZIRAN_ASM_STORE);
   assert(s[5].op == ZIRAN_ASM_LOAD && s[6].op == ZIRAN_ASM_CMP);
+  assert(s[9].op == ZIRAN_ASM_ADD && s[9].condition == ZIRAN_ASM_KEEP_CARRY);
+  assert(s[11].op == ZIRAN_ASM_SUB && s[11].condition == ZIRAN_ASM_KEEP_CARRY);
   assert(s[7].op == ZIRAN_ASM_LOAD && s[8].op == ZIRAN_ASM_MOV && s[8].condition == 8);
   return 1;
 }
 
 int main(void) {
-  const char *ops = "global main\nmain: mov dword [rsp-4],42\nadd dword [rsp-4],1\ncmp "
-                    "dword [rsp-4],43\nmovzx eax,byte [rsp-4]\nret\n";
+  const char *ops =
+      "global main\nmain: mov dword [rsp-4],42\nadd dword [rsp-4],1\ncmp "
+      "dword [rsp-4],43\nmovzx eax,byte [rsp-4]\ninc eax\ndec byte [rsp-4]\nret\n";
   ZiranAsmUnit arithmetic = {1, NULL, compound};
   assert(!ziran_asm_unit_x86_64(ops, strlen(ops), 1, &arithmetic, NULL, 0));
   arithmetic.version = 2;
