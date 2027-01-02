@@ -351,7 +351,28 @@ static int rotates(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int carries(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                   const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 9 && !count);
+  assert(s[0].op == ZIRAN_ASM_CARRY && s[0].operand == 2);
+  assert(s[1].op == ZIRAN_ASM_ADD && s[1].condition == ZIRAN_ASM_USE_CARRY);
+  assert(s[3].op == ZIRAN_ASM_SUB && s[3].condition == ZIRAN_ASM_USE_CARRY);
+  assert(s[5].op == ZIRAN_ASM_BT && s[5].condition == ZIRAN_ASM_BIT_RESET);
+  assert(s[6].op == ZIRAN_ASM_JUMP && s[6].operand == 8);
+  return 1;
+}
+
 int main(void) {
+  const char *carry_code = "global main\nmain: cmc\nadc eax,1\nsbb [rsp-8],rax\nbtr "
+                           "rax,63\njmp done\ntest eax,eax\ndone: ret\n";
+  ZiranAsmUnit carry_unit = {18, NULL, carries};
+  assert(
+      !ziran_asm_unit_x86_64(carry_code, strlen(carry_code), 1, &carry_unit, NULL, 0));
+  carry_unit.version = 19;
+  assert(
+      ziran_asm_unit_x86_64(carry_code, strlen(carry_code), 1, &carry_unit, NULL, 0));
   const char *rotation = "global main\nmain: rol eax,33\nror rax,cl\nrcl ax,1\nrcr "
                          "al,cl\npush qword [rsp-8]\npop qword [rsp-8]\npause\nret\n";
   ZiranAsmUnit rotation_unit = {17, NULL, rotates};

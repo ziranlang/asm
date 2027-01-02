@@ -62,7 +62,8 @@ static const char *const flow_names[] = {"mov", "add", "sub", "cmp",
 /* Keep address evaluation inside one instruction. For a memory destination
  * the source is read before the store, and the arithmetic cannot change
  * either address register. The consumer can therefore reuse the same address. */
-static int flow_compound(Assembler *a, const char *op, Operand d, Operand s) {
+static int flow_compound(Assembler *a, const char *op, Operand d, Operand s,
+                         int carry) {
   int extend = !strcmp(op, "movzx") || !strcmp(op, "movsx") || !strcmp(op, "movsxd");
   int store = d.kind == MEM;
   Operand m = store ? d : s, r = store ? s : d;
@@ -103,6 +104,7 @@ static int flow_compound(Assembler *a, const char *op, Operand d, Operand s) {
       return 0;
     }
     ZiranAsmStep64 step = {.op = i,
+                           .condition = carry,
                            .width = width,
                            .reg = store ? ZIRAN_ASM_TEMP : d.reg,
                            .operand = store ? s.reg : ZIRAN_ASM_TEMP};
@@ -306,10 +308,19 @@ static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
 
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
-  if (!p->entry || p->terminal == 1) {
+  int v19 = p->flow->unit && p->flow->unit->version >= 19;
+  if (!p->entry || (p->terminal == 1 && !v19)) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
+  int carry = 0;
+  if (v19 && n == 2 && (!strcmp(op, "adc") || !strcmp(op, "sbb"))) {
+    carry = ZIRAN_ASM_USE_CARRY;
+    op = *op == 'a' ? "add" : "sub";
+  }
+  if (v19 && !n && !strcmp(op, "cmc")) {
+    return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CARRY, .operand = 2});
+  }
   int v18 = p->flow->unit && p->flow->unit->version >= 18;
   if (v18 && !n && !strcmp(op, "pause")) {
     return 1;
@@ -453,10 +464,18 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
         return flow_step(
             a, (ZiranAsmStep64){.op = *op == 'c' ? ZIRAN_ASM_CPUID : ZIRAN_ASM_XGETBV});
       }
-      if (n == 2 && !strcmp(op, "bt") && v[0].kind == REG && (unsigned)v[0].reg < 16 &&
+      unsigned modify = !v19                 ? 0
+                        : !strcmp(op, "bts") ? ZIRAN_ASM_BIT_SET
+                        : !strcmp(op, "btr") ? ZIRAN_ASM_BIT_RESET
+                        : !strcmp(op, "btc") ? ZIRAN_ASM_BIT_FLIP
+                                             : 0;
+      if (n == 2 && (!strcmp(op, "bt") || modify) && v[0].kind == REG &&
+          (unsigned)v[0].reg < 16 &&
           (v[0].width == 16 || v[0].width == 32 || v[0].width == 64)) {
-        ZiranAsmStep64 step = {
-            .op = ZIRAN_ASM_BT, .reg = v[0].reg, .width = v[0].width};
+        ZiranAsmStep64 step = {.op = ZIRAN_ASM_BT,
+                               .reg = v[0].reg,
+                               .width = v[0].width,
+                               .condition = modify};
         if (v[1].kind == IMM && !v[1].symbol) {
           step.reg |= ZIRAN_ASM_IMMEDIATE;
           step.operand = v[1].value & (v[0].width - 1);
@@ -556,7 +575,7 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     if (p->flow->unit && p->flow->unit->version >= 2 && n == 2 &&
         (v[0].kind == MEM || v[1].kind == MEM || !strcmp(op, "movzx") ||
          !strcmp(op, "movsx") || !strcmp(op, "movsxd"))) {
-      return flow_compound(a, op, v[0], v[1]);
+      return flow_compound(a, op, v[0], v[1], carry);
     }
     if (n == 2 && (v[0].kind == MEM || v[1].kind == MEM)) {
       return flow_memory(a, op, v[0], v[1]);
@@ -603,7 +622,8 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   }
   for (unsigned i = 0; i < sizeof flow_names / sizeof *flow_names; i++) {
     if (!strcmp(op, flow_names[i])) {
-      ZiranAsmStep64 step = {.op = i, .reg = v[0].reg, .width = width};
+      ZiranAsmStep64 step = {
+          .op = i, .reg = v[0].reg, .width = width, .condition = carry};
       if (v[1].kind == IMM) {
         step.reg |= ZIRAN_ASM_IMMEDIATE;
         step.operand = (uint64_t)v[1].value;

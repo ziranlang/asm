@@ -277,6 +277,15 @@ enum {
 /* Unit version 9 adds direction changes (operand 0 forward, 1 backward)
  * and string transfers. The latter carry address width in operand and
  * set condition to 1 when repeated by the count register. */
+/* Unit v19 permits unreachable instructions. ADD/SUB with USE_CARRY
+ * consume CF. CARRY operand 2 toggles CF. BT condition selects the write. */
+enum {
+  ZIRAN_ASM_USE_CARRY = 2,
+  ZIRAN_ASM_BIT_SET = 1,
+  ZIRAN_ASM_BIT_RESET = 2,
+  ZIRAN_ASM_BIT_FLIP = 3
+};
+
 /* Unit version 8 adds exchange operations. SAVED, like TEMP, is local to
  * one instruction. Paired LOAD and STORE with LOCKED in condition must
  * execute indivisibly, including for an implicit lock on memory XCHG.
