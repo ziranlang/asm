@@ -286,7 +286,24 @@ static int fp_stack(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int signed_division(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                           const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 4 && !count);
+  assert(s[0].op == ZIRAN_ASM_MOV && s[0].condition == (ZIRAN_ASM_SIGNED | 32));
+  assert(s[1].op == ZIRAN_ASM_SIGN_HIGH && s[1].width == 64 && s[1].reg == 2);
+  assert(s[2].op == ZIRAN_ASM_DIV && s[2].condition == ZIRAN_ASM_SIGNED &&
+         s[2].reg == 1);
+  return 1;
+}
+
 int main(void) {
+  const char *sd = "global main\nmain: cdqe\ncqo\nidiv rcx\nret\n";
+  ZiranAsmUnit signed_unit = {13, NULL, signed_division};
+  assert(!ziran_asm_unit_x86_64(sd, strlen(sd), 1, &signed_unit, NULL, 0));
+  signed_unit.version = 14;
+  assert(ziran_asm_unit_x86_64(sd, strlen(sd), 1, &signed_unit, NULL, 0));
   const char *fp = "global main\nmain: fld dword [rsp-8]\nfld1\nfsub st1,st0\nfstp "
                    "st0\nfstp qword [rsp-8]\nret\n";
   ZiranAsmUnit floating = {12, NULL, fp_stack};

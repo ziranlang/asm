@@ -1,17 +1,7 @@
 /* The encoder validates widths before lowering. Both spellings reach us. */
 static int lower_accumulator_extension(Assembler *a, const char *op) {
-  static const struct {
-    const char *intel, *gas;
-    int width, reg;
-  } forms[] = {{"cbw", "cbtw", 16, 0}, {"cwde", "cwtl", 32, 0}, {"cdqe", "cltq", 64, 0},
-               {"cwd", "cwtd", 16, 2}, {"cdq", "cltd", 32, 2},  {"cqo", "cqto", 64, 2}};
-
-  for (size_t i = 0; i < sizeof forms / sizeof forms[0]; ++i) {
-    if (strcmp(op, forms[i].intel) && strcmp(op, forms[i].gas)) {
-      continue;
-    }
-    Operand dst = {.kind = REG, .width = forms[i].width, .reg = forms[i].reg};
-    Operand src = {.kind = REG, .width = dst.reg ? dst.width : dst.width / 2};
+  Operand dst, src;
+  if (accumulator_extension(op, &dst, &src)) {
     return lower_read(a, "x", src, src.width) &&
            lower_emit(a, "y=0ULL-(x>>%d);", src.width - 1) &&
            (dst.reg || lower_emit(a, "y=x|(y<<%d);", src.width)) &&

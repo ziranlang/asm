@@ -424,7 +424,17 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
         !strcmp(op, "imul")) {
       return flow_imul(a, v, n);
     }
-    if (p->flow->unit && p->flow->unit->version >= 4 && n == 1 && !strcmp(op, "div")) {
+    int signed_ops = p->flow->unit && p->flow->unit->version >= 14;
+    Operand dst, src;
+    if (!n && signed_ops && accumulator_extension(op, &dst, &src)) {
+      return flow_step(
+          a, (ZiranAsmStep64){.op = dst.reg ? ZIRAN_ASM_SIGN_HIGH : ZIRAN_ASM_MOV,
+                              .width = dst.width,
+                              .reg = dst.reg,
+                              .condition = dst.reg ? 0 : ZIRAN_ASM_SIGNED | src.width});
+    }
+    if (p->flow->unit && p->flow->unit->version >= 4 && n == 1 &&
+        (!strcmp(op, "div") || (signed_ops && !strcmp(op, "idiv")))) {
       Operand x = v[0];
       if (x.kind == MEM) {
         Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
@@ -437,7 +447,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
         return as_fail(a, "unsupported IR divisor");
       }
       return flow_step(
-          a, (ZiranAsmStep64){.op = ZIRAN_ASM_DIV, .reg = x.reg, .width = x.width});
+          a, (ZiranAsmStep64){.op = ZIRAN_ASM_DIV,
+                              .reg = x.reg,
+                              .width = x.width,
+                              .condition = *op == 'i' ? ZIRAN_ASM_SIGNED : 0});
     }
     if (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
         (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||

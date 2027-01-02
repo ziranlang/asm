@@ -125,7 +125,9 @@ enum {
   ZIRAN_ASM_SYSCALL,
   ZIRAN_ASM_ABORT,
   ZIRAN_ASM_XMM,
-  ZIRAN_ASM_X87
+  ZIRAN_ASM_X87,
+  /* Unit v14 adds the high sign word and ZIRAN_ASM_SIGNED on DIV. */
+  ZIRAN_ASM_SIGN_HIGH
 };
 
 typedef struct {

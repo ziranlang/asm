@@ -106,6 +106,26 @@ static int lower_statement_allowed(Assembler *a, const char *op) {
 
 static int lower_memory_layout(Assembler *a);
 static int lower_symbol_address(Assembler *a, ziran_elf_symbol s, uint64_t *address);
+static int accumulator_extension(const char *op, Operand *d, Operand *s) {
+  static const struct {
+    const char *intel, *gas;
+    int width, reg;
+  } forms[] = {{"cbw", "cbtw", 16, 0}, {"cwde", "cwtl", 32, 0}, {"cdqe", "cltq", 64, 0},
+               {"cwd", "cwtd", 16, 2}, {"cdq", "cltd", 32, 2},  {"cqo", "cqto", 64, 2}};
+
+  for (size_t i = 0; i < sizeof forms / sizeof forms[0]; ++i) {
+    if (strcmp(op, forms[i].intel) && strcmp(op, forms[i].gas)) {
+      continue;
+    }
+    Operand dst = {.kind = REG, .width = forms[i].width, .reg = forms[i].reg};
+    Operand src = {.kind = REG, .width = dst.reg ? dst.width : dst.width / 2};
+    *d = dst;
+    *s = src;
+    return 1;
+  }
+  return 0;
+}
+
 #include "portable_flow.inc"
 
 static int lower_label(Assembler *a, unsigned id) {
