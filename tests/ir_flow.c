@@ -1231,7 +1231,12 @@ int main(void) {
     assert(ziran_asm_direct_file(carry, strlen(carry), 0, &input, &shifted, arm_carry,
                                  problem, sizeof problem));
     assert(received == 1);
-    const char *invalid[] = {"adc x0,x1,#1\nret\n",
+    const char *invalid[] = {"adc r0,r1,#256,#2\nbx lr\n",
+                             "adc r0,r1,#1,#32\nbx lr\n",
+                             "adc r0,r1,#1,#3\nbx lr\n",
+                             "adc r0,r1,r2,#2\nbx lr\n",
+                             ".thumb\nadc r0,r1,#4,#2\nbx lr\n",
+                             "adc x0,x1,#1\nret\n",
                              "adcs w0,w1,w2,lsl #1\nret\n",
                              "sbcs x0,x1,w2\nret\n",
                              "ngcs x30,x1\nret\n",

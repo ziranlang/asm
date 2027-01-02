@@ -320,16 +320,9 @@ static int arm_ir_nz(ZiranArmStep *r, const char *op, char **v, int n, int thumb
     return 0;
   }
   int carry = a32_rotated(value, thumb);
-  if (rotate) {
-    unsigned amount;
-    if (thumb || !strcmp(op, "orns") || value > 255 || *v[operands] == '=' ||
-        !a32_number(v[operands], &amount) || amount > 30 || (amount & 1)) {
-      return 0;
-    }
-    if (amount) {
-      value = (value >> amount) | (value << (32 - amount));
-      carry = 1;
-    }
+  if (rotate &&
+      (thumb || !strcmp(op, "orns") || !a32_rotate_byte(&value, v[operands], &carry))) {
+    return 0;
   }
   r->operand = value;
   r->immediate = carry ? ZIRAN_ARM_ROTATED_IMMEDIATE : 1;
@@ -548,6 +541,7 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   int test = wide && version >= 30 && !strcmp(op, "tst");
   int logical = test || (wide && version >= 30 && !strcmp(op, "ands"));
   r->flags = logical || cmn || a32_in("cmp adds subs", op);
+  const char *original = op;
   int carry =
       version >= 38 && (a32_in("adc adcs sbc sbcs", op) ||
                         (wide ? a32_in("ngc ngcs", op) : a32_in("rsc rscs", op)));
@@ -587,7 +581,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
   }
   int modified = n != operands;
   int rrx = !wide && version >= 37 && n == operands + 1 && !strcmp(v[operands], "rrx");
-  if (modified && !rrx && (version < 28 || n != operands + (wide ? 1 : 2))) {
+  int rotate = !wide && !thumb && version >= 38 && !rrx && n == operands + 1 &&
+               !negate && r->op != ZIRAN_ASM_IMUL && strcmp(original, "orn");
+  if (modified && !rrx && !rotate && (version < 28 || n != operands + (wide ? 1 : 2))) {
     return 0;
   }
   n = operands;
@@ -629,6 +625,16 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
         r->dst = reg;
       }
     }
+  }
+  if (rotate) {
+    /* Only logical S forms use shifter carry. Those are handled above. */
+    unsigned value = (unsigned)r->operand;
+    int ignored;
+    if (!r->immediate || !a32_rotate_byte(&value, v[n], &ignored)) {
+      return 0;
+    }
+    r->operand = value;
+    return 1;
   }
   if (negate || implicit) {
     r->left = negate ? 32 : r->dst;

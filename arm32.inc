@@ -595,6 +595,19 @@ static int a32_operand(a32_state *s, char **a, int count) {
   return 1;
 }
 
+static int a32_rotate_byte(unsigned *byte, const char *rotation, int *writes_carry) {
+  unsigned amount;
+  if (*byte > 255 || *rotation == '=' || !a32_number(rotation, &amount) ||
+      amount > 30 || (amount & 1)) {
+    return 0;
+  }
+  *writes_carry = amount != 0;
+  if (amount) {
+    *byte = (*byte >> amount) | (*byte << (32 - amount));
+  }
+  return 1;
+}
+
 /* A32 Operand2 may spell out imm8 and its even rotation. Keep the encoding
  * distinction: #4,#2 and #1 yield the same value but different carry rules.
  * h is shifter carry, separate from the incoming c used by ADC and SBC. */
@@ -602,15 +615,15 @@ static int a32_alu_operand(a32_state *s, const char *op, char **a, int count) {
   if (count < 2 || a32_reg(a[0]) >= 0) {
     return a32_operand(s, a, count);
   }
-  unsigned byte, rotate;
+  unsigned byte;
+  int rotate;
   if (count != 2 || s->lines[s->index].thumb ||
       !a32_in("mov mvn and eor sub rsb add adc sbc rsc tst teq cmp cmn orr bic", op) ||
-      *a[0] == '=' || *a[1] == '=' || !a32_number(a[0], &byte) || byte > 255 ||
-      !a32_number(a[1], &rotate) || rotate > 30 || (rotate & 1)) {
+      *a[0] == '=' || !a32_number(a[0], &byte) ||
+      !a32_rotate_byte(&byte, a[1], &rotate)) {
     return 0;
   }
   if (rotate) {
-    byte = (byte >> rotate) | (byte << (32 - rotate));
     A32_OUT("h=%u;", byte >> 31);
   }
   A32_OUT("y=%uu;", byte);
