@@ -105,7 +105,8 @@ enum {
   ZIRAN_ASM_CALL,
   ZIRAN_ASM_SHL,
   ZIRAN_ASM_SHR,
-  ZIRAN_ASM_SAR
+  ZIRAN_ASM_SAR,
+  ZIRAN_ASM_DIV
 };
 
 typedef struct {
@@ -173,6 +174,8 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit version 4 adds unsigned DIV. reg names the divisor, including TEMP.
+ * The dividend and results use the implicit x86 register pair. */
 /* Unit version 3 adds shifts with masked immediate counts or CL. */
 /* ADD/SUB with KEEP_CARRY in condition implement INC/DEC. */
 enum { ZIRAN_ASM_TEMP = 20, ZIRAN_ASM_SIGNED = 128, ZIRAN_ASM_KEEP_CARRY = 1 };

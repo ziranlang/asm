@@ -124,6 +124,21 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 4 && n == 1 && !strcmp(op, "div")) {
+      Operand x = v[0];
+      if (x.kind == MEM) {
+        Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
+        if (!flow_memory(a, "mov", tmp, x)) {
+          return 0;
+        }
+        x = tmp;
+      } else if (x.kind != REG || (unsigned)x.reg >= (x.width == 8 ? 20u : 16u) ||
+                 (x.width != 8 && x.width != 16 && x.width != 32 && x.width != 64)) {
+        return as_fail(a, "unsupported IR divisor");
+      }
+      return flow_step(
+          a, (ZiranAsmStep64){.op = ZIRAN_ASM_DIV, .reg = x.reg, .width = x.width});
+    }
     if (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
         (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||
          !strcmp(op, "sar"))) {

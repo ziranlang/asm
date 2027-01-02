@@ -149,7 +149,24 @@ static int shifts(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int divisions(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                     const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 5 && !count);
+  assert(s[0].op == ZIRAN_ASM_DIV && s[0].reg == 1 && s[0].width == 64);
+  assert(s[1].op == ZIRAN_ASM_DIV && s[1].reg == 17 && s[1].width == 8);
+  assert(s[2].op == ZIRAN_ASM_LOAD && s[3].op == ZIRAN_ASM_DIV &&
+         s[3].reg == ZIRAN_ASM_TEMP && s[3].width == 32);
+  return 1;
+}
+
 int main(void) {
+  const char *divide = "global main\nmain: div rcx\ndiv ch\ndiv dword [rsp-4]\nret\n";
+  ZiranAsmUnit divided = {3, NULL, divisions};
+  assert(!ziran_asm_unit_x86_64(divide, strlen(divide), 1, &divided, NULL, 0));
+  divided.version = 4;
+  assert(ziran_asm_unit_x86_64(divide, strlen(divide), 1, &divided, NULL, 0));
   const char *shift =
       "global main\nmain: shl rax,65\nshr eax,cl\nsar word [rsp-2],1\nret\n";
   ZiranAsmUnit shifted = {2, NULL, shifts};
