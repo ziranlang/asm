@@ -50,6 +50,47 @@ static int arm_ir_select(ZiranArmStep *r, const char *op, char **v, int n) {
   return 1;
 }
 
+/* ARM32 permits an implicit left operand and reads the low byte of a
+ * register count. AArch64 V aliases require a register, with matching width. */
+static int arm_ir_shift(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
+  if (n != 3 && (wide || n != 2)) {
+    return 0;
+  }
+  r->op = !strncmp(op, "ror", 3)   ? ZIRAN_ASM_ROR
+          : !strncmp(op, "asr", 3) ? ZIRAN_ASM_SAR
+          : !strncmp(op, "lsr", 3) ? ZIRAN_ASM_SHR
+                                   : ZIRAN_ASM_SHL;
+  r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
+  for (int i = 0; i < n; ++i) {
+    int reg = wide ? a64_reg(v[i]) : a32_reg(v[i]);
+    if (reg < 0) {
+      if (i != n - 1 || op[3] || *v[i] == '=') {
+        return 0;
+      }
+      r->immediate = 1;
+      if (wide) {
+        return a64_num(v[i], &r->operand) && r->operand < r->width;
+      }
+      unsigned amount;
+      if (!a32_number(v[i], &amount) || amount > 32 ||
+          (amount == 32 && r->op != ZIRAN_ASM_SHR && r->op != ZIRAN_ASM_SAR)) {
+        return 0;
+      }
+      r->operand = amount;
+    } else if (wide ? !a64_gpr(v[i], r->width) || (!i && reg == 30) : reg >= 13) {
+      return 0;
+    } else if (i == n - 1) {
+      r->operand = reg;
+    } else {
+      r->left = reg;
+      if (!i) {
+        r->dst = reg;
+      }
+    }
+  }
+  return 1;
+}
+
 static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wide) {
   if ((!wide && !strcmp(op, "bx") && n == 1 && a32_reg(v[0]) == 14) ||
       (wide && !strcmp(op, "ret") &&
@@ -110,6 +151,11 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       op = base;
       r->predicate = arm_ir_predicate(cc);
     }
+  }
+
+  if (a32_in("lsl lsr asr ror", op) ||
+      (wide ? a32_in("lslv lsrv asrv rorv", op) : !strcmp(op, "asl"))) {
+    return arm_ir_shift(r, op, v, n, wide);
   }
 
   static const struct {

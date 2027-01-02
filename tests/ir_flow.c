@@ -780,13 +780,23 @@ int main(void) {
     const char *src = i < 3 ? arm32 : arm64;
     assert(ziran_asm_direct_file(src, strlen(src), 0, &input, &target, arm_stream,
                                  problem, sizeof problem));
-    const char *invalid[] = {"b unknown\n", "mov w0,x1\nret\n", "mov r14,#0\nbx lr\n",
-                             "mov x30,#0\nret\n", ".data\n.word 1\n",
+    const char *invalid[] = {"b unknown\n",
+                             "mov w0,x1\nret\n",
+                             "mov r14,#0\nbx lr\n",
+                             "mov x30,#0\nret\n",
+                             ".data\n.word 1\n",
                              "main: tbz w1,#32,main\nret\n",
                              "main: tbnz x1,#64,main\nret\n",
                              "main: cbnz sp,main\nret\n",
                              "csel w0,x1,w2,eq\nret\n",
-                             "cset x0,al\nret\n", "cset x30,eq\nret\n"};
+                             "cset x0,al\nret\n",
+                             "cset x30,eq\nret\n",
+                             "lsl w0,w1,#32\nret\n",
+                             "lsrv x0,x1,#2\nret\n",
+                             "ror x0,w1,x2\nret\n",
+                             "asr x0,x1,sp\nret\n",
+                             "lsl r0,r1,#32\nbx lr\n",
+                             "ror r0,r1,#32\nbx lr\n"};
     for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; j++) {
       assert(!ziran_asm_direct_file(invalid[j], strlen(invalid[j]), 0, &input, &target,
                                     arm_stream, problem, sizeof problem));
