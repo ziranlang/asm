@@ -774,7 +774,12 @@ static void check_base_pairs(void) {
                   "mov r15, [r13 + r12 * 8 - 129]\nmov [rbx+rsi*2+127], r14w\n"
                   "lea r9, [r10 + rsp + 8]\nmov edx, [r15+rbp*1]\n"
                   "mov [r8+r11], dl\nmov eax, [rax+rcx*(2+2)]\n"
-                  "mov eax, [rcx + rdx*4]\nmov [esp + 12], eax\n.done: ret\n"
+                  "mov eax, [rcx + rdx*4]\nmov [esp + 12], eax\n"
+                  "movsd [rsp+8],xmm9\nmovss xmm3,[r9+r11*4]\n"
+                  "mulsd xmm2,xmm1\naddss xmm4,dword [rsp]\n"
+                  "subsd xmm1,[rbx-8]\ndivss xmm3,xmm4\n"
+                  "maxsd xmm2,xmm3\nminss xmm1,xmm2\n"
+                  ".done: ret\n"
                   "section .data\ndd main.done-main\n";
   const char *b = "helper: MOV r8, [rsp + 128]\nMOV [rbp - 128], r8w\n"
                   "LEA r10, [r13]\nADD [r12 + 8], al\nCMP ah, [rbx]\nXOR eax, ecx\n"
@@ -787,7 +792,12 @@ static void check_base_pairs(void) {
                   "MOV r15, [r13 + r12 * 8 - 129]\nMOV [rbx+rsi*2+127], r14w\n"
                   "LEA r9, [r10 + rsp + 8]\nMOV edx, [r15+rbp*1]\n"
                   "MOV [r8+r11], dl\nMOV eax, [rax+rcx*(2+2)]\n"
-                  "MOV eax, [rcx + rdx*4]\nMOV [esp + 12], eax\n.done: ret\n"
+                  "MOV eax, [rcx + rdx*4]\nMOV [esp + 12], eax\n"
+                  "MOVSD [rsp+8],xmm9\nMOVSS xmm3,[r9+r11*4]\n"
+                  "MULSD xmm2,xmm1\nADDSS xmm4,dword [rsp]\n"
+                  "SUBSD xmm1,[rbx-8]\nDIVSS xmm3,xmm4\n"
+                  "MAXSD xmm2,xmm3\nMINSS xmm1,xmm2\n"
+                  ".done: ret\n"
                   "section .rodata\ndd helper.done-helper\n";
   ZiranNasmSource inputs[] = {{a, strlen(a), NULL}, {b, strlen(b), NULL}};
   int emitted = 0;
@@ -801,6 +811,10 @@ static void check_base_pairs(void) {
                        "global main\nmain:\nmov eax,[rax+rcx*4+rdx]\nret\n",
                        "global main\nmain:\nmov eax,[rax+ecx*2]\nret\n",
                        "global main\nmain:\nmov eax,[rax+rdi*8]junk\nret\n",
+                       "global main\nmain:\nmovsd xmm1,dword [rax]\nret\n",
+                       "global main\nmain:\nmovss qword [rsp],xmm2\nret\n",
+                       "global main\nmain:\nmulsd xmm0,ymm1\nret\n",
+                       "global main\nmain:\naddsd xmm0,[r9+r10*3]\nret\n",
                        "global main\nmain: add rax,ebx\nret\n",
                        "global main\nmain: cmp byte [r8],256\nret\n",
                        "global main\nmain: movzx eax,dword [rax]\nret\n",

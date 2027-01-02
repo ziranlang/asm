@@ -518,9 +518,9 @@ static int nasm_base_operand(char *text, Operand *v) {
   return *p == ']' && !p[1];
 }
 
-/* Folded integer pairs require no relocations. Reuse the scalar encoder for
- * exact instruction sizing, register restrictions and immediate validity. */
-static int nasm_integer_pair(Assembler *a, char *line) {
+/* Folded pairs require no relocations. Reuse the native encoders for exact
+ * instruction sizing, register restrictions and immediate validity. */
+static int nasm_operand_pair(Assembler *a, char *line) {
   char *end = (char *)nasm_token(line);
   if (*end != ' ') {
     return -1;
@@ -533,22 +533,32 @@ static int nasm_integer_pair(Assembler *a, char *line) {
   *end = *comma = 0;
   int digit = x86_alu_digit(line);
   Operand v[2] = {as_empty(), as_empty()};
-  int valid = digit >= 0 || (*right == '[' && !strcmp(line, "lea")) ||
+  /* Scalar SSE register and base-address pairs have no decorators or
+   * address overrides. Keep symbolic addresses and other forms in the
+   * full parser. MOVSD without an XMM operand is a string instruction. */
+  int scalar_sse = end - line == 5 && line[3] == 's' &&
+                   (line[4] == 's' || line[4] == 'd') &&
+                   (!strncmp(line, "mov", 3) || !strncmp(line, "mul", 3) ||
+                    !strncmp(line, "add", 3) || !strncmp(line, "sub", 3) ||
+                    !strncmp(line, "div", 3) || !strncmp(line, "min", 3) ||
+                    !strncmp(line, "max", 3));
+  Kind kind = scalar_sse ? XMM : REG;
+  int valid = digit >= 0 || scalar_sse || (*right == '[' && !strcmp(line, "lea")) ||
               !strcmp(line, "movzx") || !strcmp(line, "movsx") ||
               !strcmp(line, "movsxd") || x86_shift_digit(line) >= 0;
   if (valid && (*left == '[' || !as_register(left, v))) {
     char *address = as_intel_bracket(a, left, v);
     valid = address && nasm_base_operand(address, v);
   }
-  if (valid && (v->kind == REG || v->kind == MEM)) {
+  if (valid && (v->kind == kind || v->kind == MEM)) {
     if (isdigit((unsigned char)*right) || *right == '-') {
-      valid = asm_eval(right, &v[1].value);
+      valid = !scalar_sse && asm_eval(right, &v[1].value);
       v[1].kind = IMM;
     } else if (*right != '[' && as_register(right, v + 1)) {
-      valid = v[1].kind == REG;
+      valid = v[1].kind == kind;
     } else {
       char *address = as_intel_bracket(a, right, v + 1);
-      valid = v->kind == REG && address && nasm_base_operand(address, v + 1);
+      valid = v->kind == kind && address && nasm_base_operand(address, v + 1);
     }
   } else {
     valid = 0;
@@ -560,7 +570,8 @@ static int nasm_integer_pair(Assembler *a, char *line) {
   }
   unsigned char bytes[16];
   X86Output out = {bytes, 0, -1, -1, 64, 64, 1};
-  if (!x86_scalar(&out, line, v[0], v[1], as_empty(), digit)) {
+  if (scalar_sse ? !x86_vector(&out, line, v[0], v[1], as_empty(), as_empty())
+                 : !x86_scalar(&out, line, v[0], v[1], as_empty(), digit)) {
     return as_fail(a, "unsupported instruction or operand combination");
   }
   if (!flow_instruction(a, line, v, 2) || !as_emit(a, NULL, out.n, 0)) {
@@ -600,7 +611,7 @@ static int nasm_code(Assembler *a, char *line, NasmPattern *candidate) {
   char original[32];
   memcpy(original, line, length);
   size_t start = as_here(a), first = p->used, relocations = a->nrel;
-  int pair = nasm_integer_pair(a, line);
+  int pair = nasm_operand_pair(a, line);
   if (!(pair < 0 ? as_statement(a, line) : pair)) {
     return 0;
   }
