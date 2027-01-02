@@ -42,12 +42,30 @@ static int flow_targets(Assembler *a, const FlowTarget *items, size_t n) {
   /* Reserve the guard and entire tree before taking any step pointers.
    * Both the symbol and step arrays are bounded by ASM_LIMIT. */
   size_t leaves = (n + FLOW_LEAF - 1) / FLOW_LEAF;
-  size_t end = p->used + n + 2 * leaves;
+  /* Small searches cost less as ordinary branches. Large compact units
+   * can lower one multi-way edge without materializing the search tree. */
+  int table = p->flow->linked && p->flow->unit->version >= 45 && n >= 32;
+  size_t end = p->used + n + (table ? 2 : 2 * leaves);
   if (end > p->capacity && !flow_grow(a, end)) {
     return 0;
   }
   p->steps[p->used] = (ZiranAsmStep64){.op = ZIRAN_ASM_ABORT, .line = p->line};
-  flow_target_tree(p->steps, p->used + 1, items, n, leaves, p->line);
+  if (table) {
+    ZiranAsmStep64 *header = &p->steps[p->used + 1];
+    *header = (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP,
+                               .condition = ZIRAN_ASM_TARGET_TABLE,
+                               .operand = ((uint64_t)n << 32) | p->used,
+                               .line = p->line};
+    for (size_t i = 0; i < n; ++i) {
+      header[i + 1] = (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP,
+                                       .condition = ZIRAN_ASM_TARGET_EQ,
+                                       .operand = ((uint64_t)items[i].address << 32) |
+                                                  items[i].step,
+                                       .line = p->line};
+    }
+  } else {
+    flow_target_tree(p->steps, p->used + 1, items, n, leaves, p->line);
+  }
   p->used = end;
   return 1;
 }

@@ -1270,6 +1270,42 @@ static void check_ordered_targets(void) {
   assert(emitted == 1);
 }
 
+static int target_table(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                        const ZiranAsmSection *sec, size_t count) {
+  (void)sec;
+  ++*(int *)ctx;
+  /* Entry jump, LEA, target snapshot, call, return and 32 destinations. */
+  assert(!count && n == 37 + 2 + 33 && s[37].op == ZIRAN_ASM_ABORT);
+  assert(s[3].op == ZIRAN_ASM_CALL && s[3].operand == 38);
+  assert(s[38].op == ZIRAN_ASM_JUMP && s[38].condition == ZIRAN_ASM_TARGET_TABLE);
+  assert((s[38].operand >> 32) == 33 && (uint32_t)s[38].operand == 37);
+  for (unsigned i = 0; i < 33; ++i) {
+    const ZiranAsmStep64 *entry = &s[39 + i];
+    assert(entry->op == ZIRAN_ASM_JUMP && entry->condition == ZIRAN_ASM_TARGET_EQ);
+    assert((uint32_t)entry->operand == (i ? i + 4 : 1));
+    assert((entry->operand >> 32) ==
+           (i ? s[1].operand - 32 + i : UINT64_C(0x80000000)));
+  }
+  return 1;
+}
+
+static void check_target_table(void) {
+  char text[2048] = "global main\nmain: lea r10,[rel last]\ncall r10\nret\nalias:\n";
+  size_t used = strlen(text);
+  for (unsigned i = 1; i < 32; ++i) {
+    used += snprintf(text + used, sizeof text - used, "f%u: ret\n", i);
+  }
+  used += snprintf(text + used, sizeof text - used, "last: ret\n");
+  assert(used < sizeof text);
+  int emitted = 0;
+  ZiranAsmUnit unit = {45, &emitted, target_table};
+  ZiranNasmSource source = {text, used, NULL};
+  assert(ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
+  unit.version++;
+  assert(!ziran_asm_unit_nasm(&source, 1, &unit, NULL, 0));
+  assert(emitted == 1);
+}
+
 static int rotates(void *ctx, const ZiranAsmStep64 *s, size_t n,
                    const ZiranAsmSection *sec, size_t count) {
   (void)ctx;
@@ -1449,6 +1485,7 @@ int main(void) {
   const char *entry =
       "global main\nmain: lea r10,[rel dest]\ncall r10\nret\nalias:\ndest: ret\n";
   check_ordered_targets();
+  check_target_table();
   ZiranAsmUnit indirect_unit = {16, NULL, indirect};
   assert(!ziran_asm_unit_x86_64(entry, strlen(entry), 1, &indirect_unit, NULL, 0));
   indirect_unit.version = 17;

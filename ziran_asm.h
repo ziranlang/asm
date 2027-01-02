@@ -533,6 +533,13 @@ ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int i
                                         const ZiranAsmUnit *unit, char *error,
                                         size_t capacity);
 
+/* Ordered NASM v45. A JUMP with this condition dispatches the full saved
+ * target through a sorted table. Its low operand word names the miss trap,
+ * the high word counts the following TARGET_EQ records. Those records are
+ * data, not fallthrough instructions. Each maps one guest address (high)
+ * to a step index (low). A unit has at most one such table. */
+enum { ZIRAN_ASM_TARGET_TABLE = 22 };
+
 /* Ordered NASM translation units with private labels and an exported main.
  * The same include provider and declaration rules apply as for C output. */
 ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
