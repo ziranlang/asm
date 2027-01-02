@@ -210,3 +210,21 @@ Only the first warm-up rebuilt the SDK. All measured images retained digest
 prefix f209af3258037415, 1,979,264 bytes, 179 functions and 87,195 instructions.
 Both passed the independent checker. The second passed the Linux version,
 help, about, file and exports comparisons. These runs do not measure direct IR.
+
+## Direct NASM unit timing
+
+`python3 -B benchmarks/voyager_unit.py` builds the assembler with `cc -O2`
+and reads the 63 sources before timing. Each sample includes the Python
+include callbacks, expansion, parsing, linking and validation of the entry,
+branch targets and section layout. It stops before the compiler builds IR.
+The unit contains 271,364 steps and 110 sections, with 149,921 initialized
+bytes and 2,318,163 zero-filled bytes.
+
+The five measured runs at 4aeb925 took 257.36, 235.43, 255.79, 236.40 and
+273.25 ms. At 663aff5 they took 245.66, 321.51, 252.87, 245.04 and 262.43 ms.
+The median change from 255.79 to 252.87 ms is smaller than run variability.
+The two production build batches around these probes measured 493 ms /
+77,364 KiB and 609 ms / 81,392 KiB. Neither batch rebuilt the SDK during
+the warm-up or measured builds. Both passed the checker and all five Linux
+comparisons with the same 1,979,264-byte image, digest prefix f209af3258037415.
+These production timings cannot isolate the register lookup change.
