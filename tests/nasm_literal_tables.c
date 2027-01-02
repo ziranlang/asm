@@ -102,13 +102,7 @@ int main(int argc, char **argv) {
   if (!ok) {
     fprintf(stderr, "%s\n", a.reason ? a.reason : *error ? error : "invalid fixture");
   }
-  as_sections_free(&a.sections);
-  for (size_t i = 0; i < a.nsym; ++i) {
-    free((void *)a.symbols[i].name);
-  }
-  free(a.names.slots);
-  free(a.symbols);
-  free(a.relocs);
+  as_dispose_tables(&a);
   free(portable.code.data);
   free(input.data);
   free(lines);

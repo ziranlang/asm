@@ -44,6 +44,16 @@ class Tables(unittest.TestCase):
         return {name: (int(offset), bytes.fromhex(data)) for name, offset, data in
                 (row.split(' ', 2) for row in output.splitlines())}
 
+    def test_large_scopes(self):
+        # Keep the original scope alive while qualifying local labels larger
+        # than a whole spelling block. Then bind a new short scope.
+        scope = 'scope' + 'a' * 17000
+        source = f'{scope}:\n    lea rax, [rel .table]\n    ret\n.table:\n    db 42\n'
+        source += 'second:\n    lea rax, [rel .table]\n    ret\n.table:\n    db 43\n'
+        actual = self.mapped(source)
+        self.assertEqual(actual[scope + '.table'], (8, b'*'))
+        self.assertEqual(actual['second.table'], (17, b'+'))
+
     def test_full_layout(self):
         # The same local table spelling occurs in two independent scopes.
         source = '''bits 64

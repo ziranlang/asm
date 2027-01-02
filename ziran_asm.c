@@ -43,11 +43,20 @@ typedef struct {
   unsigned char codes[510];
 } AsmSEH;
 
+/* Symbol names outlive the source buffers and must stay at fixed addresses
+ * as the symbol array grows. Release them together after relocation. */
+typedef struct AsmSpellings {
+  struct AsmSpellings *next;
+  size_t left;
+  char bytes[];
+} AsmSpellings;
+
 typedef struct {
   AsmSections sections;
   size_t total;
   unsigned section, stack[ASM_NEST], depth;
   AsmNames names;
+  AsmSpellings *spellings;
   uint64_t equ_lengths[32];
   ziran_elf_symbol *symbols;
   ziran_elf_reloc *relocs;
@@ -67,8 +76,10 @@ typedef struct {
  * need to overlap the consumer's graph. Also used on early error exits. */
 static void as_dispose_tables(Assembler *a) {
   as_sections_free(&a->sections);
-  for (size_t i = 0; i < a->nsym; ++i) {
-    free((void *)a->symbols[i].name);
+  while (a->spellings) {
+    AsmSpellings *next = a->spellings->next;
+    free(a->spellings);
+    a->spellings = next;
   }
   free(a->names.slots);
   free(a->symbols);
@@ -146,6 +157,25 @@ static int as_ident(const char *s) {
   return 1;
 }
 
+static char *as_spelling(Assembler *a, size_t size) {
+  AsmSpellings *block = a->spellings;
+  if (!block || size > block->left) {
+    size_t capacity = block ? 16384 : 1024;
+    if (size > capacity) {
+      capacity = size;
+    }
+    block = malloc(sizeof *block + capacity);
+    if (!block) {
+      return NULL;
+    }
+    block->next = a->spellings;
+    block->left = capacity;
+    a->spellings = block;
+  }
+  block->left -= size;
+  return block->bytes + block->left;
+}
+
 /* Input is a validated identifier. The current NASM scope is immutable
  * until the next non-local definition. Reuse its hash for every suffix. */
 static unsigned as_intern(Assembler *a, const char *name, size_t length, int local) {
@@ -172,7 +202,7 @@ static unsigned as_intern(Assembler *a, const char *name, size_t length, int loc
     a->symbols = table;
     a->symcap = cap;
   }
-  char *owned = malloc(prefix + length + 1);
+  char *owned = as_spelling(a, prefix + length + 1);
   if (!owned) {
     return 0;
   }
