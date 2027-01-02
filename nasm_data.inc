@@ -421,15 +421,16 @@ static int nasm_relative_load(Assembler *a, char *line, size_t length, int folde
   }
   Operand d = as_empty(), m = as_empty();
   *comma = *close = 0;
+  AsmIdentifier key;
   int valid = as_register(reg, &d) && d.kind == REG && d.width >= 32 &&
-              as_ident(name) && !nasm_numeric_token(name) &&
+              as_identifier(a, name, &key) && !nasm_numeric_token(name) &&
               as_address_reg(name, &m) == -1;
   if (!valid) {
     *comma = ',';
     *close = ']';
     return -1;
   }
-  unsigned id = as_intern(a, name, close - name, *name == '.' && name[1] != '.');
+  unsigned id = as_intern(a, name, key);
   *comma = ',';
   *close = ']';
   if (!id) {

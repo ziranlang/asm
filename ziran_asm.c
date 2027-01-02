@@ -144,17 +144,36 @@ static int as_fields(char *s, char **out, int limit) {
   }
 }
 
-static int as_ident(const char *s) {
-  if (!*s || isdigit((unsigned char)*s)) {
+typedef struct {
+  size_t length;
+  uint32_t hash;
+  int local;
+} AsmIdentifier;
+
+/* Validate and hash a spelling in one pass. Only NASM operands and labels
+ * use the enclosing scope. Explicit symbol names always start unqualified. */
+static inline int as_identifier(const Assembler *a, const char *name,
+                                AsmIdentifier *key) {
+  if (!*name || isdigit((unsigned char)*name)) {
     return 0;
   }
-  for (; *s; ++s) {
-    if (!isalnum((unsigned char)*s) && *s != '_' && *s != '.' && *s != '$' &&
-        *s != '@') {
+  int local = a && a->nasm && *name == '.' && name[1] != '.' && a->scope;
+  uint32_t hash = local ? a->scope_hash : 2166136261u;
+  const char *p = name;
+  for (; *p; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if (nasm_token_class[c] != 1 && !(c >= 128 && isalnum(c))) {
       return 0;
     }
+    hash = (hash ^ c) * 16777619u;
   }
+  *key = (AsmIdentifier){(size_t)(p - name), hash, local};
   return 1;
+}
+
+static int as_ident(const char *name) {
+  AsmIdentifier key;
+  return as_identifier(NULL, name, &key);
 }
 
 static char *as_spelling(Assembler *a, size_t size) {
@@ -178,15 +197,15 @@ static char *as_spelling(Assembler *a, size_t size) {
 
 /* Input is a validated identifier. The current NASM scope is immutable
  * until the next non-local definition. Reuse its hash for every suffix. */
-static unsigned as_intern(Assembler *a, const char *name, size_t length, int local) {
-  const char *scope = local ? a->scope : NULL;
+static unsigned as_intern(Assembler *a, const char *name, AsmIdentifier key) {
+  const char *scope = key.local ? a->scope : NULL;
+  size_t length = key.length;
   size_t prefix = scope ? a->scope_length : 0;
   if (prefix + length >= ASM_LIMIT) {
     return as_fail(a, "label too long");
   }
-  uint32_t hash = as_hash_extend(scope ? a->scope_hash : 2166136261u, name, length);
   AsmNameSlot *slot =
-      as_names_prepare(&a->names, a->symbols, scope, prefix, name, length, hash);
+      as_names_prepare(&a->names, a->symbols, scope, prefix, name, length, key.hash);
   if (!slot || slot->id) {
     return slot ? slot->id : 0;
   }
@@ -219,10 +238,11 @@ static unsigned as_intern(Assembler *a, const char *name, size_t length, int loc
 }
 
 static unsigned as_symbol(Assembler *a, const char *name) {
-  if (!as_ident(name) || (!a->nasm && strchr(name, '@'))) {
+  AsmIdentifier key;
+  if (!as_identifier(NULL, name, &key) || (!a->nasm && strchr(name, '@'))) {
     return 0;
   }
-  return as_intern(a, name, strlen(name), 0);
+  return as_intern(a, name, key);
 }
 
 static unsigned as_section(Assembler *a, const char *name, unsigned flags,
@@ -332,16 +352,15 @@ static unsigned as_label(Assembler *a, const char *name, int defining) {
     snprintf(local, sizeof(local), ".L$number$%u$%u", digit, id);
     name = local;
   }
-  unsigned id;
-  if (a->nasm && name[0] == '.' && name[1] != '.' && a->scope) {
-    id = as_ident(name) ? as_intern(a, name, strlen(name), 1) : 0;
-  } else {
-    id = as_symbol(a, name);
-    if (id && a->nasm && defining && *name != '.') {
-      a->scope = a->symbols[id - 1].name;
-      a->scope_length = strlen(a->scope);
-      a->scope_hash = as_name_hash(NULL, 0, a->scope, a->scope_length);
-    }
+  AsmIdentifier key;
+  if (!as_identifier(a, name, &key) || (!a->nasm && strchr(name, '@'))) {
+    return 0;
+  }
+  unsigned id = as_intern(a, name, key);
+  if (id && a->nasm && defining && *name != '.') {
+    a->scope = a->symbols[id - 1].name;
+    a->scope_length = key.length;
+    a->scope_hash = key.hash;
   }
   if (id && defining) {
     ziran_elf_symbol *sym = &a->symbols[id - 1];

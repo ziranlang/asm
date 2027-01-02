@@ -757,16 +757,26 @@ static void check_local_jumps(void) {
       "section .rodata\ndd other_function.exit-other_function.loop\n";
   inputs[0] = (ZiranNasmSource){both, strlen(both), NULL};
   assert(ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
+  /* Equal FNV hashes must still resolve to separate scope owners. */
+  const char *collision =
+      "global main\nmain:\ncostarring:\n.loop: jne .exit\njmp .loop\n.exit: ret\n"
+      "liquid:\n.loop: jne .exit\njmp .loop\n.exit: ret\n"
+      "section .data\ndd costarring.exit-costarring.loop\n"
+      "section .rodata\ndd liquid.exit-liquid.loop\n";
+  inputs[0] = (ZiranNasmSource){collision, strlen(collision), NULL};
+  assert(ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
   const char *bad[] = {"global main\nmain:\n.exit equ 4\njmp .exit\n",
                        "global main\njmp equ 4\nmain: jmp .exit\n.exit: ret\n",
                        "global main\nmain: jmp .exit+1\n.exit: ret\n",
+                       "global main\nmain: jmp .exit?\n.exit?: ret\n",
+                       "global main\nmain: jmp .exit#\n.exit#: ret\n",
                        "global main\nmain: jbogus .exit\n.exit: ret\n"};
   for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
     inputs[0] = (ZiranNasmSource){bad[i], strlen(bad[i]), NULL};
     assert(!ziran_asm_unit_nasm(inputs, 1, &unit, error, sizeof error));
     assert(strstr(error, "expanded line") && strstr(error, ".exit"));
   }
-  assert(emitted == 2);
+  assert(emitted == 3);
 }
 
 static int named_calls(void *ctx, const ZiranAsmStep64 *s, size_t n,
@@ -807,7 +817,8 @@ static void check_weak_branches(void) {
   /* A strong use of an earlier weak import must still force resolution,
    * even for direct instructions that do not need native text patches. */
   unit.version = 45;
-  const char *uses[] = {"call missing", "lea rax,[rel missing]", "mov eax,[rel missing]"};
+  const char *uses[] = {"call missing", "lea rax,[rel missing]",
+                        "mov eax,[rel missing]"};
   for (size_t i = 0; i < sizeof uses / sizeof *uses; ++i) {
     char user[128];
     snprintf(user, sizeof user, "extern missing\nuser: %s\nret\n", uses[i]);
@@ -1292,7 +1303,8 @@ static int target_table(void *ctx, const ZiranAsmStep64 *s, size_t n,
   assert(!count && n == guard + 3 + destinations && s[guard].op == ZIRAN_ASM_ABORT);
   assert(s[3].op == ZIRAN_ASM_CALL && s[3].operand == guard + 1);
   assert(header->op == ZIRAN_ASM_JUMP && header->condition == ZIRAN_ASM_TARGET_TABLE);
-  assert((header->operand >> 32) == destinations + 1 && (uint32_t)header->operand == guard);
+  assert((header->operand >> 32) == destinations + 1 &&
+         (uint32_t)header->operand == guard);
   for (unsigned i = 0; i <= destinations; ++i) {
     const ZiranAsmStep64 *entry = &header[1 + i];
     assert(entry->op == ZIRAN_ASM_JUMP && entry->condition == ZIRAN_ASM_TARGET_EQ);

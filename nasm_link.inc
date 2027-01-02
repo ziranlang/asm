@@ -100,7 +100,8 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length,
     char *name = end + 1;
     int reserve;
     Operand reg;
-    if (*end == ' ' && (call || *name == '.') && as_ident(name) &&
+    AsmIdentifier key;
+    if (*end == ' ' && (call || *name == '.') && as_identifier(a, name, &key) &&
         !nasm_maybe_equ(a, line, end - line) &&
         !nasm_maybe_equ(a, name, length - (name - line)) &&
         (!call || (!nasm_numeric_token(name) && !as_register(name, &reg) &&
@@ -112,8 +113,7 @@ static int nasm_link_statement(Assembler *a, char *line, size_t length,
       if (call || cc >= 0) {
         /* Unprefixed symbolic transfers in long mode use rel32. Only Jcc
          * has a two-byte opcode. No native instruction bytes are retained. */
-        unsigned id =
-            as_intern(a, name, length - (name - line), *name == '.' && name[1] != '.');
+        unsigned id = as_intern(a, name, key);
         if (!id) {
           return as_fail(a, "invalid operand");
         }
