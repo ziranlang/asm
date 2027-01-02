@@ -110,7 +110,12 @@ enum {
   ZIRAN_ASM_IMUL,
   ZIRAN_ASM_CPUID,
   ZIRAN_ASM_XGETBV,
-  ZIRAN_ASM_BT
+  ZIRAN_ASM_BT,
+  ZIRAN_ASM_CMOV,
+  ZIRAN_ASM_SET,
+  ZIRAN_ASM_NEG,
+  ZIRAN_ASM_NOT,
+  ZIRAN_ASM_BSWAP
 };
 
 typedef struct {
@@ -178,6 +183,8 @@ ZIRAN_ASM_API int ziran_asm_flow64_x86_64(const char *source, size_t length, int
  * is a full replacement scratch register private to one source instruction.
  * No branch targets its intermediate steps. For an extending MOV, condition
  * contains the input width with SIGNED set for sign extension. */
+/* Unit version 7 adds conditional writes and unary integer operations.
+ * CMOV and SET use the same condition numbers as conditional jumps. */
 /* Unit version 6 adds CPU queries and register bit tests. */
 /* Unit version 5 adds truncating signed multiply with CF and OF. */
 /* Unit version 4 adds unsigned DIV. reg names the divisor, including TEMP.

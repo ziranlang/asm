@@ -154,6 +154,48 @@ static int flow_imul(Assembler *a, Operand *v, int n) {
   return flow_step(a, step);
 }
 
+static int flow_unary(Assembler *a, Operand d, unsigned op, unsigned cc) {
+  unsigned width = op == ZIRAN_ASM_SET ? 8 : d.width;
+  if ((width != 8 && width != 16 && width != 32 && width != 64) ||
+      (d.width && d.width != (int)width) ||
+      (op == ZIRAN_ASM_BSWAP && (width < 32 || d.kind != REG)) ||
+      (d.kind != MEM &&
+       (d.kind != REG || (unsigned)d.reg >= (width == 8 ? 20u : 16u)))) {
+    return as_fail(a, "unsupported IR unary operand");
+  }
+  Operand temp = {.kind = REG, .width = width, .reg = ZIRAN_ASM_TEMP};
+  if (d.kind == MEM && op != ZIRAN_ASM_SET && !flow_memory(a, "mov", temp, d)) {
+    return 0;
+  }
+  ZiranAsmStep64 step = {.op = op,
+                         .condition = cc,
+                         .width = width,
+                         .reg = d.kind == MEM ? ZIRAN_ASM_TEMP : d.reg};
+  return flow_step(a, step) && (d.kind != MEM || flow_memory(a, "mov", d, temp));
+}
+
+static int flow_cmov(Assembler *a, Operand d, Operand s, int cc) {
+  if (d.kind != REG || (unsigned)d.reg >= 16 ||
+      (d.width != 16 && d.width != 32 && d.width != 64) ||
+      (s.width && s.width != d.width) ||
+      (s.kind != MEM && (s.kind != REG || (unsigned)s.reg >= 16))) {
+    return as_fail(a, "unsupported IR conditional move");
+  }
+  /* The source is read even when the condition is false. */
+  if (s.kind == MEM) {
+    Operand temp = {.kind = REG, .width = d.width, .reg = ZIRAN_ASM_TEMP};
+    if (!flow_memory(a, "mov", temp, s)) {
+      return 0;
+    }
+    s = temp;
+  }
+  return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_CMOV,
+                                       .reg = d.reg,
+                                       .width = d.width,
+                                       .operand = s.reg,
+                                       .condition = cc});
+}
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal) {
@@ -164,6 +206,22 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
   }
   if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (p->flow->unit && p->flow->unit->version >= 7) {
+      if (n == 1 && !strncmp(op, "set", 3) && x86_condition(op + 3) >= 0) {
+        return flow_unary(a, v[0], ZIRAN_ASM_SET, x86_condition(op + 3));
+      }
+      if (n == 2 && !strncmp(op, "cmov", 4) && x86_condition(op + 4) >= 0) {
+        return flow_cmov(a, v[0], v[1], x86_condition(op + 4));
+      }
+      if (n == 1 &&
+          (!strcmp(op, "neg") || !strcmp(op, "not") || !strcmp(op, "bswap"))) {
+        return flow_unary(a, v[0],
+                          *op == 'b'     ? ZIRAN_ASM_BSWAP
+                          : op[1] == 'e' ? ZIRAN_ASM_NEG
+                                         : ZIRAN_ASM_NOT,
+                          0);
+      }
+    }
     if (p->flow->unit && p->flow->unit->version >= 6) {
       if (!n && (!strcmp(op, "cpuid") || !strcmp(op, "xgetbv"))) {
         return flow_step(

@@ -186,7 +186,25 @@ static int queries(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int conditional(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                       const ZiranAsmSection *sections, size_t count) {
+  (void)ctx;
+  (void)sections;
+  assert(n == 10 && !count);
+  assert(s[0].op == ZIRAN_ASM_LOAD && s[1].op == ZIRAN_ASM_CMOV && s[1].condition == 7);
+  assert(s[2].op == ZIRAN_ASM_SET && s[2].condition == 2 && s[3].op == ZIRAN_ASM_STORE);
+  assert(s[5].op == ZIRAN_ASM_NEG && s[7].op == ZIRAN_ASM_NOT &&
+         s[8].op == ZIRAN_ASM_BSWAP);
+  return 1;
+}
+
 int main(void) {
+  const char *writes = "global main\nmain: cmova r14,[rsp-8]\nsetc [rsp-1]\nneg byte "
+                       "[rsp-1]\nnot ah\nbswap rax\nret\n";
+  ZiranAsmUnit conditional_unit = {6, NULL, conditional};
+  assert(!ziran_asm_unit_x86_64(writes, strlen(writes), 1, &conditional_unit, NULL, 0));
+  conditional_unit.version = 7;
+  assert(ziran_asm_unit_x86_64(writes, strlen(writes), 1, &conditional_unit, NULL, 0));
   const char *cpu = "global main\nmain: cpuid\nxgetbv\nbt ebx,5\nbt rax,rcx\nret\n";
   ZiranAsmUnit query = {5, NULL, queries};
   assert(!ziran_asm_unit_x86_64(cpu, strlen(cpu), 1, &query, NULL, 0));
