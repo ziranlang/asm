@@ -96,7 +96,12 @@ enum {
   ZIRAN_ASM_XOR,
   ZIRAN_ASM_TEST,
   ZIRAN_ASM_JUMP,
-  ZIRAN_ASM_RETURN
+  ZIRAN_ASM_RETURN,
+  ZIRAN_ASM_LOAD,
+  ZIRAN_ASM_STORE,
+  ZIRAN_ASM_LEA,
+  ZIRAN_ASM_PUSH,
+  ZIRAN_ASM_POP
 };
 
 typedef struct {
@@ -126,6 +131,26 @@ typedef struct {
 /* Source registers are encoded as 0..19 in operand when the immediate bit
  * in reg is clear. Branches always name an instruction index. */
 enum { ZIRAN_ASM_IMMEDIATE = 128 };
+
+/* Flow64 version 2 adds register transfers to guest memory and stack
+ * operations. Memory operands store signed disp32 followed by four bytes
+ * for base+1, index+1, scale and address size. A zero register field means
+ * absent. Addresses are guest integers, never pointers into this stream. */
+static inline int ziran_asm_base(uint64_t a) {
+  return (int)((a >> 32) & 255) - 1;
+}
+
+static inline int ziran_asm_index(uint64_t a) {
+  return (int)((a >> 40) & 255) - 1;
+}
+
+static inline unsigned ziran_asm_scale(uint64_t a) {
+  return (a >> 48) & 255;
+}
+
+static inline unsigned ziran_asm_address_bits(uint64_t a) {
+  return a >> 56;
+}
 
 typedef struct {
   unsigned version;

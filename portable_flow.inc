@@ -21,6 +21,28 @@ static int flow_step(Assembler *a, ZiranAsmStep64 step) {
   return 1;
 }
 
+static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
+  int store = d.kind == MEM, lea = !strcmp(op, "lea");
+  Operand m = store ? d : s, r = store ? s : d;
+  if ((!lea && strcmp(op, "mov")) || (lea && store) || r.kind != REG ||
+      (unsigned)r.reg >= (r.width == 8 ? 20u : 16u) ||
+      (r.width != 8 && r.width != 16 && r.width != 32 && r.width != 64) || m.symbol ||
+      m.base >= 16 || m.index >= 16 || m.address == 16 || m.value < INT32_MIN ||
+      m.value > INT32_MAX) {
+    return as_fail(a, "unsupported IR memory transfer");
+  }
+  uint64_t address = (uint32_t)m.value | ((uint64_t)(m.base + 1) << 32) |
+                     ((uint64_t)(m.index + 1) << 40) |
+                     ((uint64_t)(m.index < 0 ? 1 : m.scale) << 48) |
+                     ((uint64_t)(m.address == 32 ? 32 : 64) << 56);
+  return flow_step(a, (ZiranAsmStep64){.op = lea     ? ZIRAN_ASM_LEA
+                                             : store ? ZIRAN_ASM_STORE
+                                                     : ZIRAN_ASM_LOAD,
+                                       .operand = address,
+                                       .reg = r.reg,
+                                       .width = r.width});
+}
+
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   Portable *p = a->portable;
   if (!p->entry || p->terminal) {
@@ -29,6 +51,27 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   if (!n && (!strcmp(op, "ret") || !strcmp(op, "retq"))) {
     p->terminal = 1;
     return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_RETURN});
+  }
+  if (p->flow->wide && p->flow->wide->version >= 2) {
+    if (n == 2 && (v[0].kind == MEM || v[1].kind == MEM)) {
+      return flow_memory(a, op, v[0], v[1]);
+    }
+    if (n == 1 && (!strcmp(op, "push") || !strcmp(op, "pop"))) {
+      int push = !strcmp(op, "push");
+      Operand x = v[0];
+      if (push && x.kind == IMM && !x.symbol && (!x.width || x.width == 64)) {
+        return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_PUSH,
+                                             .reg = ZIRAN_ASM_IMMEDIATE,
+                                             .width = 64,
+                                             .operand = (uint64_t)x.value});
+      }
+      if (x.kind != REG || x.width != 64 || (unsigned)x.reg >= 16) {
+        return as_fail(a, "unsupported IR stack operand");
+      }
+      return flow_step(a, (ZiranAsmStep64){.op = push ? ZIRAN_ASM_PUSH : ZIRAN_ASM_POP,
+                                           .reg = x.reg,
+                                           .width = 64});
+    }
   }
   int width = n == 2 ? v[0].width : 0;
   unsigned limit = width == 8 ? 20 : 16;

@@ -43,7 +43,28 @@ static int wide(void *ctx, const ZiranAsmStep64 *s, size_t n) {
   return 1;
 }
 
+static int memory(void *ctx, const ZiranAsmStep64 *s, size_t n) {
+  (void)ctx;
+  assert(n == 6 && s[0].op == ZIRAN_ASM_PUSH && s[1].op == ZIRAN_ASM_STORE &&
+         s[2].op == ZIRAN_ASM_LOAD && s[3].op == ZIRAN_ASM_LEA &&
+         s[4].op == ZIRAN_ASM_POP);
+  assert(ziran_asm_base(s[2].operand) == 4 && ziran_asm_index(s[2].operand) == 1 &&
+         ziran_asm_scale(s[2].operand) == 2 &&
+         (uint32_t)s[2].operand == UINT32_MAX - 3);
+  return 1;
+}
+
 int main(void) {
+  const char *mem = "global main\nmain: push rax\nmov [rsp],eax\nmov "
+                    "eax,[rsp+rcx*2-4]\nlea rdx,[rsp+8]\npop rcx\nret\n";
+  ZiranAsmFlow64 transfer = {2, NULL, memory};
+  char detail[256] = {0};
+  int ok =
+      ziran_asm_flow64_x86_64(mem, strlen(mem), 1, &transfer, detail, sizeof detail);
+  if (!ok) {
+    fprintf(stderr, "%s\n", detail);
+  }
+  assert(ok);
   const char *full =
       "global main\nmain: mov rax,0x123456789abcdef0\nadd rax,-1\nmov eax,ecx\nret\n";
   check(full, 1, 0);
