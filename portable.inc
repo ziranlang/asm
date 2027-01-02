@@ -558,6 +558,24 @@ static const char *lower_console(const char *name) {
 /* The guest return address is observable through memory or a modified RSP.
  * Only inline console calls if the program cannot observe the guest stack.
  * Otherwise preserve the same checked call/return protocol as local calls. */
+enum { CALL_FRAGMENT_SIZE = 96 };
+static int lower_call(Assembler *a, const ziran_elf_reloc *r, char *out) {
+  unsigned site = (unsigned)r->addend;
+  int n;
+  if (a->portable->stack) {
+    n = snprintf(out, CALL_FRAGMENT_SIZE,
+                 "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto L%u;C%u:;\n",
+                 site, r->symbol, site);
+  } else {
+    const char *call = lower_console(a->symbols[r->symbol - 1].name);
+    if (!call) {
+      return 0;
+    }
+    n = snprintf(out, CALL_FRAGMENT_SIZE, "r0=(unsigned)%s;\n", call);
+  }
+  return n > 0 && n < CALL_FRAGMENT_SIZE;
+}
+
 static int lower_body(Assembler *a, GasBuffer body) {
   Portable *p = a->portable;
   size_t start = 0;
@@ -571,18 +589,9 @@ static int lower_body(Assembler *a, GasBuffer body) {
       return as_fail(a, "invalid ZX call position or output limit exceeded");
     }
     start = (size_t)r->offset + 1;
-    unsigned site = (unsigned)r->addend;
-    if (p->stack) {
-      if (!lower_emit(a,
-                      "ZX_GUEST_CALL();r4=guest_push(stack,r4,%uULL);goto L%u;C%u:;\n",
-                      site, r->symbol, site)) {
-        return 0;
-      }
-    } else {
-      const char *call = lower_console(a->symbols[r->symbol - 1].name);
-      if (!call || !lower_emit(a, "r0=(unsigned)%s;\n", call)) {
-        return 0;
-      }
+    char call[CALL_FRAGMENT_SIZE];
+    if (!lower_call(a, r, call) || !gas_append(&p->code, call, strlen(call))) {
+      return 0;
     }
   }
   return gas_append(&p->code, body.data + start, body.len - start);
@@ -711,7 +720,7 @@ static int lower_finish(Assembler *a, char **program, int linked) {
                  p->vectors ? "Word m,h;unsigned i,j,w,c,N,l,b;" : "",
                  p->x87 ? x87_locals : "") &&
       (!process || lower_start_init(a)) &&
-      (p->compact ? lower_shared(a, body, process)
+      (p->compact ? lower_shared(a, &body, process)
                   : lower_emit(a, "goto L%u;\n", p->entry) && lower_body(a, body));
   free(body.data);
   if (ok) {

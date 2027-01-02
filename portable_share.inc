@@ -356,8 +356,10 @@ static int shared_emit(Assembler *a, SharedBody *s, int process) {
 /* Bound the packed stream before assigning offsets. Each fragment has at
  * most three tag bytes. All operands fit in their spelling except an MSn
  * symbol, which can expand from three characters to eight bytes. */
-static unsigned shared_branch_width(GasBuffer fragments) {
-  size_t bound = fragments.len + 3;
+static unsigned shared_branch_width(GasBuffer fragments, unsigned calls) {
+  /* A call placeholder expands to one fragment with at most two register
+   * operands, a site immediate and a destination. Count indirect sites too. */
+  uint64_t bound = fragments.len + 3ULL + 16ULL * calls;
   for (size_t i = 0; i < fragments.len && bound < (1u << 24); ++i) {
     if (fragments.data[i] == '\f') {
       bound += 3;
@@ -369,30 +371,44 @@ static unsigned shared_branch_width(GasBuffer fragments) {
   return bound < (1u << 24) ? 3 : 4;
 }
 
-static int lower_shared(Assembler *a, GasBuffer body, int process) {
+static int lower_shared(Assembler *a, GasBuffer *input, int process) {
+  GasBuffer body = *input;
+  *input = (GasBuffer){0};
   Portable *p = a->portable;
-  GasBuffer prelude = p->code;
-  p->code = (GasBuffer){0};
-  int ok = lower_body(a, body);
-  GasBuffer fragments = p->code;
-  p->code = prelude;
   SharedBody s = {0};
-  s.branch_bytes = shared_branch_width(fragments);
+  s.branch_bytes = shared_branch_width(body, p->calls);
   s.buckets = calloc(4096, sizeof *s.buckets);
 
   s.targets = calloc(a->nsym + 1, sizeof *s.targets);
   s.returns = calloc((size_t)p->calls + 1, sizeof *s.returns);
-  ok = ok && s.buckets && s.targets && s.returns;
-  for (char *b = fragments.data; ok && b && *b;) {
+  /* Consume the original fragments in place. A direct call owns exactly
+   * one newline placeholder. Expand only that fragment, never a second
+   * program-sized string. Relocations are ordered by source position. */
+  int ok = s.buckets && s.targets && s.returns;
+  size_t rel = 0;
+  for (char *b = body.data; ok && b && *b;) {
     char *next = strchr(b, '\f');
     if (next) {
       *next++ = 0;
     }
-    ok = shared_fragment(a, &s, b);
+    while (rel < a->nrel && a->relocs[rel].type != ZX_CALL_TARGET) {
+      ++rel;
+    }
+    if (rel < a->nrel && a->relocs[rel].offset == (size_t)(b - body.data)) {
+      char call[CALL_FRAGMENT_SIZE];
+      ok = b[0] == '\n' && !b[1] && lower_call(a, &a->relocs[rel++], call) &&
+           shared_fragment(a, &s, call);
+    } else {
+      ok = shared_fragment(a, &s, b);
+    }
     b = next;
   }
-  free(fragments.data);
+  for (; ok && rel < a->nrel; ++rel) {
+    ok = a->relocs[rel].type != ZX_CALL_TARGET;
+  }
+  free(body.data);
   if (ok) {
+    /* Rows now own all operands and arms own their template text. */
     /* Resolve forward edges once. No symbol IDs or host layout survive in rows. */
     for (size_t i = 0; i < s.patches.len; i += 2 * sizeof(uint32_t)) {
       uint32_t patch[2];
