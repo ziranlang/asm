@@ -129,14 +129,14 @@ def reference(api, root, paths, work):
 def build_api(work):
     library = work / 'asm.so'
     run('cc', '-std=c99', '-pedantic', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-        'ziran_asm.c', '../elf/ziran_elf.c', '-lm', '-o', library)
+        'ziran_asm.c', 'tests/voyager_unit.c', '../elf/ziran_elf.c', '-lm', '-o', library)
     api = C.CDLL(str(library)).ziran_asm_lower_nasm
     api.argtypes = [C.POINTER(Source), C.c_size_t, C.POINTER(C.c_void_p), C.c_char_p, C.c_size_t]
     api.restype = C.c_int
     return api
 
 
-def lower(api, root, sources, output=None):
+def lower(api, root, sources, output=None, *, stats=None):
     buffers = {}
     failures = []
 
@@ -164,6 +164,13 @@ def lower(api, root, sources, output=None):
         reader = Includes(None, os.fsencode(path), include)
         inputs[i] = Source(text, len(text), C.pointer(reader))
     program, error = C.c_void_p(), C.create_string_buffer(1024)
+    if stats is not None:
+        ok = api(inputs, len(inputs), stats, error, len(error))
+        if failures:
+            raise failures[0]
+        if not ok or error.value or not all(stats):
+            raise RuntimeError(error.value.decode() or 'Missing Voyager unit data')
+        return
     ok = api(inputs, len(inputs), C.byref(program), error, len(error))
     try:
         if failures:
@@ -228,6 +235,12 @@ def main():
         run('ld', '-static', '-s', '-z', 'noexecstack', '-o', work / 'voyager', *objects)
         print(f'Linked {len(paths)} Linux ELF objects. _start={providers.get("_start")}, '
               f'main={providers.get("main")}')
+        direct = C.CDLL(str(work / 'asm.so')).voyager_unit
+        direct.argtypes = [C.POINTER(Source), C.c_size_t, C.POINTER(C.c_size_t), C.c_char_p, C.c_size_t]
+        stats = (C.c_size_t * 4)()
+        lower(direct, root, sources, stats=stats)
+        print(f'Direct unit: {stats[0]} steps, {stats[1]} sections, '
+              f'{stats[2]} initialized bytes and {stats[3]} zero-filled bytes')
         program = work / 'voyager.c'
         error = lower(api, root, sources, program)
         print('Combined NASM API:', error or 'C99 emitted')
