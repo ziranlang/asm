@@ -135,7 +135,8 @@ enum {
   ZIRAN_ASM_ROR,
   ZIRAN_ASM_RCL,
   ZIRAN_ASM_RCR,
-  ZIRAN_ASM_PRODUCT /* Unit v22. Like DIV, reg names the explicit input. */
+  ZIRAN_ASM_PRODUCT, /* Unit v22. Like DIV, reg names the explicit input. */
+  ZIRAN_ASM_YMM
 };
 
 /* Unit v17 dispatch compares the full saved target with a zero-extended
@@ -307,6 +308,15 @@ enum {
   ZIRAN_XMM_KIND = 63,
   ZIRAN_XMM_INT64 = 64,
   ZIRAN_XMM_GPR = 128
+};
+
+/* Unit v26 YMM steps have width 32 bytes. LOAD/STORE carry the usual
+ * memory descriptor. Otherwise operand bytes are the two source registers
+ * and the control byte. Register 16 holds a checked memory input. */
+enum {
+  ZIRAN_YMM_ROUND = 64,
+  ZIRAN_YMM_FMA213,
+  ZIRAN_YMM_FMA231
 };
 
 /* Unit v25 extends the packed operation space. Operand bytes from low to

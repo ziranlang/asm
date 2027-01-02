@@ -439,7 +439,29 @@ static int extended_vectors(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int wide_vectors(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                        const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 7 && !count);
+  assert(s[0].op == ZIRAN_ASM_YMM && s[0].width == 32 &&
+         s[0].condition == ZIRAN_XMM_LOAD && s[0].reg == 16);
+  assert(s[1].condition == ZIRAN_XMM_ADD_PS && s[1].operand == 0x1001);
+  assert(s[2].condition == ZIRAN_XMM_DIV_PS && s[2].operand == 0x0304);
+  assert(s[3].condition == ZIRAN_YMM_FMA213 && s[3].operand == 0x0504);
+  assert(s[4].condition == ZIRAN_YMM_ROUND && s[4].operand == 0x10101);
+  assert(s[5].condition == ZIRAN_XMM_STORE && s[5].reg == 1);
+  return 1;
+}
+
 int main(void) {
+  const char *wide_src =
+      "global main\nmain: vaddps ymm0,ymm1,[rsp]\nvdivps ymm3,ymm4,ymm3\nvfmadd213ps "
+      "ymm2,ymm4,ymm5\nvroundps ymm1,ymm1,1\nvmovups [rsp],ymm1\nret\n";
+  ZiranAsmUnit wide_unit = {25, NULL, wide_vectors};
+  assert(!ziran_asm_unit_x86_64(wide_src, strlen(wide_src), 1, &wide_unit, NULL, 0));
+  wide_unit.version = 26;
+  assert(ziran_asm_unit_x86_64(wide_src, strlen(wide_src), 1, &wide_unit, NULL, 0));
   const char *ext_src =
       "global main\nmain: aeskeygenassist xmm1,xmm2,27\naesenc xmm0,[rsp]\naesenclast "
       "xmm0,xmm1\npclmulqdq xmm0,xmm0,17\nret\n";

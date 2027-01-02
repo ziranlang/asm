@@ -304,6 +304,7 @@ static int flow_known_word(const Portable *p, unsigned reg, uint32_t *value) {
 }
 
 #include "portable_flow_xmm.inc"
+#include "portable_flow_ymm.inc"
 #include "portable_flow_x87.inc"
 
 static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
@@ -349,6 +350,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   if (p->flow->unit && p->flow->unit->version >= 13 &&
       (*op == 'f' || !strcmp(op, "emms"))) {
     return flow_x87(a, op, v, n);
+  }
+  if (*op == 'v' && p->flow->unit && p->flow->unit->version >= 26) {
+    return flow_ymm(a, op, v, n);
   }
   if (p->flow->unit && p->flow->unit->version >= 15) {
     if (p->flow->unit->version >= 25 && (*op == 'a' || !strcmp(op, "pclmulqdq"))) {
