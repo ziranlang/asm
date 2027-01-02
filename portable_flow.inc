@@ -310,6 +310,10 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     return as_fail(a, "instruction outside IR block");
   }
   p->terminal = 0;
+  int v18 = p->flow->unit && p->flow->unit->version >= 18;
+  if (v18 && !n && !strcmp(op, "pause")) {
+    return 1;
+  }
   if (n == 1 && p->flow->unit && p->flow->unit->version >= 17 &&
       (!strcmp(op, "jmp") || !strcmp(op, "call"))) {
     Operand x = v[0];
@@ -497,9 +501,11 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
                               .width = x.width,
                               .condition = *op == 'i' ? ZIRAN_ASM_SIGNED : 0});
     }
+    int rotate = v18 && (!strcmp(op, "rol") || !strcmp(op, "ror") ||
+                         !strcmp(op, "rcl") || !strcmp(op, "rcr"));
     if (p->flow->unit && p->flow->unit->version >= 3 && (n == 1 || n == 2) &&
         (!strcmp(op, "shl") || !strcmp(op, "sal") || !strcmp(op, "shr") ||
-         !strcmp(op, "sar"))) {
+         !strcmp(op, "sar") || rotate)) {
       Operand x = v[0], count = n == 2 ? v[1] : (Operand){.kind = IMM, .value = 1};
       Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = x.width};
       if (count.symbol ||
@@ -519,6 +525,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
                              .reg = x.kind == MEM ? ZIRAN_ASM_TEMP : x.reg,
                              .width = x.width,
                              .operand = 1};
+      if (rotate) {
+        step.op = ZIRAN_ASM_ROL + (op[1] == 'c' ? 2 : 0) + (op[2] == 'r');
+      }
       if (count.kind == IMM) {
         step.reg |= ZIRAN_ASM_IMMEDIATE;
         step.operand = (uint64_t)count.value & (x.width == 64 ? 63 : 31);
@@ -555,6 +564,15 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     if (n == 1 && (!strcmp(op, "push") || !strcmp(op, "pop"))) {
       int push = !strcmp(op, "push");
       Operand x = v[0];
+      if (v18 && x.kind == MEM && (!x.width || x.width == 64)) {
+        Operand tmp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = 64};
+        ZiranAsmStep64 step = {.op = push ? ZIRAN_ASM_PUSH : ZIRAN_ASM_POP,
+                               .width = 64,
+                               .reg = ZIRAN_ASM_TEMP};
+        /* PUSH reads the old SP. POP computes its destination after increment. */
+        return push ? flow_memory(a, "mov", tmp, x) && flow_step(a, step)
+                    : flow_step(a, step) && flow_memory(a, "mov", x, tmp);
+      }
       if (push && x.kind == IMM && !x.symbol && (!x.width || x.width == 64)) {
         return flow_step(a, (ZiranAsmStep64){.op = ZIRAN_ASM_PUSH,
                                              .reg = ZIRAN_ASM_IMMEDIATE,

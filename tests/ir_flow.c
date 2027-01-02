@@ -338,7 +338,27 @@ static int indirect(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int rotates(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                   const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 9 && !count);
+  assert(s[0].op == ZIRAN_ASM_ROL && s[0].operand == 1 && s[1].op == ZIRAN_ASM_ROR);
+  assert(s[2].op == ZIRAN_ASM_RCL && s[3].op == ZIRAN_ASM_RCR);
+  assert(s[4].op == ZIRAN_ASM_LOAD && s[5].op == ZIRAN_ASM_PUSH &&
+         s[5].reg == ZIRAN_ASM_TEMP);
+  assert(s[6].op == ZIRAN_ASM_POP && s[7].op == ZIRAN_ASM_STORE);
+  return 1;
+}
+
 int main(void) {
+  const char *rotation = "global main\nmain: rol eax,33\nror rax,cl\nrcl ax,1\nrcr "
+                         "al,cl\npush qword [rsp-8]\npop qword [rsp-8]\npause\nret\n";
+  ZiranAsmUnit rotation_unit = {17, NULL, rotates};
+  assert(
+      !ziran_asm_unit_x86_64(rotation, strlen(rotation), 1, &rotation_unit, NULL, 0));
+  rotation_unit.version = 18;
+  assert(ziran_asm_unit_x86_64(rotation, strlen(rotation), 1, &rotation_unit, NULL, 0));
   const char *entry =
       "global main\nmain: lea r10,[rel dest]\ncall r10\nret\nalias:\ndest: ret\n";
   ZiranAsmUnit indirect_unit = {16, NULL, indirect};

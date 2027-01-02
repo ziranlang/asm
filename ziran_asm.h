@@ -128,8 +128,13 @@ enum {
   ZIRAN_ASM_X87,
   /* Unit v14 adds the high sign word and ZIRAN_ASM_SIGNED on DIV. */
   ZIRAN_ASM_SIGN_HIGH,
-  ZIRAN_ASM_SCAN,  /* Unit v15, condition is one for reverse. */
-  ZIRAN_ASM_TARGET /* Unit v17 snapshots reg before the call pushes a token. */
+  ZIRAN_ASM_SCAN,   /* Unit v15, condition is one for reverse. */
+  ZIRAN_ASM_TARGET, /* Unit v17 snapshots reg before the call pushes a token. */
+  /* Unit v18 uses the shift count convention for all rotates. */
+  ZIRAN_ASM_ROL,
+  ZIRAN_ASM_ROR,
+  ZIRAN_ASM_RCL,
+  ZIRAN_ASM_RCR
 };
 
 /* Unit v17 dispatch compares the full saved target with a zero-extended
