@@ -294,9 +294,9 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
     r->op = ZIRAN_ASM_JUMP;
     return 1;
   }
-  char base[5];
+  char base[6];
   size_t len = strlen(op);
-  if (!wide && len >= 5 && len <= 6) {
+  if (!wide && len >= 5 && len <= 7) {
     int cc = a32_condition(op + len - 2);
     if (cc >= 0) {
       memcpy(base, op, len - 2);
@@ -304,6 +304,51 @@ static int arm_ir_step(ZiranArmStep *r, const char *op, char **v, int n, int wid
       op = base;
       r->predicate = arm_ir_predicate(cc);
     }
+  }
+
+  if (version >= 34 && (a32_in("clz rbit rev rev16", op) ||
+                        (wide ? a32_in("cls ctz cnt abs rev32 rev64 extr", op)
+                              : !strcmp(op, "revsh")))) {
+    int extract = !strcmp(op, "extr");
+    if (n != (extract ? 4 : 2)) {
+      return 0;
+    }
+    r->width = wide && !a64_word_reg(v[0]) ? 64 : 32;
+    int dst = wide ? a64_reg(v[0]) : a32_reg(v[0]);
+    int src = wide ? a64_reg(v[1]) : a32_reg(v[1]);
+    if (dst < 0 || src < 0 ||
+        (wide ? dst == 30 || !a64_gpr(v[0], r->width) || !a64_gpr(v[1], r->width)
+              : dst >= 13 || src >= 13)) {
+      return 0;
+    }
+    r->dst = dst;
+    if (extract) {
+      uint64_t amount;
+      if (!a64_gpr(v[2], r->width) || !a64_num(v[3], &amount) || amount >= r->width) {
+        return 0;
+      }
+      r->op = ZIRAN_ASM_OR;
+      r->left = src;
+      r->operand = (amount << 32) | (unsigned)a64_reg(v[2]);
+      r->transform = ZIRAN_ARM_EXTR;
+      return 1;
+    }
+    if (r->width == 32 && a32_in("rev32 rev64", op)) {
+      return 0;
+    }
+    r->op = ZIRAN_ASM_MOV;
+    r->operand = src;
+    r->transform = !strcmp(op, "clz")                       ? ZIRAN_ARM_CLZ
+                   : !strcmp(op, "cls")                     ? ZIRAN_ARM_CLS
+                   : !strcmp(op, "ctz")                     ? ZIRAN_ARM_CTZ
+                   : !strcmp(op, "cnt")                     ? ZIRAN_ARM_CNT
+                   : !strcmp(op, "abs")                     ? ZIRAN_ARM_ABS
+                   : !strcmp(op, "rbit")                    ? ZIRAN_ARM_RBIT
+                   : !strcmp(op, "revsh")                   ? ZIRAN_ARM_REVSH
+                   : !strcmp(op, "rev16")                   ? ZIRAN_ARM_REV16
+                   : !strcmp(op, "rev32") || r->width == 32 ? ZIRAN_ARM_REV32
+                                                            : ZIRAN_ARM_REV64;
+    return 1;
   }
 
   if (version >= 33 &&
@@ -572,7 +617,7 @@ ZIRAN_ASM_API int ziran_asm_direct_file(const char *source, size_t length, int i
   if (!arm || arch == ASM_X86) {
     return ziran_asm_unit_file(source, length, intel, includes, unit, error, capacity);
   }
-  if (!unit || unit->version > 33) {
+  if (!unit || unit->version > 34) {
     return 0;
   }
   if (error && capacity) {

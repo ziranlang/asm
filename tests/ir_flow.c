@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int arm_bits(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
+                    unsigned bits) {
+  ++*(int *)context;
+  assert(!entry && n == (bits == 32 ? 4u : 3u));
+  assert(rows[0].op == ZIRAN_ASM_MOV && rows[0].transform == ZIRAN_ARM_REV16);
+  assert(rows[0].predicate == (bits == 32 ? 1 : ZIRAN_ARM_ALWAYS));
+  assert(rows[0].width == bits && rows[0].operand == 1 && !rows[0].flags);
+  if (bits == 64) {
+    assert(rows[1].op == ZIRAN_ASM_OR && rows[1].transform == ZIRAN_ARM_EXTR);
+    assert(rows[1].left == 1 && rows[1].operand == ((UINT64_C(63) << 32) | 2));
+  } else {
+    assert(rows[1].transform == ZIRAN_ARM_REVSH && rows[1].operand == 0);
+  }
+  return 1;
+}
+
 static int arm_fields(void *context, const ZiranArmStep *rows, size_t n, unsigned entry,
                       unsigned bits) {
   ++*(int *)context;
@@ -1113,7 +1129,25 @@ int main(void) {
     assert(ziran_asm_direct_file(fields, strlen(fields), 0, &input, &shifted,
                                  arm_fields, problem, sizeof problem));
     assert(received == 2);
-    const char *invalid[] = {"movk w0,#1,lsl #32\nret\n",
+    const char *bits = i < 3 ? "main: rev16ne r0,r1\nrevsh r0,r0\nbx lr\n"
+                             : "main: rev16 x0,x1\nextr x0,x1,x2,#63\nret\n";
+    assert(!ziran_asm_direct_file(bits, strlen(bits), 0, &input, &shifted, arm_bits,
+                                  problem, sizeof problem));
+    shifted.version = 34;
+    assert(ziran_asm_direct_file(bits, strlen(bits), 0, &input, &shifted, arm_bits,
+                                 problem, sizeof problem));
+    assert(received == 3);
+    const char *invalid[] = {"rev32 w0,w1\nret\n",
+                             "rev64 w0,w1\nret\n",
+                             "clz x0,w1\nret\n",
+                             "rbit x30,x1\nret\n",
+                             "cnt x0,sp\nret\n",
+                             "extr x0,x1,x2,#64\nret\n",
+                             "extr w0,w1,x2,#1\nret\n",
+                             "rev16 r0,sp\nbx lr\n",
+                             "revsh r0,r1,r2\nbx lr\n",
+                             "clz r14,r0\nbx lr\n",
+                             "movk w0,#1,lsl #32\nret\n",
                              "movn x0,#1,lsl #4\nret\n",
                              "movz x0,#65536\nret\n",
                              "movt r0,#-1\nbx lr\n",

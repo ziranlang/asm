@@ -419,6 +419,22 @@ enum { ZIRAN_ARM_SIGNED_DIV = 4 };
  * MOV replaces the register. OR keeps left outside the destination field. */
 enum { ZIRAN_ARM_FIELD_U = 136, ZIRAN_ARM_FIELD_S };
 
+/* Unit v34. Unary MOV transforms read the low operand register. EXTR uses
+ * OR with left as the high register and the high operand word as the shift. */
+enum {
+  ZIRAN_ARM_CLZ = 138,
+  ZIRAN_ARM_CLS,
+  ZIRAN_ARM_CTZ,
+  ZIRAN_ARM_CNT,
+  ZIRAN_ARM_ABS,
+  ZIRAN_ARM_RBIT,
+  ZIRAN_ARM_REV16,
+  ZIRAN_ARM_REV32,
+  ZIRAN_ARM_REV64,
+  ZIRAN_ARM_REVSH,
+  ZIRAN_ARM_EXTR
+};
+
 /* Register-only ARM stream. Branch targets and entry are row indices.
  * Predicates are eq, ne, lt, le, gt, ge, lo, ls, hi, hs, always, mi, pl, vs, vc.
  * A nonzero jump width tests left against zero, optionally masked to bit
