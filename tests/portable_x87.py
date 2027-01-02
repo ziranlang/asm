@@ -109,7 +109,7 @@ def build(tmp, code, sdk, native=True):
     return ref, targets
 
 
-def compare(tmp, sdk, name, code, rows, fmt='d', outputs=(0,), ulps=0):
+def compare(tmp, sdk, name, code, rows, fmt='d', outputs=(0,), ulps=0, *, build=build):
     ref, targets = build(tmp, code, sdk)
     width = struct.calcsize(fmt)
     worst = 0
@@ -135,6 +135,32 @@ def compare(tmp, sdk, name, code, rows, fmt='d', outputs=(0,), ulps=0):
     print(name, len(rows), 'max ULP difference', worst)
 
 
+def kernels(tmp, sdk, compare=compare):
+    angles = [(v,) for v in (0.0, -0.0, 0.25, -0.75, 1.25, 3.0, -6.0, math.nan)]
+    compare(tmp, sdk, 'CSS power', POWER,
+            [(3, 2), (-2, 2), (0.5, 2), (1.5, 2), (2.4, 0.5), (1/2.4, 0.0031308),
+             (2.4, 0.04045), (0.0, 1), (-1.5, 4), (0.125, 0.75)], ulps=2)
+    compare(tmp, sdk, 'CSS sincos', CSS, angles, outputs=(8, 16), ulps=2)
+    compare(tmp, sdk, 'WebGL sincos', WEBGL, angles, 'f', (0, 4))
+    compare(tmp, sdk, 'SVG atan2', SVG, [(1, -1), (-1, -1), (-0.0, -1),
+                                            (0.0, 0.0), (0.25, 3)], ulps=2)
+    compare(tmp, sdk, 'JS sin', SINE, angles, ulps=2)
+    compare(tmp, sdk, 'JS cos', COSINE, angles, ulps=2)
+    for op, values in [('frndint', [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]),
+                       ('f2xm1', [0.0, -0.0, 2**-60, -2**-60, -1, 1])]:
+        compare(tmp, sdk, op, SINE.replace('fsin', op), [(v,) for v in values], ulps=1)
+    compare(tmp, sdk, 'log product', SVG.replace('fpatan', 'fyl2x'),
+            [(1, 1), (-2, 1), (1, math.nextafter(1, 2)), (3, 0.25),
+             (-1, 0), (1, -2), (1, 2**-1074), (math.inf, 1)], ulps=1)
+    compare(tmp, sdk, 'outside trig range', SINE.replace('fsin', 'fsincos'),
+            [(2**63,), (-2**63,)])
+    compare(tmp, sdk, 'scale', SVG.replace('fpatan', 'fscale\nfstp st1'),
+            [(-1.75, 5), (1.75, -5), (-1074, 1), (1e100, 1), (-1e100, -1)])
+    compare(tmp, sdk, 'eight slots', 'fld qword [rsp]\n' + 'fld1\n' * 7 +
+            'fxch st7\nfstp qword [rsp + 8]\n' + 'fstp st0\n' * 7,
+            [(31.5,)], outputs=(8,))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('voyager', nargs='?', type=Path)
@@ -151,29 +177,7 @@ def main():
         check('cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-pedantic',
               MODULE / 'tests/portable_memory.c', MODULE / 'ziran_asm.c',
               MODULE / '../elf/ziran_elf.c', '-lm', '-o', tmp / 'lower')
-        angles = [(v,) for v in (0.0, -0.0, 0.25, -0.75, 1.25, 3.0, -6.0, math.nan)]
-        compare(tmp, args.sdk, 'CSS power', POWER,
-                [(3, 2), (-2, 2), (0.5, 2), (1.5, 2), (2.4, 0.5), (1/2.4, 0.0031308),
-                 (2.4, 0.04045), (0.0, 1), (-1.5, 4), (0.125, 0.75)], ulps=2)
-        compare(tmp, args.sdk, 'CSS sincos', CSS, angles, outputs=(8, 16), ulps=2)
-        compare(tmp, args.sdk, 'WebGL sincos', WEBGL, angles, 'f', (0, 4))
-        compare(tmp, args.sdk, 'SVG atan2', SVG, [(1, -1), (-1, -1), (-0.0, -1),
-                                                (0.0, 0.0), (0.25, 3)], ulps=2)
-        compare(tmp, args.sdk, 'JS sin', SINE, angles, ulps=2)
-        compare(tmp, args.sdk, 'JS cos', COSINE, angles, ulps=2)
-        for op, values in [('frndint', [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]),
-                           ('f2xm1', [0.0, -0.0, 2**-60, -2**-60, -1, 1])]:
-            compare(tmp, args.sdk, op, SINE.replace('fsin', op), [(v,) for v in values], ulps=1)
-        compare(tmp, args.sdk, 'log product', SVG.replace('fpatan', 'fyl2x'),
-                [(1, 1), (-2, 1), (1, math.nextafter(1, 2)), (3, 0.25),
-                 (-1, 0), (1, -2), (1, 2**-1074), (math.inf, 1)], ulps=1)
-        compare(tmp, args.sdk, 'outside trig range', SINE.replace('fsin', 'fsincos'),
-                [(2**63,), (-2**63,)])
-        compare(tmp, args.sdk, 'scale', SVG.replace('fpatan', 'fscale\nfstp st1'),
-                [(-1.75, 5), (1.75, -5), (-1074, 1), (1e100, 1), (-1e100, -1)])
-        compare(tmp, args.sdk, 'eight slots', 'fld qword [rsp]\n' + 'fld1\n' * 7 +
-                'fxch st7\nfstp qword [rsp + 8]\n' + 'fstp st0\n' * 7,
-                [(31.5,)], outputs=(8,))
+        kernels(tmp, args.sdk)
         for invalid in ('fld tbyte [rsp]', 'fld st8', 'fstp st1,st2', 'fldcw word [rsp]',
                         'fyl2x st0', 'faddp st0,st1', 'fild qword [rsp]'):
             r = run(tmp / 'emit', input=(invalid + '\n').encode())
