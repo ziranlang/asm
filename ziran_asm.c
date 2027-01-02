@@ -1990,7 +1990,7 @@ ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int int
 ZIRAN_ASM_API int ziran_asm_flow_x86_64(const char *source, size_t length, int intel,
                                         const ZiranAsmFlow *flow, char *error,
                                         size_t capacity) {
-  if (!flow || flow->version != 1 || !flow->emit) {
+  if (!flow || (flow->version != 1 && flow->version != 2) || !flow->emit) {
     return 0;
   }
   return as_assemble(source, length, NULL, NULL, error, capacity, 0, NULL, intel, NULL,

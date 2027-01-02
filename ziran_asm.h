@@ -82,7 +82,10 @@ ZIRAN_ASM_API int ziran_asm_ir_x86_64(const char *source, size_t length, int int
 /* Normalized i32 control flow for a main function. The callback borrows the
  * validated event stream until it returns. Targets index the first event of
  * the destination, including backward edges. Registers use x86 numbering.
- * Branch conditions are x86 condition codes, 16 means unconditional. */
+ * Branch conditions are x86 condition codes, 16 means unconditional.
+ * Version 1 emits only 32-bit arithmetic. Version 2 also admits byte and
+ * word operations, placing the width (8, 16, 32) in condition for non-branch
+ * arithmetic and moves. Registers 16..19 denote AH, CH, DH and BH. */
 enum {
   ZIRAN_ASM_MOV,
   ZIRAN_ASM_ADD,

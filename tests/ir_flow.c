@@ -27,7 +27,19 @@ static void check(const char *source, int intel, int valid) {
   assert(ok == valid && calls == valid);
 }
 
+static int narrow(void *ctx, const ZiranAsmStep *s, size_t n) {
+  (void)ctx;
+  assert(n == 3 && s[0].condition == 16 && s[1].condition == 8 && s[1].reg == 16 &&
+         s[1].operand == 0);
+  return 1;
+}
+
 int main(void) {
+  const char *source = "global main\nmain: mov ax,123\nmov ah,al\nret\n";
+  check(source, 1, 0);
+  char error[512] = {0};
+  ZiranAsmFlow flow = {2, NULL, narrow};
+  assert(ziran_asm_flow_x86_64(source, strlen(source), 1, &flow, error, sizeof error));
   check("global main\nmain: mov eax,3\n.again: sub eax,1\ncmp eax,0\njne .again\njmp "
         ".done\n.dead: xor eax,eax\n.done: ret\n",
         1, 1);

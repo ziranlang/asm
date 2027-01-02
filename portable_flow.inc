@@ -30,10 +30,13 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
     p->terminal = 1;
     return flow_step(a, (ZiranAsmStep){.op = ZIRAN_ASM_RETURN});
   }
-  if (n != 2 || v[0].kind != REG || v[0].width != 32 || (unsigned)v[0].reg >= 16 ||
+  int width = n == 2 ? v[0].width : 0;
+  unsigned limit = width == 8 ? 20 : 16;
+  if (n != 2 || v[0].kind != REG || (unsigned)v[0].reg >= limit ||
+      (width != 32 && (p->flow->version < 2 || (width != 8 && width != 16))) ||
       v[1].symbol ||
       (v[1].kind != IMM &&
-       (v[1].kind != REG || v[1].width != 32 || (unsigned)v[1].reg >= 16))) {
+       (v[1].kind != REG || v[1].width != width || (unsigned)v[1].reg >= limit))) {
     return as_fail(a, "unsupported IR operands");
   }
   static const char *const names[] = {"mov", "add", "sub", "cmp",
@@ -41,6 +44,9 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(op, names[i])) {
       ZiranAsmStep step = {.op = i, .reg = v[0].reg, .immediate = v[1].kind == IMM};
+      if (p->flow->version >= 2) {
+        step.condition = width;
+      }
       step.operand = step.immediate ? (uint32_t)v[1].value : (uint32_t)v[1].reg;
       return flow_step(a, step);
     }
