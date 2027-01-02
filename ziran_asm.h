@@ -317,6 +317,10 @@ enum {
 /* Unit version 9 adds direction changes (operand 0 forward, 1 backward)
  * and string transfers. The latter carry address width in operand and
  * set condition to 1 when repeated by the count register. */
+/* Unit v23 LOAD/STORE for memory bit strings. The low four condition
+ * bits select a signed register index in bits, rounded down to a word. */
+enum { ZIRAN_ASM_BIT_STRING = 32 };
+
 /* Unit v19 permits unreachable instructions. ADD/SUB with USE_CARRY
  * consume CF. CARRY operand 2 toggles CF. BT condition selects the write. */
 enum {

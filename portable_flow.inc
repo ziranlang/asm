@@ -476,23 +476,45 @@ static int flow_instruction(Assembler *a, const char *op, Operand *v, int n) {
                         : !strcmp(op, "btr") ? ZIRAN_ASM_BIT_RESET
                         : !strcmp(op, "btc") ? ZIRAN_ASM_BIT_FLIP
                                              : 0;
-      if (n == 2 && (!strcmp(op, "bt") || modify) && v[0].kind == REG &&
-          (unsigned)v[0].reg < 16 &&
-          (v[0].width == 16 || v[0].width == 32 || v[0].width == 64)) {
+      if (n == 2 && (!strcmp(op, "bt") || modify)) {
+        int memory = v[0].kind == MEM && p->flow->unit->version >= 23;
+        unsigned width = memory && !v[0].width ? v[1].width : v[0].width;
+        if ((!memory && (v[0].kind != REG || (unsigned)v[0].reg >= 16)) ||
+            (width != 16 && width != 32 && width != 64) || p->locked) {
+          return as_fail(a, "unsupported IR bit base");
+        }
+        Operand temp = {.kind = REG, .reg = ZIRAN_ASM_TEMP, .width = width};
         ZiranAsmStep64 step = {.op = ZIRAN_ASM_BT,
-                               .reg = v[0].reg,
-                               .width = v[0].width,
+                               .reg = memory ? ZIRAN_ASM_TEMP : v[0].reg,
+                               .width = width,
                                .condition = modify};
+        unsigned address = 0;
         if (v[1].kind == IMM && !v[1].symbol) {
           step.reg |= ZIRAN_ASM_IMMEDIATE;
-          step.operand = v[1].value & (v[0].width - 1);
-        } else if (v[1].kind == REG && v[1].width == v[0].width &&
+          step.operand = v[1].value & (width - 1);
+        } else if (v[1].kind == REG && (unsigned)v[1].width == width &&
                    (unsigned)v[1].reg < 16) {
           step.operand = v[1].reg;
+          address = ZIRAN_ASM_BIT_STRING | v[1].reg;
         } else {
           return as_fail(a, "unsupported IR bit index");
         }
-        return flow_step(a, step);
+        if (memory) {
+          if (!flow_memory(a, "mov", temp, v[0])) {
+            return 0;
+          }
+          p->steps[p->used - 1].condition = address;
+        }
+        if (!flow_step(a, step)) {
+          return 0;
+        }
+        if (memory && modify) {
+          if (!flow_memory(a, "mov", v[0], temp)) {
+            return 0;
+          }
+          p->steps[p->used - 1].condition = address;
+        }
+        return 1;
       }
     }
     if (p->flow->unit && p->flow->unit->version >= 5 && (n == 2 || n == 3) &&

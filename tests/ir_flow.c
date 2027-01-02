@@ -402,7 +402,26 @@ static int wide_products(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int bit_strings(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                       const ZiranAsmSection *sec, size_t count) {
+  (void)ctx;
+  (void)sec;
+  assert(n == 6 && !count);
+  assert(s[0].op == ZIRAN_ASM_LOAD && s[0].condition == (ZIRAN_ASM_BIT_STRING | 1));
+  assert(s[1].op == ZIRAN_ASM_BT && s[1].reg == ZIRAN_ASM_TEMP &&
+         s[1].condition == ZIRAN_ASM_BIT_SET);
+  assert(s[2].op == ZIRAN_ASM_STORE && s[2].condition == s[0].condition);
+  assert(s[3].op == ZIRAN_ASM_LOAD && !s[3].condition && s[4].operand == 7);
+  return 1;
+}
+
 int main(void) {
+  const char *bit_src =
+      "global main\nmain: bts dword [rsp],ecx\nbt word [rsp],7\nret\n";
+  ZiranAsmUnit bit_unit = {22, NULL, bit_strings};
+  assert(!ziran_asm_unit_x86_64(bit_src, strlen(bit_src), 1, &bit_unit, NULL, 0));
+  bit_unit.version = 23;
+  assert(ziran_asm_unit_x86_64(bit_src, strlen(bit_src), 1, &bit_unit, NULL, 0));
   const char *wide_mul = "global main\nmain: mul qword [rsp]\nimul ah\nret\n";
   ZiranAsmUnit mul_unit = {21, NULL, wide_products};
   assert(!ziran_asm_unit_x86_64(wide_mul, strlen(wide_mul), 1, &mul_unit, NULL, 0));
