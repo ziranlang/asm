@@ -100,12 +100,12 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
   a->mode = 64;
   memset(a->numbers, 0, sizeof a->numbers);
   size_t first_reloc = a->nrel;
-  size_t before = a->portable->code.len;
+  size_t before = a->portable->code.len, steps = a->portable->used;
   NasmLiteralCursor cursor = {0};
   unsigned number = 0;
   for (char *p = lines; p < lines + length;) {
     char *next = p + strlen(p) + 1;
-    ++number;
+    a->portable->line = ++number;
     char original[128];
     snprintf(original, sizeof original, "%.124s", p);
     if (!nasm_literal_statement(a, &cursor, p, next < lines + length ? next : NULL)) {
@@ -115,7 +115,8 @@ static int nasm_unit(Assembler *a, char *lines, size_t length, NasmDeclaration *
     }
     p = next;
   }
-  if (a->portable->code.len != before && !a->portable->terminal) {
+  if ((a->portable->code.len != before || a->portable->used != steps) &&
+      !a->portable->terminal) {
     return as_fail(a, "ZX assembly may fall through a source boundary");
   }
   for (size_t i = 0; i < a->nsym; ++i) {
@@ -190,15 +191,16 @@ static int nasm_link_source(Assembler *a, const ZiranNasmSource *source, size_t 
   return ok;
 }
 
-ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
-                                       char **program, char *error, size_t capacity) {
+static int nasm_link(const ZiranNasmSource *sources, size_t count, char **program,
+                     const ZiranAsmUnit *unit, char *error, size_t capacity) {
   if (program) {
     *program = NULL;
   }
   if (error && capacity) {
     *error = 0;
   }
-  if (!program || !sources || !count || count > ASM_LIMIT / sizeof *sources) {
+  if ((!program && !unit) || (unit && (unit->version != 1 || !unit->emit)) ||
+      !sources || !count || count > ASM_LIMIT / sizeof *sources) {
     if (error && capacity) {
       snprintf(error, capacity, "invalid NASM source list");
     }
@@ -211,6 +213,13 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
   a.section = as_section(&a, ".text", 6, 16);
   size_t budget = ASM_LIMIT;
   int ok = a.section != 0;
+  ZiranAsmFlow64 wide = {.version = 3};
+  AsmSink sink = {.wide = &wide, .unit = unit, .linked = 1};
+  if (ok && unit) {
+    portable.flow = &sink;
+    /* Resolve the entry after all late declarations and private labels. */
+    ok = flow_step(&a, (ZiranAsmStep64){.op = ZIRAN_ASM_JUMP, .condition = 16});
+  }
   for (size_t i = 0; ok && i < count; ++i) {
     char detail[320] = {0};
     ok = nasm_link_source(&a, &sources[i], &budget, detail, sizeof detail);
@@ -224,6 +233,15 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
   }
   for (size_t i = 0; ok && i < a.nsym; ++i) {
     const ziran_elf_symbol *sym = &a.symbols[i];
+    if (unit && sym->section == 1 && sym->bind) {
+      if (!strcmp(sym->name, "_start")) {
+        ok = as_fail(&a, "process entry requires the assembly process ABI");
+        break;
+      }
+      if (!strcmp(sym->name, "main")) {
+        portable.steps[0].operand = i + 1;
+      }
+    }
     if (!sym->section && sym->bind != 2 && !lower_console(sym->name)) {
       if (error && capacity) {
         snprintf(error, capacity, "unresolved extern: %s", sym->name);
@@ -231,9 +249,12 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
       ok = 0;
     }
   }
+  if (ok && unit && (!portable.steps[0].operand || portable.code.len)) {
+    ok = as_fail(&a, "direct NASM link requires a global main and IR instructions");
+  }
   if (ok) {
     ok = nasm_data_finish(&a) && nasm_literal_finish(&a) && as_finish(&a) &&
-         lower_finish(&a, program, 1);
+         (unit ? flow_finish(&a) : lower_finish(&a, program, 1));
   }
   if (!ok) {
     if (error && capacity && !*error) {
@@ -248,5 +269,17 @@ ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t co
   free(a.names.slots);
   free(a.symbols);
   free(a.relocs);
+  free(portable.steps);
   return ok;
+}
+
+ZIRAN_ASM_API int ziran_asm_lower_nasm(const ZiranNasmSource *sources, size_t count,
+                                       char **program, char *error, size_t capacity) {
+  return nasm_link(sources, count, program, NULL, error, capacity);
+}
+
+ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
+                                      const ZiranAsmUnit *unit, char *error,
+                                      size_t capacity) {
+  return nasm_link(sources, count, NULL, unit, error, capacity);
 }

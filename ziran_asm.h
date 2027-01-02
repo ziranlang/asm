@@ -185,4 +185,10 @@ ZIRAN_ASM_API int ziran_asm_unit_x86_64(const char *source, size_t length, int i
                                         const ZiranAsmUnit *unit, char *error,
                                         size_t capacity);
 
+/* Ordered NASM translation units with private labels and an exported main.
+ * The same include provider and declaration rules apply as for C output. */
+ZIRAN_ASM_API int ziran_asm_unit_nasm(const ZiranNasmSource *sources, size_t count,
+                                      const ZiranAsmUnit *unit, char *error,
+                                      size_t capacity);
+
 #endif

@@ -78,7 +78,49 @@ static int data(void *ctx, const ZiranAsmStep64 *s, size_t n,
   return 1;
 }
 
+static int linked(void *ctx, const ZiranAsmStep64 *s, size_t n,
+                  const ZiranAsmSection *sections, size_t count) {
+  ++*(int *)ctx;
+  assert(n == 6 && count == 1 && sections[0].bytes[0] == 35);
+  unsigned start = s[0].operand;
+  assert(s[0].op == ZIRAN_ASM_JUMP && (start == 1 || start == 3));
+  assert(s[start].op == ZIRAN_ASM_LOAD &&
+         (uint32_t)s[start].operand == sections[0].base);
+  assert(s[start + 1].op == ZIRAN_ASM_CALL &&
+         s[start + 1].operand == (start == 1 ? 4 : 1));
+  return 1;
+}
+
+static void check_link(void) {
+  const char *main_source = "extern helper, datum\nmain: mov eax,[rel datum]\ncall "
+                            "helper\n.private: ret\nglobal main\n";
+  const char *provider = "global helper, datum\nhelper: add eax,7\n.private: "
+                         "ret\nsection .data\ndatum: dd 35\n";
+  ZiranNasmSource inputs[] = {{provider, strlen(provider), NULL},
+                              {main_source, strlen(main_source), NULL},
+                              {provider, strlen(provider), NULL}};
+  int emitted = 0;
+  ZiranAsmUnit unit = {1, &emitted, linked};
+  char error[256] = {0};
+  for (int i = 0; i < 2; ++i) {
+    if (!ziran_asm_unit_nasm(inputs + i, 2, &unit, error, sizeof error)) {
+      fprintf(stderr, "%s\n", error);
+    }
+    assert(emitted == i + 1);
+  }
+  assert(!ziran_asm_unit_nasm(inputs, 3, &unit, error, sizeof error));
+  assert(strstr(error, "duplicate global"));
+  assert(!ziran_asm_unit_nasm(inputs + 1, 1, &unit, error, sizeof error));
+  assert(strstr(error, "unresolved extern"));
+  inputs[0].source = "global helper\nhelper: add eax,7\n";
+  inputs[0].length = strlen(inputs[0].source);
+  assert(!ziran_asm_unit_nasm(inputs, 2, &unit, error, sizeof error));
+  assert(strstr(error, "source boundary"));
+  assert(emitted == 2);
+}
+
 int main(void) {
+  check_link();
   const char *layout = ".text\n.globl main\nmain: movq addr(%rip),%rax\nmovl "
                        "%eax,buf+4(%rip)\nret\n.data\naddr: .quad item\n.section "
                        ".rodata\nitem: .long 42\n.bss\nbuf: .zero 16\n";

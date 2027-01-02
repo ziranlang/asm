@@ -8,6 +8,7 @@ typedef struct {
   const ZiranAsmFlow *flow;
   const ZiranAsmFlow64 *wide;
   const ZiranAsmUnit *unit;
+  int linked;
 } AsmSink;
 
 typedef struct Portable {
@@ -111,7 +112,7 @@ static int lower_label(Assembler *a, unsigned id) {
   Portable *p = a->portable;
   if (p->flow) {
     if (!p->entry) {
-      if (strcmp(a->symbols[id - 1].name, "main")) {
+      if (!p->flow->linked && strcmp(a->symbols[id - 1].name, "main")) {
         return as_fail(a, "expected main first");
       }
       p->entry = id;

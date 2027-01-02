@@ -34,7 +34,8 @@ static int flow_memory(Assembler *a, const char *op, Operand d, Operand s) {
   }
   if (m.symbol) {
     unsigned id = as_symbol(a, m.symbol);
-    if (!id || !flow_step(a, (ZiranAsmStep64){.op = FLOW_ADDRESS, .operand = id})) {
+    if (!id || !as_fix(a, id, 0, as_here(a), 0) ||
+        !flow_step(a, (ZiranAsmStep64){.op = FLOW_ADDRESS, .operand = id})) {
       return 0;
     }
     if (m.base == 16) {
